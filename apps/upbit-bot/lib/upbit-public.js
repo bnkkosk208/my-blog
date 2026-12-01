@@ -8,7 +8,8 @@ export const UPBIT_WS = 'wss://api.upbit.com/websocket/v1';
 export const RATE_PER_SEC = 5; // 알려진 시세 한도(초당 10회)의 절반
 export const WS_PING_MS = 30000;
 export const POLL_MS = 2000;
-export const WS_BACKOFF_MAX_MS = 10000;
+export const WS_BACKOFF_MAX_MS = 30000;
+export const POLL_BACKOFF_MAX_MS = 30000; // 폴링이 계속 실패하면 이 간격까지 늘려 업비트 제한(429)을 더 키우지 않는다
 
 export class UpbitError extends Error {
   constructor(message, status = 0, code = '') {
@@ -71,9 +72,11 @@ export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = 
       }
       const rr = parseRemainingReq(res.headers?.get?.('Remaining-Req'));
       if (rr && rr.sec <= 1) pauseUntil = Math.max(pauseUntil, now() + 1000);
-      if (res.status === 429 && attempt < 3) {
-        await sleep(1000 * 2 ** attempt);
-        continue;
+      if (res.status === 429) {
+        // 업비트 요청 제한: 이 요청만이 아니라 뒤에 줄 선 모든 요청을 함께 쉬게 한다(계속 두드리면 제한이 길어지거나 418 차단으로 바뀜)
+        pauseUntil = Math.max(pauseUntil, now() + 1000 * 2 ** Math.min(attempt + 1, 3));
+        if (attempt < 1) continue;
+        throw new UpbitError('요청이 너무 많아 업비트가 잠시 제한했습니다', 429, 'rate_limited');
       }
       if (res.status === 418) throw new UpbitError('업비트가 요청을 일시 차단했습니다', 418, 'blocked');
       if (!res.ok) {
@@ -168,7 +171,7 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
 
   function describe(e) {
     if (!e) return '알 수 없는 오류';
-    if (e.status === 429) return '요청이 너무 많아 업비트가 잠시 제한함(429)';
+    if (e.status === 429) return '요청이 너무 많아 업비트가 잠시 제한함(429) · 같은 PC·인터넷에서 이 앱을 연 탭이나 다른 시세 프로그램이 여럿이면 줄여 주세요';
     if (e.status === 418) return '업비트가 요청을 일시 차단함(418)';
     if (e.code === 'network') return '네트워크 오류 또는 브라우저 차단(인터넷 연결·광고 차단 확장 확인)';
     return e.message || String(e);
@@ -189,14 +192,26 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
     }
   }
 
+  // 실패가 이어지면 간격을 2배씩 늘린다(최대 POLL_BACKOFF_MAX_MS), 성공하면 원래 간격으로
+  function pollDelay() {
+    return Math.min(pollMs * 2 ** Math.min(pollFails, 5), Math.max(pollMs, POLL_BACKOFF_MAX_MS));
+  }
+
+  function pollLoop() {
+    pollTimer = setTimeout(async () => {
+      await pollOnce();
+      if (pollTimer) pollLoop();
+    }, pollDelay());
+  }
+
   function startPolling() {
     if (pollTimer || closed) return;
     pollOnce();
-    pollTimer = setInterval(pollOnce, pollMs);
+    pollLoop();
   }
 
   function stopPolling() {
-    clearInterval(pollTimer);
+    clearTimeout(pollTimer);
     pollTimer = null;
   }
 

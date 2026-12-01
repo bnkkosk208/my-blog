@@ -73,3 +73,14 @@ test('reconnectNow는 기다리던 재연결을 건너뛰고 바로 다시 붙�
   feed.close();
   assert.equal(made, before + 1);
 });
+
+test('폴링이 계속 실패하면 간격을 늘려 요청을 줄인다(429 제한을 더 키우지 않음)', async () => {
+  let calls = 0;
+  const client = { getTickers: async () => { calls += 1; const e = new Error('x'); e.status = 429; throw e; } };
+  const feed = createPriceFeed({ client, WebSocketImpl: ClosingWS, onTicker: () => {}, pollMs: 10 });
+  feed.setMarket('KRW-BTC');
+  await wait(200);
+  feed.close();
+  // 고정 10ms 간격이면 약 20회, 2배씩 늘리면 6회 안팎
+  assert.ok(calls <= 8, `폴링 횟수 ${calls}`);
+});

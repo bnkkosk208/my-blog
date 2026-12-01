@@ -12,7 +12,7 @@ import { createChart } from './ui/chart.js';
 import * as V from './ui/views.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog } from './ui/live-gate.js';
 
-export const APP_VERSION = '1.1.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '1.1.1'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -326,8 +326,14 @@ async function fetchCandles(unit, market) {
     }
     if (unit === app.chartUnit) {
       app.chartCandles = list.map((c) => ({ ...c }));
-      app.chartNext = nextCloseTime(Date.now(), unit) + 3000;
+      const now = Date.now();
+      const last = list[list.length - 1];
+      // 업비트가 새 봉을 아직 만들지 않았으면(마감 직후 지연) 다음 마감까지 기다리지 말고 15초 뒤 다시 받는다
+      const fresh = last && now < last.t + CANDLE_UNITS[unit].ms;
+      app.chartNext = fresh ? nextCloseTime(now, unit) + 3000 : now + 15000;
       updateChart();
+      const price = app.prices[market];
+      if (price) chart.updateLastPrice(price);
     }
     renderIndicators();
   }
@@ -335,13 +341,19 @@ async function fetchCandles(unit, market) {
 }
 
 function onDataError(e, what) {
+  let wait = 10000;
   if (e && e.status === 418) {
     if (engine.running) engine.stop('업비트가 요청을 일시 차단했습니다', 'error');
     chart.setMessage('업비트가 요청을 일시 차단했습니다');
+    wait = 60000;
+  } else if (e && e.status === 429) {
+    // 같은 IP(다른 탭·블로그 미리보기·로컬 서버 등)의 요청이 많으면 업비트가 제한한다. 간격을 넓혀 다시 시도
+    chart.setMessage('업비트 요청 제한(429) · 30초 뒤 다시 시도');
+    wait = 30000;
   } else {
     chart.setMessage('시세 연결 실패, 재시도 중');
   }
-  const retry = Date.now() + 10000;
+  const retry = Date.now() + wait;
   if (what === 'chart') app.chartNext = retry;
   else app.strategyNext = retry;
 }

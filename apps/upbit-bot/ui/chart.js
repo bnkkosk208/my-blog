@@ -233,8 +233,18 @@ export function createChart(canvas) {
     updateLastPrice(price, now = Date.now()) {
       const cs = data.candles;
       if (!cs || !cs.length || !data.unit || !(price > 0)) return;
-      const k = cs[cs.length - 1];
-      if (now >= k.t + unitMs(data.unit) || now < k.t) return;
+      const ms = unitMs(data.unit);
+      let k = cs[cs.length - 1];
+      if (now < k.t) return;
+      if (now >= k.t + ms) {
+        // 봉이 마감됐는데 새 봉을 아직 못 받았으면(REST 지연·요청 제한) 실시간 가격으로 새 봉을 이어 그린다.
+        // 업비트 봉 시작은 UTC 기준으로 정렬(일·240분봉 = KST 09:00)
+        const t = Math.floor(now / ms) * ms;
+        k = { t, o: price, h: price, l: price, c: price, v: 0, live: true };
+        cs.push(k);
+        for (const key of ['short', 'long']) if (data.ma?.[key]) data.ma[key].push(null);
+        if (data.rsi?.values) data.rsi.values.push(null);
+      }
       k.c = price;
       k.h = Math.max(k.h, price);
       k.l = Math.min(k.l, price);
