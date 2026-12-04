@@ -2,7 +2,7 @@
 // 실행: node --test tests/feed.test.js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPriceFeed, OFFLINE_AFTER_FAILS } from '../lib/upbit-public.js';
+import { createPriceFeed, createPublicClient, OFFLINE_AFTER_FAILS } from '../lib/upbit-public.js';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -83,4 +83,42 @@ test('폴링이 계속 실패하면 간격을 늘려 요청을 줄인다(429 제
   feed.close();
   // 고정 10ms 간격이면 약 20회, 2배씩 늘리면 6회 안팎
   assert.ok(calls <= 8, `폴링 횟수 ${calls}`);
+});
+
+test('웹소켓 연결도 시세 클라이언트의 줄(reserve)을 기다린 뒤에 연다', async () => {
+  let made = 0;
+  class OpenWS { constructor() { made += 1; this.readyState = 0; setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 1); } send() {} close() { this.readyState = 3; } }
+  let release;
+  const client = { getTickers: async () => [tickerRow], reserve: () => new Promise((r) => { release = r; }) };
+  const feed = createPriceFeed({ client, WebSocketImpl: OpenWS, onTicker: () => {}, pollMs: 1000 });
+  feed.setMarket('KRW-BTC');
+  await wait(20);
+  assert.equal(made, 0, '차례가 오기 전에는 연결하지 않음');
+  release();
+  await wait(20);
+  feed.close();
+  assert.equal(made, 1);
+});
+
+test('공개 시세 클라이언트: 429를 받으면 한 번만 다시 시도하고 뒤 요청도 함께 쉬게 한다', async () => {
+  let t = 0;
+  let calls = 0;
+  const slept = [];
+  const fetchImpl = async () => { calls += 1; return { status: 429, ok: false, headers: { get: () => null }, json: async () => ({}) }; };
+  const client = createPublicClient({ fetchImpl, now: () => t, sleep: async (ms) => { slept.push(ms); t += ms; } });
+  await assert.rejects(client.getTickers(['KRW-BTC']), (e) => e.status === 429);
+  assert.equal(calls, 2, '최대 2회까지만 요청');
+  const before = t;
+  await assert.rejects(client.getTickers(['KRW-BTC']));
+  assert.ok(t > before, '제한 뒤 다음 요청은 기다린 뒤에 보낸다');
+});
+
+test('공개 시세 클라이언트: minIntervalMs를 주면 요청을 그 간격 이상 벌려 보낸다(업비트 Origin 한도 10초당 1회)', async () => {
+  let t = 0;
+  const sentAt = [];
+  const fetchImpl = async () => { sentAt.push(t); return { status: 200, ok: true, headers: { get: () => null }, json: async () => [] }; };
+  const client = createPublicClient({ fetchImpl, minIntervalMs: 10500, now: () => t, sleep: async (ms) => { t += ms; } });
+  await Promise.all([client.getTickers(['KRW-BTC']), client.reserve(), client.getCandles('days', 'KRW-BTC')]);
+  assert.equal(sentAt.length, 2);
+  assert.ok(sentAt[1] - sentAt[0] >= 21000, `간격 ${sentAt[1] - sentAt[0]}ms (중간 reserve 포함 2칸)`);
 });

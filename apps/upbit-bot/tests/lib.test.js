@@ -626,17 +626,3 @@ test('조정 매수: 확정 기본값(10/5/30) 경계 — 매수 90,000,000 · �
   eq(dipStopLine(90000000, 30), 63000000);
   eq(validateParams('dip', STRATEGIES.dip.defaults).ok, true);
 });
-
-test('공개 시세 클라이언트: 429를 받으면 한 번만 다시 시도하고 뒤 요청도 함께 쉬게 한다', async () => {
-  const { createPublicClient } = await import('../lib/upbit-public.js');
-  let t = 0;
-  let calls = 0;
-  const slept = [];
-  const fetchImpl = async () => { calls += 1; return { status: 429, ok: false, headers: { get: () => null }, json: async () => ({}) }; };
-  const client = createPublicClient({ fetchImpl, now: () => t, sleep: async (ms) => { slept.push(ms); t += ms; } });
-  await assert.rejects(client.getTickers(['KRW-BTC']), (e) => e.status === 429);
-  assert.equal(calls, 2, '최대 2회까지만 요청');
-  const before = t;
-  await assert.rejects(client.getTickers(['KRW-BTC']));
-  assert.ok(t > before, '제한 뒤 다음 요청은 기다린 뒤에 보낸다');
-});

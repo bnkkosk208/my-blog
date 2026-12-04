@@ -1,6 +1,6 @@
 // 엔트리: 상태 초기화, 모듈 연결, 이벤트 바인딩
 import { createStore, tokenStore } from './lib/store.js';
-import { createPublicClient, createPriceFeed, normalizeMarkets } from './lib/upbit-public.js';
+import { createPublicClient, createPriceFeed, normalizeMarkets, ORIGIN_INTERVAL_MS } from './lib/upbit-public.js';
 import { STRATEGIES, PARAM_SPECS, STRATEGY_UNITS, candleUnitOf, validateParams, evaluate, isPriceBased } from './lib/strategies.js';
 import { CANDLE_UNITS, closedOnly, nextCloseTime, formatKst } from './lib/candles.js';
 import { sma, rsiWilder } from './lib/indicators.js';
@@ -108,7 +108,8 @@ const app = {
   errors: { params: [], invest: [], safety: [] }
 };
 
-const client = createPublicClient();
+// 브라우저에서 부르면 업비트 'Origin 요청 10초당 1회' 한도가 걸리므로 모든 요청을 그 간격으로 보낸다
+const client = createPublicClient({ minIntervalMs: ORIGIN_INTERVAL_MS });
 const chart = createChart($('chart'));
 let engine = null;
 let feed = null;
@@ -348,7 +349,7 @@ function onDataError(e, what) {
     wait = 60000;
   } else if (e && e.status === 429) {
     // 같은 IP(다른 탭·블로그 미리보기·로컬 서버 등)의 요청이 많으면 업비트가 제한한다. 간격을 넓혀 다시 시도
-    chart.setMessage('업비트 요청 제한(429) · 30초 뒤 다시 시도');
+    chart.setMessage('업비트 요청 한도(10초당 1회)에 걸림 · 잠시 후 다시 시도');
     wait = 30000;
   } else {
     chart.setMessage('시세 연결 실패, 재시도 중');
@@ -360,6 +361,7 @@ function onDataError(e, what) {
 
 async function loadStrategyCandles() {
   app.strategyUnit = candleUnitOf(settings.strategyId, settings.params[settings.strategyId]);
+  app.strategyNext = Infinity; // 요청 대기 중 중복 요청 방지
   try {
     await fetchCandles(app.strategyUnit, settings.market);
   } catch (e) {
@@ -374,6 +376,7 @@ async function loadChartCandles() {
     updateChart();
     return;
   }
+  app.chartNext = Infinity; // 요청 대기 중 중복 요청 방지
   try {
     await fetchCandles(app.chartUnit, settings.market);
   } catch (e) {
@@ -382,6 +385,8 @@ async function loadChartCandles() {
 }
 
 async function reloadData() {
+  // 요청이 줄에서 기다리는 동안 주기 작업(tick)이 같은 캔들을 또 요청하지 않게 막는다(성공·실패 때 다시 정해짐)
+  app.strategyNext = app.chartNext = Infinity;
   await loadStrategyCandles();
   await loadChartCandles();
 }
@@ -1133,10 +1138,11 @@ function init() {
   renderStatus();
   refreshAccount();
 
-  feed = createPriceFeed({ client, onTicker, onStatus: onFeedStatus });
+  feed = createPriceFeed({ client, onTicker, onStatus: onFeedStatus, pollMs: ORIGIN_INTERVAL_MS });
+  // 요청이 10초에 1번씩만 나가므로 차트 캔들 → 실시간 연결 → 마켓 목록(하루 캐시) 순으로 줄 세운다
+  reloadData();
   feed.setMarket(settings.market);
   loadMarkets();
-  reloadData();
   initLifecycle();
   setInterval(tick, 1000);
 }
