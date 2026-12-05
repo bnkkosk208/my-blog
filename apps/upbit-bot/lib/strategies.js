@@ -11,6 +11,7 @@ export const STRATEGIES = {
     // 근거: BTC/USD 1분봉 2014~2026 백테스트에서 손절 있는 조합 중 두 기간(2014~20, 2021~26) 모두 1위(승률 약 94%, 본전 승률 86%)
     defaults: { dropPct: 10, risePct: 5, stopPct: 30 },
     minCandles: 2,
+    summary: '전일 종가보다 크게 떨어지면 사고, 오르면 익절·더 떨어지면 손절해요.',
     desc: '현재가가 전일 종가(업비트 일봉, KST 09:00 기준)보다 설정한 비율 이상 떨어지면 매수하고, 매수가 대비 설정한 비율 이상 오르면 익절, 설정한 비율 이상 떨어지면 손절합니다. 하루(일봉) 1회만 진입하고 보유 기간 제한은 없습니다. 기본값(익절 5%·손절 30%)은 승률이 높은 대신 한 번 손절하면 익절 약 6번분의 수익을 잃으므로 투자 비중을 함께 조절하세요. BTC 같은 대형 코인은 하루 10% 하락이 드물어 몇 주·몇 달 동안 매수가 없을 수 있습니다.'
   },
   vb: {
@@ -19,6 +20,7 @@ export const STRATEGIES = {
     candle: 'days',
     defaults: { k: 0.5, maFilter: false },
     minCandles: 2,
+    summary: '전일 변동폭만큼 오르면 사고, 다음 날 아침에 팔아요.',
     desc: '당일 시가 + 전일 변동폭 × K를 넘으면 매수하고, 다음 일봉 시작(KST 09:00) 후 매도합니다. 하루 1회만 진입합니다.'
   },
   ma: {
@@ -27,6 +29,7 @@ export const STRATEGIES = {
     candle: 'minutes/60',
     defaults: { short: 5, long: 20, unit: 'minutes/60' },
     minCandles: 21,
+    summary: '단기 평균선이 장기 평균선을 뚫고 오르면 사고, 내려가면 팔아요.',
     desc: '마감 캔들 기준 단기 이동평균이 장기 이동평균을 위로 뚫으면(골든크로스) 매수, 아래로 뚫으면(데드크로스) 매도합니다.'
   },
   rsi: {
@@ -35,6 +38,7 @@ export const STRATEGIES = {
     candle: 'minutes/60',
     defaults: { period: 14, low: 30, high: 70, unit: 'minutes/60' },
     minCandles: 15,
+    summary: '너무 떨어졌다 회복하면 사고, 너무 올랐다 꺾이면 팔아요.',
     desc: 'RSI가 과매도 기준을 위로 회복하면 매수, 과매수 기준 아래로 내려오면 매도합니다. 하락장에서는 오래 청산되지 않을 수 있으니 설정 탭의 손절 사용을 고려하세요.'
   }
 };

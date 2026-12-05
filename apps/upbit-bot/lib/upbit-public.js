@@ -8,7 +8,11 @@ export const UPBIT_WS = 'wss://api.upbit.com/websocket/v1';
 export const RATE_PER_SEC = 5; // 알려진 시세 한도(초당 10회)의 절반
 export const WS_PING_MS = 30000;
 export const POLL_MS = 2000;
-export const WS_BACKOFF_MAX_MS = 10000;
+export const WS_BACKOFF_MAX_MS = 30000;
+// 브라우저 요청에는 Origin 헤더가 붙는데, 업비트는 Origin 있는 시세 REST·웹소켓 연결 요청을 IP당 '10초에 1회'로 제한한다
+// (docs.upbit.com/kr/changelog/origin_rate_limit). 브라우저에서는 REST 요청과 웹소켓 연결을 모두 이 간격으로 줄 세운다
+export const ORIGIN_INTERVAL_MS = 10500;
+export const POLL_BACKOFF_MAX_MS = 30000; // 폴링이 계속 실패하면 이 간격까지 늘려 업비트 제한(429)을 더 키우지 않는다
 
 export class UpbitError extends Error {
   constructor(message, status = 0, code = '') {
@@ -33,11 +37,12 @@ export function parseRemainingReq(header) {
 
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = RATE_PER_SEC, sleep = defaultSleep, now = () => Date.now() } = {}) {
+export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = RATE_PER_SEC, minIntervalMs = 0, sleep = defaultSleep, now = () => Date.now() } = {}) {
   const doFetch = fetchImpl || ((...a) => globalThis.fetch(...a));
   let tokens = ratePerSec;
   let lastRefill = now();
   let pauseUntil = 0;
+  let lastSentAt = -Infinity;
   let chain = Promise.resolve();
 
   async function acquire() {
@@ -47,10 +52,15 @@ export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = 
         await sleep(pauseUntil - t);
         continue;
       }
+      if (minIntervalMs && t < lastSentAt + minIntervalMs) {
+        await sleep(lastSentAt + minIntervalMs - t);
+        continue;
+      }
       tokens = Math.min(ratePerSec, tokens + ((t - lastRefill) / 1000) * ratePerSec);
       lastRefill = t;
       if (tokens >= 1) {
         tokens -= 1;
+        lastSentAt = t;
         return;
       }
       await sleep(Math.ceil(((1 - tokens) / ratePerSec) * 1000));
@@ -71,9 +81,11 @@ export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = 
       }
       const rr = parseRemainingReq(res.headers?.get?.('Remaining-Req'));
       if (rr && rr.sec <= 1) pauseUntil = Math.max(pauseUntil, now() + 1000);
-      if (res.status === 429 && attempt < 3) {
-        await sleep(1000 * 2 ** attempt);
-        continue;
+      if (res.status === 429) {
+        // 업비트 요청 제한: 이 요청만이 아니라 뒤에 줄 선 모든 요청을 함께 쉬게 한다(계속 두드리면 제한이 길어지거나 418 차단으로 바뀜)
+        pauseUntil = Math.max(pauseUntil, now() + Math.max(minIntervalMs, 1000 * 2 ** Math.min(attempt + 1, 3)));
+        if (attempt < 1) continue;
+        throw new UpbitError('요청이 너무 많아 업비트가 잠시 제한했습니다', 429, 'rate_limited');
       }
       if (res.status === 418) throw new UpbitError('업비트가 요청을 일시 차단했습니다', 418, 'blocked');
       if (!res.ok) {
@@ -96,8 +108,16 @@ export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = 
     return p;
   }
 
+  // 웹소켓 연결처럼 REST가 아닌 요청도 같은 줄에 세워 한도를 함께 지킨다
+  function reserve() {
+    const p = chain.then(() => acquire());
+    chain = p.catch(() => {});
+    return p;
+  }
+
   return {
     request,
+    reserve,
     getMarkets: () => request('/market/all', { isDetails: 'true' }),
     getTickers: (markets) => request('/ticker', { markets: markets.join(',') }),
     async getCandles(unit, market, count = 200, to) {
@@ -168,7 +188,7 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
 
   function describe(e) {
     if (!e) return '알 수 없는 오류';
-    if (e.status === 429) return '요청이 너무 많아 업비트가 잠시 제한함(429)';
+    if (e.status === 429) return '요청이 너무 많아 업비트가 잠시 제한함(429) · 같은 PC·인터넷에서 이 앱을 연 탭이나 다른 시세 프로그램이 여럿이면 줄여 주세요';
     if (e.status === 418) return '업비트가 요청을 일시 차단함(418)';
     if (e.code === 'network') return '네트워크 오류 또는 브라우저 차단(인터넷 연결·광고 차단 확장 확인)';
     return e.message || String(e);
@@ -189,14 +209,26 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
     }
   }
 
+  // 실패가 이어지면 간격을 2배씩 늘린다(최대 POLL_BACKOFF_MAX_MS), 성공하면 원래 간격으로
+  function pollDelay() {
+    return Math.min(pollMs * 2 ** Math.min(pollFails, 5), Math.max(pollMs, POLL_BACKOFF_MAX_MS));
+  }
+
+  function pollLoop() {
+    pollTimer = setTimeout(async () => {
+      await pollOnce();
+      if (pollTimer) pollLoop();
+    }, pollDelay());
+  }
+
   function startPolling() {
     if (pollTimer || closed) return;
     pollOnce();
-    pollTimer = setInterval(pollOnce, pollMs);
+    pollLoop();
   }
 
   function stopPolling() {
-    clearInterval(pollTimer);
+    clearTimeout(pollTimer);
     pollTimer = null;
   }
 
@@ -236,13 +268,28 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
     else scheduleReconnect();
   }
 
+  let waitingSlot = false;
   function connect() {
-    if (closed) return;
+    if (closed || waitingSlot) return;
     if (!WS) {
       startPolling();
       return;
     }
     if (status !== 'polling' && status !== 'offline') setStatus('connecting');
+    if (typeof client.reserve === 'function') {
+      // 연결 요청도 업비트 요청 한도에 포함되므로 REST 요청과 같은 줄에서 차례를 기다린다
+      waitingSlot = true;
+      client.reserve().then(() => {
+        waitingSlot = false;
+        if (!closed && !wsOpen()) openSocket();
+      });
+      return;
+    }
+    openSocket();
+  }
+
+  function openSocket() {
+    cleanupSocket();
     try {
       ws = new WS(url);
     } catch (e) {
