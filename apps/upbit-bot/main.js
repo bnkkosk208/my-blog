@@ -3,16 +3,14 @@ import { createStore, tokenStore } from './lib/store.js';
 import { createPublicClient, createPriceFeed, normalizeMarkets, ORIGIN_INTERVAL_MS } from './lib/upbit-public.js';
 import { STRATEGIES, PARAM_SPECS, STRATEGY_UNITS, candleUnitOf, validateParams, evaluate, isPriceBased } from './lib/strategies.js';
 import { CANDLE_UNITS, closedOnly, nextCloseTime, formatKst } from './lib/candles.js';
-import { sma, rsiWilder } from './lib/indicators.js';
 import { runBacktest } from './lib/backtest.js';
 import { FEE_RATE, MIN_ORDER_KRW } from './lib/market-rules.js';
 import { PaperBroker, LiveBroker, coinOf } from './lib/brokers.js';
 import { BotEngine, freshBotState } from './lib/bot.js';
-import { createChart } from './ui/chart.js';
 import * as V from './ui/views.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog } from './ui/live-gate.js';
 
-export const APP_VERSION = '1.1.1'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '1.2.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -110,7 +108,12 @@ const app = {
 
 // 브라우저에서 부르면 업비트 'Origin 요청 10초당 1회' 한도가 걸리므로 모든 요청을 그 간격으로 보낸다
 const client = createPublicClient({ minIntervalMs: ORIGIN_INTERVAL_MS });
-const chart = createChart($('chart'));
+// 차트는 뺐다(간결한 시세 화면). 기존 호출이 남아 있어도 아무 일도 하지 않도록 빈 객체를 둔다
+const chart = { setData() {}, updateLastPrice() {}, redraw() {}, setMessage(msg) { showDataNotice(msg); } };
+function showDataNotice(msg) {
+  const el = document.getElementById('feed-reason');
+  if (el && !el.textContent) el.textContent = msg;
+}
 let engine = null;
 let feed = null;
 let monitor = null;
@@ -370,18 +373,7 @@ async function loadStrategyCandles() {
 }
 
 async function loadChartCandles() {
-  if (app.chartUnit === app.strategyUnit && app.strategyNext > Date.now() && app.strategyCandles.length) {
-    app.chartCandles = app.strategyCandles.map((c) => ({ ...c }));
-    app.chartNext = app.strategyNext;
-    updateChart();
-    return;
-  }
-  app.chartNext = Infinity; // 요청 대기 중 중복 요청 방지
-  try {
-    await fetchCandles(app.chartUnit, settings.market);
-  } catch (e) {
-    onDataError(e, 'chart');
-  }
+  app.chartNext = Infinity; // 차트를 그리지 않으므로 따로 불러오지 않는다
 }
 
 async function reloadData() {
@@ -391,79 +383,12 @@ async function reloadData() {
   await loadChartCandles();
 }
 
-// ---------- 차트 ----------
-function renderChartUnits() {
-  const box = $('chart-units');
-  V.clear(box);
-  const units = DEBUG ? ['minutes/1', ...STRATEGY_UNITS] : STRATEGY_UNITS;
-  for (const u of units) {
-    box.append(V.el('button', {
-      type: 'button',
-      'aria-pressed': String(u === app.chartUnit),
-      dataset: { unit: u },
-      text: CANDLE_UNITS[u].label,
-      onclick: () => {
-        if (app.chartUnit === u) return;
-        app.chartUnit = u;
-        renderChartUnits();
-        app.chartCandles = [];
-        chart.setData({ candles: [] });
-        loadChartCandles();
-      }
-    }));
-  }
-}
-
-function chartMarkers() {
-  const bt = app.backtest;
-  if (activeTab() === 'tab-backtest' && bt && bt.market === settings.market && bt.unit === app.chartUnit) return bt.markers;
-  return app.logs[app.mode]
-    .filter((l) => (l.kind === 'buy' || l.kind === 'sell') && l.market === settings.market)
-    .map((l) => ({ t: l.at, side: l.kind, price: l.price }));
-}
-
-function updateChart() {
-  const cs = app.chartCandles;
-  const sid = settings.strategyId;
-  const p = settings.params[sid];
-  const closes = cs.map((c) => c.c);
-  const maS = sid === 'ma' ? p.short : 5;
-  const maL = sid === 'ma' ? p.long : 20;
-  const ind = currentIndicators();
-  const data = {
-    candles: cs,
-    unit: app.chartUnit,
-    ma: { short: sma(closes, maS), long: sma(closes, maL) },
-    target: sid === 'vb' && app.chartUnit === 'days' ? ind?.target || 0 : 0,
-    levels: sid === 'dip' && app.chartUnit === 'days' ? dipLevels(ind) : [],
-    markers: chartMarkers(),
-    rsi: sid === 'rsi' ? { values: rsiWilder(closes, p.period), low: p.low, high: p.high } : null
-  };
-  $('chart-wrap').classList.toggle('with-rsi', !!data.rsi);
-  $('legend-vb').hidden = sid !== 'vb';
-  $('legend-dip').hidden = sid !== 'dip';
-  $('legend-ma1').textContent = `MA${maS}`;
-  $('legend-ma2').textContent = `MA${maL}`;
-  const price = app.prices[settings.market];
-  $('chart').setAttribute('aria-label', `${settings.market} ${CANDLE_UNITS[app.chartUnit].label}봉 차트${price ? `, 현재가 ${V.fmtPrice(price)}원` : ''}`);
-  if (!cs.length) chart.setMessage('차트 데이터를 불러오는 중…');
-  chart.setData(data);
-}
+// ---------- 차트(제거됨) ----------
+function renderChartUnits() {}
+function updateChart() {}
 
 // 상태 줄용 등락률(예: −3.2%)
 const fmtSignedPct = (r) => V.fmtPct(r, 1).replace(/^-/, '−');
-
-// 조정 매수: 미보유면 매수가격선, 보유 중이면 익절선·손절선
-function dipLevels(ind) {
-  if (!ind) return [];
-  if (ind.takeProfit) {
-    return [
-      { price: ind.takeProfit, label: '익절선', color: 'up' },
-      { price: ind.stopLine, label: '손절선', color: 'down' }
-    ];
-  }
-  return ind.buyLine ? [{ price: ind.buyLine, label: '매수가격선', color: 'target' }] : [];
-}
 
 // ---------- 전략·파라미터 폼 ----------
 function parseNum(v) {
@@ -475,7 +400,9 @@ function parseNum(v) {
 function renderStrategy() {
   const sid = settings.strategyId;
   document.querySelectorAll('input[name="strategy"]').forEach((r) => { r.checked = r.value === sid; });
-  $('strategy-desc').textContent = STRATEGIES[sid].desc;
+  // 한 줄 요약만 보이고, 자세한 설명은 마우스를 올리면 보인다
+  $('strategy-desc').textContent = STRATEGIES[sid].summary;
+  $('strategy-desc').title = STRATEGIES[sid].desc;
   const box = $('params');
   V.clear(box);
   const p = settings.params[sid];

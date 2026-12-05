@@ -16,27 +16,26 @@
       // 저장소 접근 불가 시 시스템 설정만 따른다
     }
   </script>
-  <link rel="stylesheet" href="./style.css?v=1.1.1">
+  <link rel="stylesheet" href="./style.css?v=1.2.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=1.1.1",
-    "./lib/bot.js": "./lib/bot.js?v=1.1.1",
-    "./lib/brokers.js": "./lib/brokers.js?v=1.1.1",
-    "./lib/candles.js": "./lib/candles.js?v=1.1.1",
-    "./lib/indicators.js": "./lib/indicators.js?v=1.1.1",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=1.1.1",
-    "./lib/store.js": "./lib/store.js?v=1.1.1",
-    "./lib/strategies.js": "./lib/strategies.js?v=1.1.1",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=1.1.1",
-    "./ui/chart.js": "./ui/chart.js?v=1.1.1",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=1.1.1",
-    "./ui/views.js": "./ui/views.js?v=1.1.1"
+    "./lib/backtest.js": "./lib/backtest.js?v=1.2.0",
+    "./lib/bot.js": "./lib/bot.js?v=1.2.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=1.2.0",
+    "./lib/candles.js": "./lib/candles.js?v=1.2.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=1.2.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=1.2.0",
+    "./lib/store.js": "./lib/store.js?v=1.2.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=1.2.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=1.2.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=1.2.0",
+    "./ui/views.js": "./ui/views.js?v=1.2.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=1.1.1"></script>
+  <script type="module" src="./main.js?v=1.2.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -54,12 +53,9 @@
     </div>
     <p class="chips">
       <span class="chip off" id="server-chip">○ 서버 없음</span>
-      <span class="chip" id="mode-chip">모의투자 중</span>
-      <button type="button" class="chip chip-btn" id="feed-chip">○ 시세 연결 중</button>
-      <span class="chip warn" id="storage-chip" hidden>저장 불가 · 새로고침하면 초기화</span>
+      <span class="chip" id="mode-chip" hidden>모의투자 중</span>
+      <span class="chip warn" id="storage-chip" hidden>저장 안 됨</span>
     </p>
-    <p class="notice small" id="feed-reason" role="status"></p>
-    <p class="notice">봇은 이 탭이 열려 있는 동안만 동작합니다.</p>
   </header>
 
   <div id="restore-banner" class="banner" hidden>
@@ -75,36 +71,23 @@
       <section class="card ticker" aria-labelledby="ticker-title">
         <h2 class="sr-only" id="ticker-title">시세</h2>
         <div class="market-row">
-          <label class="sr-only" for="market-search">마켓 검색</label>
-          <input id="market-search" class="input" type="search" placeholder="검색 (예: 비트, BTC)" autocomplete="off">
           <label class="sr-only" for="market-select">마켓</label>
           <select id="market-select" class="input"><option value="KRW-BTC">KRW-BTC 비트코인</option></select>
+          <label class="sr-only" for="market-search">마켓 검색</label>
+          <input id="market-search" class="input" type="search" placeholder="검색" autocomplete="off">
           <span class="badge warn" id="market-warning" hidden>유의</span>
         </div>
-        <div class="price-row">
-          <span class="price" id="price">-</span>
-          <span class="change" id="change-rate"></span>
-          <span class="change small" id="change-price"></span>
+        <div class="price" id="price">-</div>
+        <div class="change-row">
+          <span class="change-pill" id="change-rate"></span>
+          <span class="change" id="change-price"></span>
         </div>
-        <p class="muted small" id="volume">거래대금 -</p>
+        <div class="ticker-foot">
+          <button type="button" class="chip chip-btn" id="feed-chip">○ 연결 중</button>
+          <span class="muted small" id="volume">거래대금 -</span>
+        </div>
+        <p class="notice small" id="feed-reason" role="status"></p>
         <p class="sr-only" id="price-live" aria-live="polite"></p>
-      </section>
-
-      <section class="card chart-card" aria-labelledby="chart-title">
-        <div class="chart-head">
-          <h2 class="card-title" id="chart-title">차트</h2>
-          <div class="seg" id="chart-units" role="group" aria-label="차트 캔들 단위"></div>
-        </div>
-        <div class="chart-wrap" id="chart-wrap">
-          <canvas id="chart" role="img" aria-label="차트"></canvas>
-        </div>
-        <p class="legend small muted">
-          <span class="lg lg-ma1"></span><span id="legend-ma1">단기 MA</span>
-          <span class="lg lg-ma2"></span><span id="legend-ma2">장기 MA</span>
-          <span class="lg-group" id="legend-vb" hidden><span class="lg lg-target"></span>목표가</span>
-          <span class="lg-group" id="legend-dip"><span class="lg lg-target"></span>매수가격선 <span class="lg lg-tp"></span>익절선 <span class="lg lg-stop"></span>손절선</span>
-          <span class="up">▲</span>매수 <span class="down">▼</span>매도
-        </p>
       </section>
     </div>
 
@@ -151,6 +134,7 @@
           <button type="button" class="btn" id="stop-btn" disabled>■ 정지</button>
           <button type="button" class="btn danger" id="halt-btn">모두 정지</button>
         </div>
+        <p class="muted small hint">탭을 닫으면 봇도 멈춰요</p>
 
         <div class="status-box">
           <p><span class="muted">상태</span> <strong id="bot-status">정지</strong> <span class="muted small" id="next-eval"></span></p>
@@ -166,9 +150,8 @@
       </div>
 
       <div role="tabpanel" id="panel-backtest" aria-labelledby="tab-backtest" hidden>
-        <p class="small">현재 마켓·전략·파라미터로 최근 캔들 200개를 시험합니다. 수수료 0.05%, 슬리피지는 설정값을 씁니다.</p>
+        <p class="muted small">지금 설정으로 최근 캔들 200개를 시험해요. 과거 성과가 미래를 보장하지 않아요.</p>
         <button type="button" class="btn primary" id="backtest-btn">백테스트 실행</button>
-        <p class="notice small">과거 성과는 미래 수익을 보장하지 않습니다. 200개 캔들은 짧은 기간입니다.</p>
         <p class="error small" id="backtest-error" role="alert"></p>
         <div id="backtest-result"></div>
       </div>
@@ -259,7 +242,7 @@
   </main>
 
   <footer class="risk-bar">
-    <span>모의투자용 학습 도구입니다. 수익을 보장하지 않으며 실거래 손실 책임은 사용자에게 있습니다.</span>
+    <span>모의투자 학습용 · 수익 보장 없음</span>
     <button type="button" class="link-btn" id="risk-more">자세히</button>
     <a class="link-btn" href="./quickstart.html" target="_blank" rel="noopener">실거래 빠른 시작</a>
     <span class="version" id="app-version"></span>
