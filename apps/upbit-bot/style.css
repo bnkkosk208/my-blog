@@ -173,6 +173,27 @@ body:not(.is-live) #server-chip { display: none; }
 }
 .change-pill:empty { display: none; }
 .change { font-weight: 600; font-variant-numeric: tabular-nums; }
+/* 매수·매도 포인트: 가격선과 현재가까지 거리 */
+.points { display: grid; gap: 6px; margin-top: 16px; }
+.points:empty, .recent-trades:empty { display: none; }
+.point {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px;
+  padding: 10px 12px; border-radius: 10px; background: var(--bg-subtle); border-left: 4px solid var(--border);
+}
+.point.buy { border-left-color: var(--up); }
+.point.sell-up { border-left-color: var(--up); }
+.point.sell-down { border-left-color: var(--down); }
+.point.hit { outline: 2px solid currentColor; }
+.point-label { font-weight: 700; font-size: 0.9rem; }
+.point.buy .point-label, .point.sell-up .point-label { color: var(--up); }
+.point.sell-down .point-label { color: var(--down); }
+.point-price { font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.point-gap { font-size: 0.8rem; color: var(--text-muted); font-variant-numeric: tabular-nums; min-width: 72px; text-align: right; }
+.point.note { grid-template-columns: 1fr; font-size: 0.88rem; color: var(--text-muted); border-left-color: var(--accent); }
+.recent-trades { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; font-size: 0.85rem; }
+.recent-trades li { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+.recent-trades .t-buy { color: var(--up); font-weight: 700; }
+.recent-trades .t-sell { color: var(--down); font-weight: 700; }
 .ticker-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
 .ticker-foot .chip { font-size: 0.8rem; }
 #volume { margin: 0; }

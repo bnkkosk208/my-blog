@@ -10,7 +10,7 @@ import { BotEngine, freshBotState } from './lib/bot.js';
 import * as V from './ui/views.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog } from './ui/live-gate.js';
 
-export const APP_VERSION = '1.2.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '1.2.1'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -159,7 +159,7 @@ function addLog(entry) {
     renderServerChip();
   }
   if (entry.mode === app.mode) renderLogs();
-  if (entry.kind === 'buy' || entry.kind === 'sell') updateChart();
+  if (entry.kind === 'buy' || entry.kind === 'sell') renderRecentTrades();
 }
 
 function renderLogs() {
@@ -276,6 +276,7 @@ function onTicker(t) {
   chart.updateLastPrice(t.price);
   engine.onPrice();
   if (!engine.running) renderIndicators();
+  else renderPoints(engine.lastResult);
   if (Date.now() - app.lastAccountAt > 1000) refreshAccount();
 }
 
@@ -569,6 +570,7 @@ function renderIndicators() {
   const line = $('indicator-line');
   if (!r) {
     line.textContent = app.strategyCandles.length ? '-' : '캔들 불러오는 중…';
+    renderPoints(null);
     return;
   }
   const i = r.indicators || {};
@@ -584,7 +586,7 @@ function renderIndicators() {
       line.textContent = r.reason;
     }
   } else if (sid === 'vb') {
-    if (!i.target) { line.textContent = r.reason; return; }
+    if (!i.target) { line.textContent = r.reason; renderPoints(r); return; }
     const state = engine.state.position ? '보유 중' : price >= i.target ? '돌파' : '대기';
     line.textContent = `목표가 ${V.fmtPrice(i.target)}원 · 현재 ${state}${i.ma5 ? ` · 5일 평균 ${V.fmtPrice(i.ma5)}` : ''} · ${r.reason}`;
   } else if (sid === 'ma') {
@@ -598,7 +600,74 @@ function renderIndicators() {
       ? `RSI ${i.rsi.toFixed(2)} (직전 ${i.prevRsi?.toFixed(2)}) · 과매도 ${p.low} / 과매수 ${p.high} · ${r.reason}`
       : r.reason;
   }
-  if (isPriceBased(sid) && app.chartUnit === 'days') updateChart();
+  renderPoints(r);
+}
+
+// ---------- 매수·매도 포인트(차트 대신 가격선만 보여 준다) ----------
+function tradePoints(r) {
+  const sid = settings.strategyId;
+  const i = r?.indicators || {};
+  const pos = engine?.state.position;
+  const list = [];
+  if (sid === 'dip') {
+    if (i.takeProfit) {
+      list.push({ kind: 'sell-up', label: '익절', price: i.takeProfit });
+      list.push({ kind: 'sell-down', label: '손절', price: i.stopLine });
+    } else if (i.buyLine) {
+      list.push({ kind: 'buy', label: '매수', price: i.buyLine });
+    }
+  } else if (sid === 'vb') {
+    if (pos) list.push({ kind: 'note', text: '내일 09:00에 매도' });
+    else if (i.target) list.push({ kind: 'buy', label: '매수', price: i.target });
+  } else if (r?.reason) {
+    // 이동평균·RSI는 가격선이 없어 지금 신호 상태만 보여 준다
+    list.push({ kind: 'note', text: r.reason });
+  }
+  // 설정 탭의 손절·익절(보유 중일 때)
+  if (pos && pos.avgPrice > 0) {
+    const sf = settings.safety;
+    if (sf.takeProfit.on) list.push({ kind: 'sell-up', label: '익절(설정)', price: pos.avgPrice * (1 + sf.takeProfit.pct / 100) });
+    if (sf.stopLoss.on) list.push({ kind: 'sell-down', label: '손절(설정)', price: pos.avgPrice * (1 - sf.stopLoss.pct / 100) });
+  }
+  return list;
+}
+
+function renderPoints(r) {
+  const box = $('points');
+  const price = app.prices[settings.market];
+  V.clear(box);
+  for (const pt of tradePoints(r)) {
+    if (pt.kind === 'note') {
+      box.append(V.el('div', { class: 'point note', text: pt.text }));
+      continue;
+    }
+    if (!(pt.price > 0)) continue;
+    // 현재가에서 이 가격까지 남은 거리(+면 더 올라야, −면 더 내려야 닿음)
+    const gap = price > 0 ? pt.price / price - 1 : null;
+    // 내려가서 닿는 선(조정 매수의 매수선·손절선)과 올라가서 닿는 선(돌파 매수선·익절선)
+    const fromAbove = pt.kind === 'sell-down' || (pt.kind === 'buy' && settings.strategyId === 'dip');
+    const hit = gap != null && (fromAbove ? gap >= 0 : gap <= 0);
+    box.append(V.el('div', { class: `point ${pt.kind}${hit ? ' hit' : ''}` }, [
+      V.el('span', { class: 'point-label', text: pt.label }),
+      V.el('span', { class: 'point-price', text: `${V.fmtPrice(pt.price)}원` }),
+      V.el('span', { class: 'point-gap', text: gap == null ? '' : hit ? '도달' : `${fmtSignedPct(gap)} 남음` })
+    ]));
+  }
+  renderRecentTrades();
+}
+
+function renderRecentTrades() {
+  const ul = $('recent-trades');
+  V.clear(ul);
+  const trades = app.logs[app.mode].filter((l) => (l.kind === 'buy' || l.kind === 'sell') && l.market === settings.market).slice(0, 3);
+  for (const l of trades) {
+    const buy = l.kind === 'buy';
+    ul.append(V.el('li', {}, [
+      V.el('span', { class: buy ? 't-buy' : 't-sell', text: buy ? '▲ 매수' : '▼ 매도' }),
+      V.el('span', { text: `${V.fmtPrice(l.price)}원` }),
+      V.el('span', { class: 'muted', text: formatKst(l.at, 'datetime') })
+    ]));
+  }
 }
 
 // ---------- 봇 상태·버튼 ----------

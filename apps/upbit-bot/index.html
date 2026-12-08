@@ -16,26 +16,26 @@
       // 저장소 접근 불가 시 시스템 설정만 따른다
     }
   </script>
-  <link rel="stylesheet" href="./style.css?v=1.2.0">
+  <link rel="stylesheet" href="./style.css?v=1.2.1">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=1.2.0",
-    "./lib/bot.js": "./lib/bot.js?v=1.2.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=1.2.0",
-    "./lib/candles.js": "./lib/candles.js?v=1.2.0",
-    "./lib/indicators.js": "./lib/indicators.js?v=1.2.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=1.2.0",
-    "./lib/store.js": "./lib/store.js?v=1.2.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=1.2.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=1.2.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=1.2.0",
-    "./ui/views.js": "./ui/views.js?v=1.2.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=1.2.1",
+    "./lib/bot.js": "./lib/bot.js?v=1.2.1",
+    "./lib/brokers.js": "./lib/brokers.js?v=1.2.1",
+    "./lib/candles.js": "./lib/candles.js?v=1.2.1",
+    "./lib/indicators.js": "./lib/indicators.js?v=1.2.1",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=1.2.1",
+    "./lib/store.js": "./lib/store.js?v=1.2.1",
+    "./lib/strategies.js": "./lib/strategies.js?v=1.2.1",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=1.2.1",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=1.2.1",
+    "./ui/views.js": "./ui/views.js?v=1.2.1"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=1.2.0"></script>
+  <script type="module" src="./main.js?v=1.2.1"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -82,6 +82,8 @@
           <span class="change-pill" id="change-rate"></span>
           <span class="change" id="change-price"></span>
         </div>
+        <div class="points" id="points" aria-label="매수·매도 포인트"></div>
+        <ul class="recent-trades" id="recent-trades" aria-label="최근 매매"></ul>
         <div class="ticker-foot">
           <button type="button" class="chip chip-btn" id="feed-chip">○ 연결 중</button>
           <span class="muted small" id="volume">거래대금 -</span>
