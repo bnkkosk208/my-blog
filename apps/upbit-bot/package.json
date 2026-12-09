@@ -1,6 +1,6 @@
 {
   "name": "upbit-bot",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "description": "업비트 자동매매 봇 (모의투자 + 각자 설치형 로컬 서버 실거래). 외부 의존성 없음",
   "type": "module",

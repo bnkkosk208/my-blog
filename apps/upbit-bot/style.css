@@ -173,23 +173,31 @@ body:not(.is-live) #server-chip { display: none; }
 }
 .change-pill:empty { display: none; }
 .change { font-weight: 600; font-variant-numeric: tabular-nums; }
-/* 매수·매도 포인트: 가격선과 현재가까지 거리 */
-.points { display: grid; gap: 6px; margin-top: 16px; }
+/* 매수·매도 포인트: 시세 카드 맨 위에 크게. 현재가까지 남은 거리와 도달 여부 */
+.points { display: grid; gap: 8px; margin-top: 14px; }
 .points:empty, .recent-trades:empty { display: none; }
 .point {
-  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px;
-  padding: 10px 12px; border-radius: 10px; background: var(--bg-subtle); border-left: 4px solid var(--border);
+  --c: var(--accent);
+  display: grid; grid-template-columns: auto 1fr; grid-template-areas: "label gap" "price price";
+  align-items: center; gap: 2px 10px; padding: 12px 14px; border-radius: 12px;
+  background: color-mix(in srgb, var(--c) 12%, var(--bg)); border: 2px solid color-mix(in srgb, var(--c) 45%, transparent);
 }
-.point.buy { border-left-color: var(--up); }
-.point.sell-up { border-left-color: var(--up); }
-.point.sell-down { border-left-color: var(--down); }
-.point.hit { outline: 2px solid currentColor; }
-.point-label { font-weight: 700; font-size: 0.9rem; }
-.point.buy .point-label, .point.sell-up .point-label { color: var(--up); }
-.point.sell-down .point-label { color: var(--down); }
-.point-price { font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
-.point-gap { font-size: 0.8rem; color: var(--text-muted); font-variant-numeric: tabular-nums; min-width: 72px; text-align: right; }
-.point.note { grid-template-columns: 1fr; font-size: 0.88rem; color: var(--text-muted); border-left-color: var(--accent); }
+.point.buy, .point.sell-up { --c: var(--up); }
+.point.sell-down { --c: var(--down); }
+.point.hit { border-color: var(--c); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 25%, transparent); animation: point-pulse 1.2s ease-in-out infinite alternate; }
+@keyframes point-pulse { to { box-shadow: 0 0 0 6px color-mix(in srgb, var(--c) 10%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .point.hit { animation: none; } }
+.point-label { grid-area: label; font-weight: 800; font-size: 0.95rem; color: var(--c); }
+.point-price { grid-area: price; font-weight: 800; font-size: clamp(1.5rem, 7vw, 1.9rem); letter-spacing: -0.01em; color: var(--c); font-variant-numeric: tabular-nums; }
+.point-gap {
+  grid-area: gap; justify-self: end; font-size: 0.85rem; font-weight: 700; padding: 3px 10px; border-radius: 999px;
+  background: var(--bg); color: var(--text); font-variant-numeric: tabular-nums;
+}
+.point.hit .point-gap { background: var(--c); color: #fff; }
+.point.note { display: block; font-size: 0.92rem; font-weight: 600; color: var(--text); }
+/* 두 개(익절·손절)면 넓은 화면에서 나란히 */
+@media (min-width: 480px) { .points:has(.point + .point:not(.note)) { grid-template-columns: 1fr 1fr; } }
+.price { margin-top: 14px; }
 .recent-trades { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; font-size: 0.85rem; }
 .recent-trades li { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
 .recent-trades .t-buy { color: var(--up); font-weight: 700; }

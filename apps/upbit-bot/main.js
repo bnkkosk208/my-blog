@@ -1,7 +1,7 @@
 // 엔트리: 상태 초기화, 모듈 연결, 이벤트 바인딩
 import { createStore, tokenStore } from './lib/store.js';
 import { createPublicClient, createPriceFeed, normalizeMarkets, ORIGIN_INTERVAL_MS } from './lib/upbit-public.js';
-import { STRATEGIES, PARAM_SPECS, STRATEGY_UNITS, candleUnitOf, validateParams, evaluate, isPriceBased } from './lib/strategies.js';
+import { STRATEGIES, PARAM_SPECS, STRATEGY_UNITS, candleUnitOf, validateParams, evaluate, isPriceBased, dipBuyLine, dipTakeProfit, dipStopLine } from './lib/strategies.js';
 import { CANDLE_UNITS, closedOnly, nextCloseTime, formatKst } from './lib/candles.js';
 import { runBacktest } from './lib/backtest.js';
 import { FEE_RATE, MIN_ORDER_KRW } from './lib/market-rules.js';
@@ -10,7 +10,7 @@ import { BotEngine, freshBotState } from './lib/bot.js';
 import * as V from './ui/views.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog } from './ui/live-gate.js';
 
-export const APP_VERSION = '1.2.1'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '1.2.2'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -610,11 +610,16 @@ function tradePoints(r) {
   const pos = engine?.state.position;
   const list = [];
   if (sid === 'dip') {
-    if (i.takeProfit) {
-      list.push({ kind: 'sell-up', label: '익절', price: i.takeProfit });
-      list.push({ kind: 'sell-down', label: '손절', price: i.stopLine });
-    } else if (i.buyLine) {
-      list.push({ kind: 'buy', label: '매수', price: i.buyLine });
+    // 입력 중인 하락폭·익절폭·손절폭을 바로 반영한다(판정 결과를 기다리지 않음)
+    const p = settings.params.dip;
+    const ok = (v, max) => Number.isFinite(v) && v > 0 && v <= max;
+    const entry = pos?.avgPrice || i.entry;
+    if (entry > 0) {
+      if (ok(p.risePct, 100)) list.push({ kind: 'sell-up', label: `익절 +${p.risePct}%`, price: dipTakeProfit(entry, p.risePct) });
+      if (ok(p.stopPct, 100)) list.push({ kind: 'sell-down', label: `손절 −${p.stopPct}%`, price: dipStopLine(entry, p.stopPct) });
+    } else {
+      const prevClose = i.prevClose || dipPrevClose();
+      if (prevClose > 0 && ok(p.dropPct, 100)) list.push({ kind: 'buy', label: `매수 −${p.dropPct}%`, price: dipBuyLine(prevClose, p.dropPct) });
     }
   } else if (sid === 'vb') {
     if (pos) list.push({ kind: 'note', text: '내일 09:00에 매도' });
@@ -630,6 +635,15 @@ function tradePoints(r) {
     if (sf.stopLoss.on) list.push({ kind: 'sell-down', label: '손절(설정)', price: pos.avgPrice * (1 - sf.stopLoss.pct / 100) });
   }
   return list;
+}
+
+// 조정 매수의 기준(전일 종가): 일봉 목록에서 오늘 봉 바로 앞 봉의 종가
+function dipPrevClose() {
+  const cs = app.strategyUnit === 'days' ? app.strategyCandles : [];
+  const day = Math.floor(Date.now() / 86400000) * 86400000;
+  const last = cs[cs.length - 1];
+  if (!last) return 0;
+  return last.t === day ? cs[cs.length - 2]?.c || 0 : last.c;
 }
 
 function renderPoints(r) {
@@ -650,7 +664,7 @@ function renderPoints(r) {
     box.append(V.el('div', { class: `point ${pt.kind}${hit ? ' hit' : ''}` }, [
       V.el('span', { class: 'point-label', text: pt.label }),
       V.el('span', { class: 'point-price', text: `${V.fmtPrice(pt.price)}원` }),
-      V.el('span', { class: 'point-gap', text: gap == null ? '' : hit ? '도달' : `${fmtSignedPct(gap)} 남음` })
+      V.el('span', { class: 'point-gap', text: gap == null ? '' : hit ? '도달!' : `${fmtSignedPct(gap)} 남음` })
     ]));
   }
   renderRecentTrades();
