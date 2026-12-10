@@ -13,11 +13,12 @@ import {
   addSlot, removeSlot, canChangeMarket, copySlotSettings, freshAccountState
 } from './lib/slots.js';
 import * as V from './ui/views.js';
-import { tradePoints, pointGap, nearestPoint, slotPointText, fmtGapPct } from './ui/points.js';
-import { renderSlotList, renderAccountSummary, renderSlotHolding } from './ui/slots.js';
+import { tradePoints, nearestPoint, cardPointLines } from './ui/points.js';
+import { renderBoard, renderAccountSummary, renderSlotHolding } from './ui/slots.js';
+import { planCandleLoads, previewBackoff } from './ui/board.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog } from './ui/live-gate.js';
 
-export const APP_VERSION = '2.0.1'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.1.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -68,6 +69,9 @@ const app = {
   lastAccountAt: 0,
   lastAriaAt: 0,
   previewRetryAt: 0,
+  loadBusy: false,
+  loadFailUntil: {},
+  accountTrail: null,
   rowsPending: false,
   lastRowsAt: 0,
   hitAnnounced: {},
@@ -292,7 +296,7 @@ function changeMarket(market) {
   renderSelected();
   renderLogSlotOptions();
   renderCopyOptions();
-  ensureSelectedCandles(2);
+  pumpCandleLoads();
   refreshAccount(true);
 }
 
@@ -303,44 +307,26 @@ function updateFeedMarkets() {
 // ---------- 시세 ----------
 function onTicker(t) {
   if (!(t.price > 0) || !settings.slots.some((s) => s.market === t.market)) return;
-  const prev = app.prices[t.market];
   app.prices[t.market] = t.price;
   app.tickers[t.market] = t;
   manager.onPrice(t.market);
   if (t.market === selected().market) {
-    renderTicker(prev);
     renderIndicators();
+    announcePrice();
   }
+  // 카드는 묶어서(초당 최대 2회) 바뀐 값만 고친다
   scheduleRows();
   if (Date.now() - app.lastAccountAt > 1000) refreshAccount();
+  // (Review) 여러 종목 시세가 한꺼번에 오면 첫 건만 반영되고 나머지는 1초 제한에 걸려 '일부 가격 대기'·옛 총평가가 남던 문제: 끝에 한 번 더
+  else if (!app.accountTrail) app.accountTrail = setTimeout(() => { app.accountTrail = null; refreshAccount(); }, 1000);
 }
 
-function renderTicker(prev) {
+// 스크린리더 가격 읽기는 선택 종목만 5초에 1회
+function announcePrice() {
   const t = app.tickers[selected().market];
-  const priceEl = $('price');
-  if (!t) {
-    V.setText(priceEl, '-', 'flat');
-    V.setText($('change-rate'), '', 'flat');
-    V.setText($('change-price'), '', 'flat');
-    V.setText($('volume'), '거래대금 -');
-    return;
-  }
-  const cls = V.trendClass(t.changeRate);
-  V.setText(priceEl, `${V.fmtPrice(t.price)}원`, cls);
-  V.setText($('change-rate'), `${t.changeRate > 0 ? '▲' : t.changeRate < 0 ? '▼' : ''} ${V.fmtPct(t.changeRate)}`, cls);
-  const diff = Math.abs(t.changePrice);
-  V.setText($('change-price'), diff > 0 ? `${t.changePrice > 0 ? '+' : '-'}${V.fmtPrice(diff)}` : '0', cls);
-  V.setText($('volume'), `거래대금(24h) ${V.fmtBigKrw(t.accTradePrice24h)}`);
-  if (prev && prev !== t.price) {
-    const f = t.price > prev ? 'flash-up' : 'flash-down';
-    priceEl.classList.add(f);
-    setTimeout(() => priceEl.classList.remove(f), 150);
-  }
-  // 스크린리더 가격 읽기는 선택 슬롯만 5초에 1회
-  if (Date.now() - app.lastAriaAt > 5000) {
-    app.lastAriaAt = Date.now();
-    $('price-live').textContent = `${slotName(selected())} ${V.fmtPrice(t.price)}원, ${V.fmtPct(t.changeRate)}`;
-  }
+  if (!t || Date.now() - app.lastAriaAt <= 5000) return;
+  app.lastAriaAt = Date.now();
+  $('price-live').textContent = `${slotName(selected())} ${V.fmtPrice(t.price)}원, ${V.fmtPct(t.changeRate)}`;
 }
 
 function onFeedStatus(s, info = {}) {
@@ -372,23 +358,45 @@ function onDataError(e) {
   app.previewRetryAt = Date.now() + wait;
 }
 
-/**
- * 선택 슬롯의 전략 캔들을 (신선하지 않을 때만) 받는다. 정지 슬롯 미리보기는 P2(결정 M9), 페이지 처음 로드는 P1
- * 실행 중 슬롯은 엔진이 P1로 받으므로 여기서 요청하지 않는다
- */
-function ensureSelectedCandles(priority = 2) {
-  const slot = selected();
-  if (!slot.market || engineOf(slot.id)?.running) return;
-  const p = slot.params[slot.strategyId];
-  if (!validateParams(slot.strategyId, p).ok) return;
-  const unit = slotUnit(slot);
-  if (cache.isFresh(slot.market, unit) || cache.isPending(unit, slot.market)) return;
-  if (Date.now() < app.previewRetryAt) return;
-  cache.get(unit, slot.market, { priority }).then(() => {
-    if (selected().id === slot.id) renderIndicators();
+// 정지 종목 포인트용 전략 캔들(결정 M9 변경, spec-board.md)
+// 선택 종목 먼저, 나머지는 슬롯 순서로 10.5초 요청 줄에 P2로 "한 건씩" 넣는다(앞 건이 끝나야 다음 건).
+// 캐시가 신선하면(다음 캔들 마감 전) 넣지 않으므로 처음 한 바퀴 뒤에는 캔들 마감 때만 다시 받는다.
+// 실행 중 종목은 엔진이 P1로 받으므로 여기서 요청하지 않는다(P1이 항상 먼저 나감)
+function candlePlan() {
+  return planCandleLoads({
+    slots: settings.slots,
+    selectedId: selected().id,
+    isRunning: (s) => !!engineOf(s.id)?.running,
+    isValid: (s) => validateParams(s.strategyId, s.params[s.strategyId]).ok,
+    unitOf: slotUnit,
+    // 받기에 실패한 캔들은 1분 동안 건너뛴다(한 종목 오류가 다른 카드를 막지 않게)
+    isFresh: (market, unit) => cache.isFresh(market, unit) || (app.loadFailUntil[`${market}|${unit}`] || 0) > Date.now(),
+    isPending: (market, unit) => cache.isPending(unit, market)
+  });
+}
+
+function pumpCandleLoads() {
+  if (app.loadBusy || Date.now() < app.previewRetryAt) return;
+  const next = candlePlan()[0];
+  if (!next) return;
+  app.loadBusy = true;
+  delete app.loadFailUntil[next.key];
+  cache.get(next.unit, next.market, { priority: 2 }).then((list) => {
+    // (Review) 빈 응답·마감 지난 봉뿐이면 15초마다 다시 받지 않고 1분 쉰다(다른 종목 차례를 막지 않게)
+    const wait = previewBackoff(list, CANDLE_UNITS[next.unit].ms, Date.now());
+    if (wait) app.loadFailUntil[next.key] = Date.now() + wait;
+    if (selected().market === next.market) renderIndicators();
+  }).catch((e) => {
+    onDataError(e);
+    app.loadFailUntil[next.key] = Date.now() + 60000;
+  }).finally(() => {
+    app.loadBusy = false;
     scheduleRows();
-  }).catch(onDataError);
+    // 다음 건은 바로 줄에 넣는다(실제 전송 간격은 요청 줄이 10.5초로 지킨다)
+    setTimeout(pumpCandleLoads, 0);
+  });
   renderQueueWait();
+  scheduleRows();
 }
 
 function slotCandles(slot) {
@@ -427,7 +435,7 @@ function renderIndicators() {
   const line = $('indicator-line');
   if (!r) {
     line.textContent = slotCandles(slot).length ? '-' : cache.isPending(slotUnit(slot), slot.market) || e?.refreshing ? '캔들 불러오는 중…' : '-';
-    renderPoints();
+    scheduleRows();
     return;
   }
   const i = r.indicators || {};
@@ -459,37 +467,16 @@ function renderIndicators() {
       ? `RSI ${i.rsi.toFixed(2)} (직전 ${i.prevRsi?.toFixed(2)}) · 과매도 ${p.low} / 과매수 ${p.high} · ${r.reason}`
       : r.reason;
   }
-  renderPoints();
+  scheduleRows();
 }
 
-// ---------- 매수·매도 포인트(선택 슬롯 시세 카드) ----------
-function renderPoints() {
-  const slot = selected();
-  const box = $('points');
-  const price = app.prices[slot.market];
-  box.setAttribute('aria-label', `${slotName(slot)} 매수·매도 포인트`);
-  V.clear(box);
-  for (const pt of slotPoints(slot)) {
-    if (pt.kind === 'note') {
-      box.append(V.el('div', { class: 'point note', text: pt.text }));
-      continue;
-    }
-    if (!(pt.price > 0)) continue;
-    const { gap, hit } = pointGap(pt, price, slot.strategyId);
-    box.append(V.el('div', { class: `point ${pt.kind}${hit ? ' hit' : ''}` }, [
-      V.el('span', { class: 'point-label', text: pt.label }),
-      V.el('span', { class: 'point-price', text: `${V.fmtPrice(pt.price)}원` }),
-      V.el('span', { class: 'point-gap', text: gap == null ? '' : hit ? '도달!' : `${fmtGapPct(gap)} 남음` })
-    ]));
-  }
-  renderRecentTrades();
-}
-
+// ---------- 최근 매매(선택 종목, 로그 탭 위쪽) ----------
 function renderRecentTrades() {
   const slot = selected();
   const ul = $('recent-trades');
   V.clear(ul);
-  const trades = app.logs[app.mode].filter((l) => (l.kind === 'buy' || l.kind === 'sell') && l.market === slot.market).slice(0, 3);
+  const trades = slot.market ? app.logs[app.mode].filter((l) => (l.kind === 'buy' || l.kind === 'sell') && l.market === slot.market).slice(0, 3) : [];
+  $('recent-empty').hidden = trades.length > 0;
   for (const l of trades) {
     const buy = l.kind === 'buy';
     ul.append(V.el('li', {}, [
@@ -500,7 +487,10 @@ function renderRecentTrades() {
   }
 }
 
-// ---------- 슬롯 목록 ----------
+// ---------- 종목 보드(카드) ----------
+// 보드 끝 칸 "+ 종목 추가"(카드를 다시 만들어도 맨 끝에 다시 붙인다)
+const addItem = $('add-slot-item');
+
 function slotStatus(slot) {
   const e = engineOf(slot.id);
   if (!e) return { text: '정지', cls: '' };
@@ -517,19 +507,34 @@ function strategyShort(slot) {
   return isPriceBased(sid) ? STRATEGY_SHORT[sid] : `${STRATEGY_SHORT[sid]} ${CANDLE_UNITS[slot.params[sid].unit]?.label || ''}`;
 }
 
-function rowPointText(slot) {
+// 카드의 매수·매도 포인트 줄(정지 종목도 로드 때 받은 캔들로 계산)
+function cardPoint(slot) {
   const e = engineOf(slot.id);
   const running = !!e?.running;
   // ma/rsi는 캔들 판정을 줄에서 기다리는 동안 '판정 대기'
-  if (running && e.refreshing && !isPriceBased(slot.strategyId)) return { text: '판정 대기', near: null };
+  if (running && e.refreshing && !isPriceBased(slot.strategyId)) return { point: { state: 'waiting', text: '판정 대기', lines: [] }, near: null };
   const points = slotPoints(slot);
-  const hasData = running ? !!e.lastResult || slotCandles(slot).length > 0 : slotCandles(slot).length > 0 || !!e?.state.position;
+  const hasCandles = slotCandles(slot).length > 0;
+  // (Review) 받았는데 0개인 캔들(빈 응답)은 '불러오는 중'이 아니라 '캔들 없음'(1분 뒤 다시 받는 동안에도 유지)
+  const emptyLoaded = !hasCandles && !!slot.market && Array.isArray(cache.peek(slotUnit(slot), slot.market));
+  const hasData = running ? !!e.lastResult || hasCandles : hasCandles || !!e?.state.position;
   const waiting = running && !e.lastResult;
+  // 정지 종목인데 아직 캔들이 없으면 로드 예약 중(spec-board: 카드에 "불러오는 중")
+  const loading = !running && !hasCandles && !emptyLoaded && !!slot.market && validateParams(slot.strategyId, slot.params[slot.strategyId]).ok;
   const price = app.prices[slot.market];
   return {
-    text: slotPointText({ points, price, strategyId: slot.strategyId, holding: !!e?.state.position, waiting, hasData }),
+    point: cardPointLines({ points, price, strategyId: slot.strategyId, holding: !!e?.state.position, waiting, loading, empty: emptyLoaded, hasData }),
     near: hasData ? nearestPoint(points, price, slot.strategyId) : null
   };
+}
+
+function holdingInfo(pos, price, market) {
+  if (!pos) return null;
+  const coin = coinOf(pos.market || market);
+  const qtyText = `보유 ${V.fmtQty(pos.qty)} ${coin}${pos.dryRun ? ' (가상)' : ''}`;
+  if (!(price > 0) || !(pos.cost > 0)) return { qtyText, pnlText: '평가손익 -', pnlCls: '' };
+  const pnl = pos.qty * price - pos.cost;
+  return { qtyText, pnlText: `${V.fmtSignedKrw(pnl)} (${V.fmtPct(pnl / pos.cost)})`, pnlCls: V.trendClass(pnl) };
 }
 
 function slotRows() {
@@ -539,11 +544,12 @@ function slotRows() {
     const info = marketInfo(slot.market);
     const t = app.tickers[slot.market];
     const st = slotStatus(slot);
-    const pt = rowPointText(slot);
+    const pt = cardPoint(slot);
     const badges = [];
     if (app.mode === 'live' && slot.market && !serverAllows(slot)) badges.push({ text: '서버 미허용', cls: 'live' });
     if (info.warning) badges.push({ text: '유의', cls: 'warn' });
     const pos = e?.state.position;
+    const holding = holdingInfo(pos, t?.price, slot.market);
     let pnlText = '';
     if (pos && t?.price > 0 && pos.cost > 0) pnlText = `, 평가손익 ${V.fmtPct(pos.qty * t.price / pos.cost - 1)}`;
     // 포인트 도달 알림은 슬롯마다 한 번만(가격이 오가도 반복하지 않음)
@@ -556,28 +562,31 @@ function slotRows() {
     }
     const valid = slotValid(slot);
     const allowed = serverAllows(slot);
+    const priceText = t?.price > 0 ? `, ${V.fmtPrice(t.price)}원 ${V.fmtPct(t.changeRate)}` : '';
     return {
       id: slot.id,
       name: info.korean || '',
       code: slot.market ? coinOf(slot.market) : '마켓 없음',
       price: t?.price,
       changeRate: t?.changeRate,
+      volumeText: t ? `거래대금 ${V.fmtBigKrw(t.accTradePrice24h)}` : '',
       strategy: strategyShort(slot),
       status: st.text,
       statusCls: st.cls,
-      point: pt.text,
+      point: pt.point,
+      holding,
       badges,
       running: !!e?.running,
       selected: slot.id === sel.id,
       toggleDisabled: !e?.running && (app.starting || !valid || !allowed),
       toggleTitle: !allowed ? '서버 허용 마켓이 아닙니다' : !valid ? '설정 오류를 먼저 고치세요' : '',
-      ariaLabel: `${slotName(slot)} 슬롯, ${STRATEGIES[slot.strategyId].name}, ${st.text}${pnlText}, ${pt.text}`
+      ariaLabel: `${slotName(slot)}${priceText}, ${STRATEGIES[slot.strategyId].name}, ${st.text}${pnlText}, ${pt.point.text}${slot.id === sel.id ? ', 선택됨' : ''}`
     };
   });
 }
 
 function renderRows() {
-  renderSlotList($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot });
+  renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, tail: addItem });
   $('slot-count').textContent = `(${settings.slots.length}/${MAX_SLOTS})`;
   $('add-slot-btn').disabled = settings.slots.length >= MAX_SLOTS;
 }
@@ -606,8 +615,9 @@ function selectSlot(id) {
   $('backtest-error').textContent = '';
   renderSelected();
   renderRows();
-  // 정지 슬롯은 고를 때만 캔들을 받는다(결정 M9, P2)
-  ensureSelectedCandles(2);
+  renderRecentTrades();
+  // 아직 캔들이 없으면 선택 종목이 다음 차례가 된다(P2, 한 건씩)
+  pumpCandleLoads();
 }
 
 async function toggleSlot(id) {
@@ -636,7 +646,7 @@ async function addSlotAction() {
   renderCopyOptions();
   renderRows();
   // 새 슬롯 행으로 포커스
-  requestAnimationFrame(() => document.querySelector(`#slot-list li[data-id="${r.slot.id}"] .slot-main`)?.focus());
+  requestAnimationFrame(() => document.querySelector(`#slot-list li[data-id="${r.slot.id}"] .card-main`)?.focus());
 }
 
 async function removeSlotAction() {
@@ -667,8 +677,8 @@ async function removeSlotAction() {
   renderSelected();
   renderRows();
   refreshAccount();
-  ensureSelectedCandles(2);
-  requestAnimationFrame(() => document.querySelector(`#slot-list li[data-id="${r.nextId}"] .slot-main`)?.focus());
+  pumpCandleLoads();
+  requestAnimationFrame(() => document.querySelector(`#slot-list li[data-id="${r.nextId}"] .card-main`)?.focus());
 }
 
 function renderCopyOptions() {
@@ -705,10 +715,9 @@ function renderSelectedHeader() {
   const slot = selected();
   const info = marketInfo(slot.market);
   const name = `${info.korean ? `${info.korean} ` : ''}${slot.market || '마켓 없음'}`;
-  $('sel-name').textContent = name;
+  $('recent-name').textContent = name;
   $('slot-edit-name').textContent = name;
   $('bt-slot-name').textContent = name;
-  $('market-warning').hidden = !info.warning;
 }
 
 // 선택 슬롯이 바뀌면 시세 카드·편집 폼·상세를 그 종목으로
@@ -719,8 +728,8 @@ function renderSelected() {
   renderStrategy();
   fillForm();
   renderCopyOptions();
-  renderTicker();
   renderIndicators();
+  renderRecentTrades();
   renderStatus();
   refreshAccount();
   if (app.logSlot !== 'all' && app.logSlot !== slot.id) renderLogs();
@@ -802,7 +811,7 @@ function onStrategyChanged() {
   app.previewRetryAt = 0;
   V.renderBacktest($('backtest-result'), null);
   renderIndicators();
-  ensureSelectedCandles(2);
+  pumpCandleLoads();
   scheduleRows();
 }
 
@@ -1498,8 +1507,8 @@ function tick() {
   try {
     // 각 슬롯 엔진을 기다리지 않고 깨운다(한 슬롯의 캔들 대기가 다른 슬롯·화면을 막지 않게)
     manager.heartbeat();
-    // 정지 상태인 선택 슬롯의 포인트용 캔들(신선하지 않을 때만, P2)
-    if (!selEngine()?.running) ensureSelectedCandles(2);
+    // 정지 종목 포인트용 캔들: 캐시가 신선하지 않은(캔들 마감 지난) 것만, P2로 한 건씩
+    pumpCandleLoads();
     renderNextEval();
     renderQueueWait();
     scheduleRows();
@@ -1529,10 +1538,8 @@ function initLifecycle() {
       if (!e?.running) continue;
       if (s.id === sel || (e.state.lastBeat && now - e.state.lastBeat > GAP_MS)) e.heartbeat({ force: true }).catch(() => {});
     }
-    if (!selEngine()?.running) {
-      app.previewRetryAt = 0;
-      ensureSelectedCandles(2);
-    }
+    // 정지 종목 캔들은 몰아서 받지 않고 기존 줄(P2, 한 건씩)에 맡긴다(선택 종목이 먼저)
+    pumpCandleLoads();
   });
 }
 
@@ -1546,6 +1553,7 @@ function init() {
   $('risk-close').addEventListener('click', () => $('risk-dialog').close());
   $('storage-chip').hidden = store.available;
   $('app-version').textContent = `v${APP_VERSION}`;
+  $('app-version-2').textContent = `v${APP_VERSION}`;
 
   initTheme();
   initTabs();
@@ -1558,8 +1566,9 @@ function init() {
   renderRows();
 
   feed = createPriceFeed({ client, onTicker, onStatus: onFeedStatus, pollMs: ORIGIN_INTERVAL_MS });
-  // 요청이 10.5초에 1번씩만 나가므로 선택 슬롯 캔들(P1) → 실시간 연결(P0) → 마켓 목록(하루 캐시, P2) 순으로 줄 세운다
-  ensureSelectedCandles(1);
+  // 요청이 10.5초에 1번씩만 나가므로 선택 종목 캔들(P2, 먼저 넣어 바로 나감) → 실시간 연결(P0) → 마켓 목록(하루 캐시, P2)
+  // → 나머지 정지 종목 캔들(P2, 한 건씩) 순으로 줄 세운다. 실행 중 종목의 판정(P1)은 언제나 P2보다 먼저 나간다
+  pumpCandleLoads();
   updateFeedMarkets();
   loadMarkets();
   initLifecycle();
