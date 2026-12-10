@@ -197,17 +197,19 @@ export class LiveBroker {
     return list.length;
   }
 
-  identifier() {
-    return `${this.botId}-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  // tag(슬롯 ID)가 있으면 upbitbot-s3-<ts>-<rand> 형식(서버 IDENT_RE: 영문·숫자·_.:- 1~100자)
+  identifier(tag) {
+    const t = tag ? `-${String(tag).replace(/[^A-Za-z0-9_.:]/g, '').slice(0, 20)}` : '';
+    return `${this.botId}${t}-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
-  async place(body, estimate) {
+  async place(body, estimate, { tag } = {}) {
     if (this.inFlight) throw new BrokerError('이전 주문이 처리 중입니다', 'in_flight');
     this.inFlight = true;
     try {
       let d;
       try {
-        d = await this.api('POST', '/api/orders', { ...body, identifier: this.identifier() });
+        d = await this.api('POST', '/api/orders', { ...body, identifier: this.identifier(tag) });
       } catch (e) {
         // 연결 끊김·업비트 응답 없음은 주문이 실제로 나갔는지 알 수 없다 → 확인 실패로 보고 봇을 멈추게 한다
         if (e.code === 'network' || e.code === 'upstream_unreachable' || e.status >= 500) {
@@ -259,15 +261,15 @@ export class LiveBroker {
     throw new BrokerError('체결 확인 시간 초과 — 업비트에서 주문 상태를 직접 확인하세요', 'unconfirmed', { uuid });
   }
 
-  async marketBuy(market, krwAmount, price = 0) {
+  async marketBuy(market, krwAmount, price = 0, opts = {}) {
     const krw = Math.floor(krwAmount);
     const estimate = { side: 'buy', market, price, qty: price > 0 ? floor8(krw / price) : 0, krw, fee: krw * FEE_RATE };
-    return this.place({ market, side: 'bid', ord_type: 'price', price: String(krw) }, estimate);
+    return this.place({ market, side: 'bid', ord_type: 'price', price: String(krw) }, estimate, opts);
   }
 
-  async marketSell(market, qty, price = 0) {
+  async marketSell(market, qty, price = 0, opts = {}) {
     const v = floor8(qty);
     const estimate = { side: 'sell', market, price, qty: v, krw: v * price, fee: v * price * FEE_RATE };
-    return this.place({ market, side: 'ask', ord_type: 'market', volume: String(v) }, estimate);
+    return this.place({ market, side: 'ask', ord_type: 'market', volume: String(v) }, estimate, opts);
   }
 }

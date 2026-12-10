@@ -124,6 +124,7 @@ DRY_RUN=true          ← 처음엔 시험 모드
 MAX_ORDER_KRW=10000   ← 1회 최대 1만 원
 DAILY_MAX_ORDERS=3    ← 하루 매수 3회
 ALLOWED_MARKETS=KRW-BTC</pre>
+        <p>여러 종목을 함께 돌리려면 <code>ALLOWED_MARKETS=KRW-BTC,KRW-ETH</code>처럼 쉼표로 적어요. 종목(슬롯)끼리 같은 마켓은 쓸 수 없어요(서버 장부가 마켓별). <code>DAILY_MAX_ORDERS</code>는 모든 마켓을 합친 하루 매수 횟수예요.</p>
       </section>
 
       <section class="card">
@@ -141,7 +142,7 @@ ALLOWED_MARKETS=KRW-BTC</pre>
         <ol>
           <li>검은 창을 닫아요. <code>.env</code>에서 <code>DRY_RUN=false</code>로 바꾸고 다시 실행해요. 위쪽 띠가 <strong>빨간색</strong>이 되면 실주문 모드예요.</li>
           <li>투자 방식은 <strong>고정 · 10000원</strong>으로 넣어요.</li>
-          <li><strong>▶ 봇 시작</strong>을 눌러요. 체결은 로그 탭과 업비트 앱에서 확인해요.</li>
+          <li>종목 목록에서 종목을 고른 뒤 <strong>▶ 이 종목 시작</strong>(여러 종목이면 <strong>전체 시작</strong>)을 눌러요. 체결은 로그 탭과 업비트 앱에서 확인해요.</li>
           <li>바로 정리하려면 <strong>“보유분 시장가 매도”</strong>를 눌러요.</li>
         </ol>
         <p class="warn"><strong>왜 1만 원인가요?</strong> 업비트는 5,000원보다 작은 주문은 매도도 받지 않아요. 6,000원어치를 샀다가 손절선(−30%)에 닿으면 4,200원이 남아 팔 수 없어요.</p>

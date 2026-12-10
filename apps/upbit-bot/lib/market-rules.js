@@ -55,12 +55,19 @@ export function money(x) {
 
 /**
  * 실제 주문액 = min(설정액, 사용 가능 KRW ÷ (1+수수료), 1회 최대 주문금액)
- * @returns {{ ok:boolean, krw:number, reason?:string }}
+ * allowPartial=false(v2 여러 종목): 고정 금액 방식에서 min(설정액, 1회 최대)를 낼 잔고가 없으면 남은 잔고만큼 사지 않고 거부한다
+ * @returns {{ ok:boolean, krw:number, reason?:string, need?:number, insufficient?:boolean }}
  */
-export function calcOrderKrw({ type = 'fixed', amount = 0, ratio = 0, availableKrw = 0, maxOrderKrw = 0, feeRate = FEE_RATE }) {
+export function calcOrderKrw({ type = 'fixed', amount = 0, ratio = 0, availableKrw = 0, maxOrderKrw = 0, feeRate = FEE_RATE, allowPartial = true }) {
   const want = type === 'ratio' ? availableKrw * ratio / 100 : amount;
   const cap = availableKrw / (1 + feeRate);
   const limit = maxOrderKrw > 0 ? maxOrderKrw : Infinity;
+  if (!allowPartial && type !== 'ratio') {
+    const need = Math.floor(Math.min(want, limit) + 1e-9);
+    if (need >= MIN_ORDER_KRW && cap + 1e-9 < need) {
+      return { ok: false, krw: Math.max(0, Math.floor(cap + 1e-9)), need, reason: '잔고 부족', insufficient: true };
+    }
+  }
   const krw = Math.floor(Math.min(want, cap, limit) + 1e-9);
   if (!(krw >= MIN_ORDER_KRW)) {
     return { ok: false, krw: Math.max(0, krw || 0), reason: '최소 주문금액 미달' };
