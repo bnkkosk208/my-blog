@@ -1,0 +1,122 @@
+// 매수·매도 포인트(v2): v1.2.2 main.js의 tradePoints·dipPrevClose·renderPoints 거리 계산을 순수 함수로 옮김
+// DOM·전역 상태·네트워크 없음 — 이미 받은 전략 캔들과 실시간 가격만으로 계산한다(업비트 요청을 만들지 않음)
+import { dipBuyLine, dipTakeProfit, dipStopLine } from '../lib/strategies.js';
+
+const DAY = 86400000;
+
+// 상태 줄용 등락률(예: −3.2%)
+export function fmtGapPct(r, digits = 1) {
+  if (r == null || !Number.isFinite(r)) return '-';
+  const v = r * 100;
+  return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}%`;
+}
+
+/** 조정 매수의 기준(전일 종가): 일봉 목록에서 오늘 봉 바로 앞 봉의 종가 */
+export function dipPrevClose(candles, now) {
+  const cs = candles || [];
+  const day = Math.floor(now / DAY) * DAY;
+  const last = cs[cs.length - 1];
+  if (!last) return 0;
+  return last.t === day ? cs[cs.length - 2]?.c || 0 : last.c;
+}
+
+/**
+ * @param {{ slot?, strategyId?, params?, safety?, result, position, candles, now }} o
+ *   safety: 슬롯 안전장치 { stopLoss:{on,pct}, takeProfit:{on,pct} }
+ *   candles: dip은 일봉(형성 중 포함). 판정 결과(result)가 없을 때 매수선 계산에만 쓴다
+ * @returns {Array<{kind:'buy'|'sell-up'|'sell-down'|'note', label?, price?, text?}>}
+ */
+export function tradePoints({ slot = null, strategyId, params, safety, result = null, position = null, candles = [], now = Date.now() }) {
+  // slot을 주면 그 슬롯의 전략·파라미터·안전장치를 쓴다
+  const sid = strategyId || slot?.strategyId;
+  params = params || slot?.params?.[sid] || {};
+  safety = safety || slot?.safety || {};
+  const i = result?.indicators || {};
+  const pos = position;
+  const list = [];
+  if (sid === 'dip') {
+    // 입력 중인 하락폭·익절폭·손절폭을 바로 반영한다(판정 결과를 기다리지 않음)
+    const p = params;
+    const ok = (v, max) => Number.isFinite(v) && v > 0 && v <= max;
+    const entry = pos?.avgPrice || i.entry;
+    if (entry > 0) {
+      if (ok(p.risePct, 100)) list.push({ kind: 'sell-up', label: `익절 +${p.risePct}%`, price: dipTakeProfit(entry, p.risePct) });
+      if (ok(p.stopPct, 100)) list.push({ kind: 'sell-down', label: `손절 −${p.stopPct}%`, price: dipStopLine(entry, p.stopPct) });
+    } else {
+      const prevClose = i.prevClose || dipPrevClose(candles, now);
+      if (prevClose > 0 && ok(p.dropPct, 100)) list.push({ kind: 'buy', label: `매수 −${p.dropPct}%`, price: dipBuyLine(prevClose, p.dropPct) });
+    }
+  } else if (sid === 'vb') {
+    if (pos) list.push({ kind: 'note', text: '내일 09:00에 매도' });
+    else if (i.target) list.push({ kind: 'buy', label: '매수', price: i.target });
+  } else if (result?.reason) {
+    // 이동평균·RSI는 가격선이 없어 지금 신호 상태만 보여 준다
+    list.push({ kind: 'note', text: result.reason });
+  }
+  // 슬롯 안전장치 손절·익절(보유 중일 때)
+  if (pos && pos.avgPrice > 0) {
+    const sf = safety || {};
+    if (sf.takeProfit?.on) list.push({ kind: 'sell-up', label: '익절(설정)', price: pos.avgPrice * (1 + sf.takeProfit.pct / 100) });
+    if (sf.stopLoss?.on) list.push({ kind: 'sell-down', label: '손절(설정)', price: pos.avgPrice * (1 - sf.stopLoss.pct / 100) });
+  }
+  return list;
+}
+
+/**
+ * 현재가에서 이 선까지 남은 거리(+면 더 올라야, −면 더 내려야 닿음)와 도달 여부
+ * 내려가서 닿는 선(조정 매수의 매수선·손절선)과 올라가서 닿는 선(돌파 매수선·익절선)
+ */
+export function pointGap(point, price, strategyId) {
+  if (!point || !(point.price > 0) || !(price > 0)) return { gap: null, hit: false };
+  const gap = point.price / price - 1;
+  const fromAbove = point.kind === 'sell-down' || (point.kind === 'buy' && strategyId === 'dip');
+  return { gap, hit: fromAbove ? gap >= 0 : gap <= 0 };
+}
+
+/** 가격선 중 현재가에서 가장 가까운 1개(없으면 첫 note, 그것도 없으면 null) */
+export function nearestPoint(points, price, strategyId) {
+  let best = null;
+  let bestAbs = Infinity;
+  for (const pt of points || []) {
+    if (pt.kind === 'note' || !(pt.price > 0)) continue;
+    const g = pointGap(pt, price, strategyId);
+    const abs = g.gap == null ? Infinity : g.hit ? 0 : Math.abs(g.gap);
+    if (best == null || abs < bestAbs) {
+      best = { ...pt, ...g };
+      bestAbs = abs;
+    }
+  }
+  if (best) return best;
+  const note = (points || []).find((p) => p.kind === 'note');
+  return note ? { ...note, gap: null, hit: false } : null;
+}
+
+function lineName(pt) {
+  if (pt.kind === 'buy') return '매수선';
+  if (pt.kind === 'sell-up') return '익절';
+  return '손절';
+}
+
+function shortNote(text, holding) {
+  if (!text) return '-';
+  if (text.includes('09:00')) return '09:00 매도';
+  if (text.includes('데이터 부족')) return '데이터 부족';
+  return holding ? '매도 신호 대기' : '매수 신호 대기';
+}
+
+/**
+ * 슬롯 행 2줄째의 "다음 포인트까지 거리" 문구
+ * @param {{ points, price, strategyId, holding, waiting, hasData }} o
+ *   waiting: 캔들 대기 중(판정 대기) / hasData: 캔들이나 판정 결과가 있음(정지 슬롯은 없으면 '-')
+ */
+export function slotPointText({ points, price, strategyId, holding = false, waiting = false, hasData = true }) {
+  if (waiting && !(points && points.length)) return '판정 대기';
+  if (!hasData) return '-';
+  const pt = nearestPoint(points, price, strategyId);
+  if (!pt) return '-';
+  if (pt.kind === 'note') return shortNote(pt.text, holding);
+  const name = lineName(pt);
+  if (pt.hit) return name === '매수선' ? '매수선 도달' : `${name}선 도달`;
+  if (pt.gap == null) return `${name} ${Math.round(pt.price).toLocaleString('ko-KR')}`;
+  return `${name}까지 ${fmtGapPct(pt.gap)}`;
+}

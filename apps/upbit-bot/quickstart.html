@@ -124,6 +124,7 @@ DRY_RUN=true          ← 처음엔 시험 모드
 MAX_ORDER_KRW=10000   ← 1회 최대 1만 원
 DAILY_MAX_ORDERS=3    ← 하루 매수 3회
 ALLOWED_MARKETS=KRW-BTC</pre>
+        <p>여러 종목을 함께 돌리려면 <code>ALLOWED_MARKETS=KRW-BTC,KRW-ETH</code>처럼 쉼표로 적어요. 종목(슬롯)끼리 같은 마켓은 쓸 수 없어요(서버 장부가 마켓별). <code>DAILY_MAX_ORDERS</code>는 모든 마켓을 합친 하루 매수 횟수예요.</p>
       </section>
 
       <section class="card">

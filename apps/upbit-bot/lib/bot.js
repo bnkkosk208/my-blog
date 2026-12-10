@@ -22,7 +22,8 @@ export function freshBotState() {
     dailyPnl: { date: '', pnl: 0 },
     realizedPnl: 0,
     lastBeat: null,
-    error: null
+    error: null,
+    exitOnly: false // v2: 계좌 한도 도달 후 보유분 청산만(신규 매수 안 함)
   };
 }
 
@@ -47,9 +48,24 @@ export class BotEngine extends EventTarget {
    * @param {()=>number} [o.now]
    * @param {object} [o.state] 저장된 상태
    * @param {(state)=>void} [o.saveState]
+   * v2(여러 종목) 옵션 — 주지 않으면 v1 동작 그대로
+   * @param {string} [o.slotId] 로그·주문 identifier에 붙는 슬롯 ID
+   * @param {object} [o.limits] 계좌 단위 한도(AccountLimits). 있으면 엔진 자체의 하루 횟수·손실 한도 대신 사용
+   * @param {(fn)=>Promise} [o.orderLock] 계좌 전체 주문 직렬화(잔고 조회→주문→포지션 기록)
+   * @param {(reason)=>void} [o.onHaltRequest] 계좌 한도로 매수를 막았을 때 매니저에 알림
+   * @param {(err)=>void} [o.onDataError] 캔들 조회 오류(418이면 매니저가 전 슬롯 정지)
+   * @param {boolean} [o.allowPartial=true] 고정 금액보다 잔고가 적을 때 남은 만큼 살지(v1) 거부할지(v2)
    */
-  constructor({ broker, mode = 'paper', getCandles, getPrice, now = () => Date.now(), state, saveState = () => {} }) {
+  constructor({ broker, mode = 'paper', getCandles, getPrice, now = () => Date.now(), state, saveState = () => {}, slotId = null, limits = null, orderLock = null, onHaltRequest = null, onDataError = null, allowPartial = true }) {
     super();
+    this.slotId = slotId;
+    this.limits = limits;
+    this.orderLock = orderLock || ((fn) => fn());
+    this.onHaltRequest = onHaltRequest || (() => {});
+    this.onDataError = onDataError || (() => {});
+    this.allowPartial = allowPartial;
+    this.refreshing = false;
+    this.exitOnlyLogged = false;
     this.broker = broker;
     this.mode = mode;
     this.getCandles = getCandles;
@@ -94,6 +110,7 @@ export class BotEngine extends EventTarget {
 
   log(kind, msg, extra = {}) {
     const entry = { at: this.now(), mode: this.mode, kind, market: this.config?.market || '', msg, ...extra };
+    if (this.slotId) entry.slotId = this.slotId;
     this.emit('log', entry);
     return entry;
   }
@@ -138,6 +155,7 @@ export class BotEngine extends EventTarget {
       throw new Error(`${held.market} 보유 포지션이 남아 있습니다. 해당 마켓으로 돌아가 매도한 뒤 다른 마켓으로 시작하세요`);
     }
     this.state.error = null;
+    this.exitOnlyLogged = false;
     try {
       const chance = await this.broker.getChance(this.config.market);
       if (chance.bidFee > 0) this.feeRate = chance.bidFee;
@@ -183,12 +201,18 @@ export class BotEngine extends EventTarget {
     this.state.lastBeat = now;
     this.rollDaily();
     if (force || (this.nextEvalAt && now >= this.nextEvalAt)) {
+      // 요청 줄에서 캔들을 기다리는 중이면(여러 종목이면 최대 약 1분) 다시 요청하지 않는다. 가격 틱 판정·손절은 그대로 동작
+      if (this.refreshing) return;
+      this.refreshing = true;
       try {
         await this.refreshCandles();
       } catch (e) {
         this.handleDataError(e);
         return;
+      } finally {
+        this.refreshing = false;
       }
+      if (!this.state.running) return;
       this.scheduleNext();
       await this.evaluate('candle');
       // 다음날 자동 청산 타이머는 vb 전용(dip은 보유 기간 제한 없음 — 익절·손절선으로만 청산)
@@ -200,10 +224,14 @@ export class BotEngine extends EventTarget {
   handleDataError(e) {
     if (e && e.status === 418) {
       this.stop('업비트가 요청을 일시 차단했습니다. 잠시 후 다시 시작하세요', 'error');
+      this.onDataError(e);
       return;
     }
-    this.log('warn', `캔들 조회 실패, 10초 후 재시도: ${e?.message || e}`);
-    this.nextEvalAt = this.now() + 10000;
+    // 429는 이 슬롯만 30초 뒤 다시(요청 줄 전체는 클라이언트가 이미 함께 쉰다)
+    const wait = e && e.status === 429 ? 30000 : 10000;
+    this.log('warn', `캔들 조회 실패, ${wait / 1000}초 후 재시도: ${e?.message || e}`);
+    this.nextEvalAt = this.now() + wait;
+    this.onDataError(e);
   }
 
   // 가격 수신마다 호출(최대 초당 1회 평가)
@@ -250,7 +278,13 @@ export class BotEngine extends EventTarget {
       this.state.memo = result.memo;
       this.lastResult = result;
       this.emit('evaluate', result);
-      if (result.action === 'buy') {
+      if (result.action === 'buy' && this.state.exitOnly) {
+        if (!this.exitOnlyLogged) {
+          this.exitOnlyLogged = true;
+          this.log('info', `청산 전용 — 신규 매수 안 함(${result.reason})`, { price });
+        }
+        this.persist();
+      } else if (result.action === 'buy') {
         this.log('signal', `매수 신호: ${result.reason}`, { price });
         await this.executeBuy(result.reason, price);
       } else if (result.action === 'sell') {
@@ -268,6 +302,16 @@ export class BotEngine extends EventTarget {
   // 매수는 청산(매도) 1회분을 남겨 두고 허용한다(reserve=1). 매도는 한도 때문에 막지 않는다
   checkDailyLimit(reserve = 0) {
     this.rollDaily();
+    if (this.limits) {
+      // v2: 계좌 전체 합산 한도. 거부해도 스스로 멈추지 않고 매니저가 슬롯들을 정리한다
+      const r = this.limits.canBuy();
+      if (!r.ok) {
+        this.log('warn', `계좌 일일 한도로 매수 건너뜀 — ${r.reason}`);
+        this.onHaltRequest(r.reason);
+        return false;
+      }
+      return true;
+    }
     const max = this.config.safety.dailyMaxOrders;
     if (max > 0 && this.state.dailyCount.count + reserve >= max) {
       this.stop(`일일 최대 주문 횟수(${max}회) 도달 — 봇 자동 정지`, 'warn');
@@ -288,8 +332,13 @@ export class BotEngine extends EventTarget {
     }
   }
 
+  // 잔고 조회 → 주문액 계산 → 주문 → 포지션 기록 구간은 계좌 전체에서 한 줄로(orderLock) 처리한다
   async executeBuy(reason, price) {
-    if (this.state.position) return;
+    return this.orderLock(() => this.doBuy(reason, price));
+  }
+
+  async doBuy(reason, price) {
+    if (this.state.position || this.state.exitOnly) return;
     if (!this.checkDailyLimit(1)) return;
     let bal;
     try {
@@ -298,8 +347,9 @@ export class BotEngine extends EventTarget {
       this.onOrderError(e);
       return;
     }
-    // 일일 손실 한도 기준: 그날 첫 매수 시점의 KRW 잔고
-    if (!this.state.dailyPnl.base) this.state.dailyPnl.base = bal.krw;
+    // 일일 손실 한도 기준: 그날 첫 매수 시점의 KRW 잔고(v2는 계좌 단위: KRW + 봇 포지션 원가 합)
+    if (this.limits) this.limits.noteBase(bal.krw);
+    else if (!this.state.dailyPnl.base) this.state.dailyPnl.base = bal.krw;
     const { invest, safety } = this.config;
     const order = calcOrderKrw({
       type: invest.type,
@@ -307,8 +357,15 @@ export class BotEngine extends EventTarget {
       ratio: invest.ratio,
       availableKrw: bal.krw,
       maxOrderKrw: safety.maxOrderKrw,
-      feeRate: this.feeRate
+      feeRate: this.feeRate,
+      allowPartial: this.allowPartial
     });
+    if (!order.ok && order.insufficient) {
+      const noRetry = isPriceBased(this.config.strategyId) ? ' · 오늘은 다시 시도하지 않음' : '';
+      this.log('warn', `잔고 부족 — 다른 슬롯이 먼저 매수했을 수 있음(필요 ${order.need.toLocaleString('ko-KR')}원, 가능 ${order.krw.toLocaleString('ko-KR')}원) · 주문하지 않음${noRetry}`);
+      this.persist();
+      return;
+    }
     if (!order.ok) {
       this.log('warn', `${order.reason} — 주문하지 않음 (가능 금액 ${order.krw.toLocaleString('ko-KR')}원)`);
       this.persist();
@@ -316,13 +373,14 @@ export class BotEngine extends EventTarget {
     }
     let fill;
     try {
-      fill = await this.broker.marketBuy(this.config.market, order.krw, price);
+      fill = await this.broker.marketBuy(this.config.market, order.krw, price, this.slotId ? { tag: this.slotId } : undefined);
     } catch (e) {
       this.onOrderError(e);
       return;
     }
     this.orderErrors = 0;
     this.state.dailyCount.count += 1;
+    if (this.limits) this.limits.recordOrder('buy');
     this.state.position = {
       market: this.config.market,
       qty: fill.qty,
@@ -338,7 +396,11 @@ export class BotEngine extends EventTarget {
     this.setStatus();
   }
 
-  async executeSell(reason, price, { manual = false } = {}) {
+  async executeSell(reason, price, opts = {}) {
+    return this.orderLock(() => this.doSell(reason, price, opts));
+  }
+
+  async doSell(reason, price, { manual = false } = {}) {
     const pos = this.state.position;
     if (!pos) return;
     const market = pos.market || this.config.market;
@@ -367,7 +429,7 @@ export class BotEngine extends EventTarget {
     }
     let fill;
     try {
-      fill = await this.broker.marketSell(market, qty, price);
+      fill = await this.broker.marketSell(market, qty, price, this.slotId ? { tag: this.slotId } : undefined);
     } catch (e) {
       this.onOrderError(e);
       return;
@@ -387,6 +449,13 @@ export class BotEngine extends EventTarget {
       price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, pnl, pnlPct: pnl / (pos.cost * fill.qty / pos.qty), dryRun: !!fill.dryRun
     });
     this.emit('fill', fill);
+    if (this.limits) {
+      // v2: 횟수·손실 한도는 계좌 단위. 도달 처리(신규 매수 중단·슬롯 정리)는 매니저가 한다
+      this.limits.recordOrder('sell');
+      this.limits.recordPnl(pnl);
+      this.setStatus();
+      return;
+    }
     const lim = this.config.safety.dailyLossLimit;
     if (this.state.running && lim?.on && pos.cost > 0) {
       const base = this.state.dailyPnl.base || pos.cost;

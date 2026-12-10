@@ -64,6 +64,11 @@ export function fmtBigKrw(n) {
   return `${nf0.format(n / 1e4)}만`;
 }
 
+// 상태 줄용 등락률(예: −3.2%)
+export function fmtSignedPct(r, digits = 1) {
+  return fmtPct(r, digits).replace(/^-/, '−');
+}
+
 export function trendClass(v) {
   return v > 0 ? 'up' : v < 0 ? 'down' : 'flat';
 }
@@ -85,10 +90,17 @@ const FILTERS = {
   warn: (l) => l.kind === 'warn' || l.kind === 'error'
 };
 
-// 로그 표: 데스크톱은 표, 모바일은 CSS로 카드형
-export function renderLogs(tbody, logs, filter = 'all', emptyNode) {
+// 종목(슬롯) 필터: slotId가 같거나, slotId가 없는 옛 로그는 마켓으로 맞춘다
+export function logMatchesSlot(l, slot) {
+  if (!slot) return true;
+  if (l.slotId) return l.slotId === slot.id;
+  return !!l.market && l.market === slot.market;
+}
+
+// 로그 표: 데스크톱은 표, 모바일은 CSS로 카드형. opts.slot = { id, market }이면 그 종목만
+export function renderLogs(tbody, logs, filter = 'all', emptyNode, opts = {}) {
   clear(tbody);
-  const list = logs.filter(FILTERS[filter] || FILTERS.all);
+  const list = logs.filter((l) => (FILTERS[filter] || FILTERS.all)(l) && logMatchesSlot(l, opts.slot));
   if (emptyNode) emptyNode.hidden = list.length > 0;
   for (const l of list) {
     const tr = el('tr', { class: `log-${l.kind}` }, [
@@ -108,14 +120,14 @@ export function renderLogs(tbody, logs, filter = 'all', emptyNode) {
 }
 
 export function logsToCsv(logs) {
-  const head = ['시각(KST)', '모드', '구분', '마켓', '가격', '수량', '금액', '수수료', '손익', '내용'];
+  const head = ['시각(KST)', '모드', '구분', '슬롯', '마켓', '가격', '수량', '금액', '수수료', '손익', '내용'];
   const esc = (v) => {
     const s = v == null ? '' : String(v);
     // 스프레드시트 수식 주입 방지
     const safe = /^[=+\-@]/.test(s) && !/^-?\d/.test(s) ? `'${s}` : s;
     return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
-  const rows = logs.map((l) => [formatKst(l.at, 'full'), l.mode, KIND_LABEL[l.kind] || l.kind, l.market, l.price ?? '', l.qty ?? '', l.krw ?? '', l.fee ?? '', l.pnl ?? '', l.msg]);
+  const rows = logs.map((l) => [formatKst(l.at, 'full'), l.mode, KIND_LABEL[l.kind] || l.kind, l.slotId || '', l.market, l.price ?? '', l.qty ?? '', l.krw ?? '', l.fee ?? '', l.pnl ?? '', l.msg]);
   return '﻿' + [head, ...rows].map((r) => r.map(esc).join(',')).join('\n');
 }
 

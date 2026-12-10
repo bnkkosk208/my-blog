@@ -35,6 +35,13 @@ export function parseRemainingReq(header) {
   return out;
 }
 
+// 같은 요청 판별 키(중복 제거·대기 순번 표시)
+export function requestKey(path, params = {}) {
+  const qs = Object.entries(params || {}).filter(([, v]) => v != null).map(([k, v]) => `${k}=${v}`).join('&');
+  return `${path}?${qs}`;
+}
+export const candleKey = (unit, market, count = 200) => requestKey(`/candles/${unit}`, { market, count });
+
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = RATE_PER_SEC, minIntervalMs = 0, sleep = defaultSleep, now = () => Date.now() } = {}) {
@@ -43,7 +50,12 @@ export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = 
   let lastRefill = now();
   let pauseUntil = 0;
   let lastSentAt = -Infinity;
-  let chain = Promise.resolve();
+  // v2: 한 줄(FIFO) 대신 우선순위 큐. 한 번에 1건만 처리하고(맨 앞 항목만 acquire()를 기다림) 간격·429 공동 대기는 그대로
+  // P0 웹소켓 연결·티커 폴링 / P1 실행 중 슬롯의 전략 캔들 / P2 백테스트·정지 슬롯 미리보기·마켓 목록
+  const queue = [];
+  const pending = new Map(); // key → item (대기 중 또는 진행 중) — 같은 요청은 프라미스를 공유
+  let current = null;
+  let seq = 0;
 
   async function acquire() {
     for (;;) {
@@ -102,26 +114,98 @@ export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = 
     }
   }
 
-  function request(path, params) {
-    const p = chain.then(() => doRequest(path, params));
-    chain = p.catch(() => {});
-    return p;
+  const order = (x, y) => x.priority - y.priority || x.rank - y.rank || x.seq - y.seq;
+
+  // 다음 항목 고르기: 우선순위 → 순위(rank) → 들어온 순서
+  // 공정성: 먼저 와서 기다리던 P1/P2를 나중에 온 P0가 앞질러 나갔다면, 다음 칸은 그 P1/P2에 준다
+  // (P0와 P1/P2가 번갈아 나가 폴링이 칸을 독점하지 않음. 먼저 들어온 P0는 그대로 먼저 나간다)
+  let lastOvertook = false;
+  function pickNext() {
+    queue.sort(order);
+    let i = 0;
+    const best = queue[0];
+    const olderLow = best.priority === 0 ? queue.findIndex((x) => x.priority > 0 && x.seq < best.seq) : -1;
+    if (olderLow >= 0 && lastOvertook) i = olderLow;
+    const item = queue.splice(i, 1)[0];
+    lastOvertook = item.priority === 0 && olderLow >= 0 && i === 0;
+    return item;
   }
 
-  // 웹소켓 연결처럼 REST가 아닌 요청도 같은 줄에 세워 한도를 함께 지킨다
-  function reserve() {
-    const p = chain.then(() => acquire());
-    chain = p.catch(() => {});
-    return p;
+  function pump() {
+    if (current || !queue.length) return;
+    const item = pickNext();
+    current = item;
+    Promise.resolve()
+      .then(item.run)
+      .then(item.resolve, item.reject)
+      .finally(() => {
+        current = null;
+        if (item.key && pending.get(item.key) === item) pending.delete(item.key);
+        pump();
+      });
+  }
+
+  function enqueue(run, { key = null, priority = 1, rank = 0 } = {}) {
+    const pr = Number.isFinite(priority) ? priority : 1;
+    const rk = Number.isFinite(rank) ? rank : 0;
+    if (key && pending.has(key)) {
+      const item = pending.get(key);
+      // 더 급한 요청이 같은 데이터를 원하면 순위를 올린다
+      if (item !== current) {
+        if (pr < item.priority || (pr === item.priority && rk < item.rank)) {
+          item.priority = pr;
+          item.rank = rk;
+        }
+      }
+      return item.promise;
+    }
+    const item = { key, priority: pr, rank: rk, seq: seq++, run };
+    item.promise = new Promise((resolve, reject) => { item.resolve = resolve; item.reject = reject; });
+    if (key) pending.set(key, item);
+    queue.push(item);
+    pump();
+    return item.promise;
+  }
+
+  function request(path, params, opts = {}) {
+    return enqueue(() => doRequest(path, params), { ...opts, key: requestKey(path, params) });
+  }
+
+  // 웹소켓 연결처럼 REST가 아닌 요청도 같은 줄에 세워 한도를 함께 지킨다(P0)
+  function reserve(opts = {}) {
+    return enqueue(() => acquire(), { priority: 0, ...opts, key: null });
+  }
+
+  // 화면 표시용: 대기 건수, 특정 요청의 순번(0=다음, 진행 중이면 0)과 예상 대기
+  function queueInfo(key) {
+    const sorted = [...queue].sort(order);
+    const gap = Math.max(0, minIntervalMs ? lastSentAt + minIntervalMs - now() : 0);
+    const step = minIntervalMs || Math.ceil(1000 / ratePerSec);
+    let position = -1;
+    let etaMs = gap + sorted.length * step; // 지금 새로 넣으면
+    if (key) {
+      if (current && current.key === key) {
+        position = 0;
+        etaMs = 0;
+      } else {
+        const i = sorted.findIndex((x) => x.key === key);
+        if (i >= 0) {
+          position = i + (current ? 1 : 0);
+          etaMs = gap + i * step;
+        }
+      }
+    }
+    return { waiting: sorted.length + (current ? 1 : 0), position, etaMs };
   }
 
   return {
     request,
     reserve,
-    getMarkets: () => request('/market/all', { isDetails: 'true' }),
-    getTickers: (markets) => request('/ticker', { markets: markets.join(',') }),
-    async getCandles(unit, market, count = 200, to) {
-      const raw = await request(`/candles/${unit}`, { market, count, to });
+    queueInfo,
+    getMarkets: (opts = {}) => request('/market/all', { isDetails: 'true' }, { priority: 2, ...opts }),
+    getTickers: (markets, opts = {}) => request('/ticker', { markets: markets.join(',') }, { priority: 0, ...opts }),
+    async getCandles(unit, market, count = 200, to, opts = {}) {
+      const raw = await request(`/candles/${unit}`, { market, count, to }, opts);
       return normalizeCandles(raw);
     }
   };
@@ -158,9 +242,14 @@ export function normalizeMarkets(list) {
  */
 export const WS_WATCHDOG_MS = 75000; // 이 시간 동안 아무 메시지(PING 응답 포함)도 없으면 끊긴 것으로 본다
 export const OFFLINE_AFTER_FAILS = 3; // 폴링이 연속 이만큼 실패해야 '연결 실패'로 표시
-export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSocketImpl, url = UPBIT_WS, pingMs = WS_PING_MS, pollMs = POLL_MS, watchdogMs = WS_WATCHDOG_MS, now = () => Date.now() }) {
+export const RESUBSCRIBE_DEBOUNCE_MS = 1000;
+export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSocketImpl, url = UPBIT_WS, pingMs = WS_PING_MS, pollMs = POLL_MS, watchdogMs = WS_WATCHDOG_MS, resubscribeMs = RESUBSCRIBE_DEBOUNCE_MS, now = () => Date.now() }) {
   const WS = WebSocketImpl || globalThis.WebSocket;
-  let market = null;
+  // v2: 코드 여러 개를 연결 1개로 구독한다
+  let markets = [];
+  let marketSet = new Set();
+  let subscribedKey = '';
+  let resubTimer = null;
   let ws = null;
   let backoff = 1000;
   let reconnectTimer = null;
@@ -181,9 +270,19 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
   const wsOpen = () => ws && ws.readyState === 1;
 
   function subscribe() {
-    if (!wsOpen() || !market) return;
+    if (!wsOpen() || !markets.length) return;
     const ticket = `upbit-bot-${Math.random().toString(36).slice(2)}`;
-    ws.send(JSON.stringify([{ ticket }, { type: 'ticker', codes: [market] }, { format: 'DEFAULT' }]));
+    ws.send(JSON.stringify([{ ticket }, { type: 'ticker', codes: [...markets] }, { format: 'DEFAULT' }]));
+    subscribedKey = markets.join(',');
+  }
+
+  // 같은 연결에 구독 메시지만 다시 보낸다(연결 요청이 아니므로 요청 줄 밖). 1초 디바운스, 집합이 같으면 보내지 않음
+  function scheduleResubscribe() {
+    clearTimeout(resubTimer);
+    resubTimer = setTimeout(() => {
+      resubTimer = null;
+      if (wsOpen() && markets.join(',') !== subscribedKey) subscribe();
+    }, resubscribeMs);
   }
 
   function describe(e) {
@@ -195,11 +294,15 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
   }
 
   async function pollOnce() {
-    if (!market) return;
+    if (!markets.length) return;
     try {
-      const list = await client.getTickers([market]);
+      // 종목이 여러 개여도 요청 1건으로 전부 받는다
+      const list = await client.getTickers([...markets]);
       pollFails = 0;
-      if (list && list[0]) onTicker(normalizeTicker(list[0]));
+      for (const row of list || []) {
+        const t = normalizeTicker(row);
+        if (marketSet.has(t.market)) onTicker(t);
+      }
       if (!wsOpen()) setStatus('polling');
     } catch (e) {
       pollFails += 1;
@@ -258,6 +361,7 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
       try { ws.close(); } catch (e) { /* 무시 */ }
     }
     ws = null;
+    subscribedKey = '';
   }
 
   function onDrop(why, { immediate = false } = {}) {
@@ -319,7 +423,7 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
       if (!text || text[0] !== '{') return;
       let msg;
       try { msg = JSON.parse(text); } catch (e) { return; }
-      if (msg.type === 'ticker' && (msg.code || msg.cd) === market) {
+      if (msg.type === 'ticker' && marketSet.has(msg.code || msg.cd)) {
         setStatus('live');
         onTicker(normalizeTicker(msg));
       }
@@ -331,11 +435,24 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
   return {
     get status() { return status; },
     get reason() { return reason; },
-    setMarket(m) {
-      market = m;
-      if (wsOpen()) subscribe();
+    get markets() { return [...markets]; },
+    setMarkets(list) {
+      const next = [...new Set((list || []).filter(Boolean))].sort();
+      const key = next.join(',');
+      if (key === markets.join(',')) return;
+      markets = next;
+      marketSet = new Set(next);
+      if (!next.length) return;
+      if (wsOpen()) {
+        if (subscribedKey) scheduleResubscribe();
+        else subscribe();
+      }
       if (pollTimer) pollOnce();
       if (!ws && !reconnectTimer && !pollTimer) connect();
+    },
+    // v1 호환 별칭
+    setMarket(m) {
+      this.setMarkets([m]);
     },
     // 화면 복귀·인터넷 재연결·사용자 클릭 때 즉시 다시 붙는다
     reconnectNow() {
@@ -352,6 +469,7 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
     close() {
       closed = true;
       clearTimeout(reconnectTimer);
+      clearTimeout(resubTimer);
       stopPolling();
       cleanupSocket();
     }
