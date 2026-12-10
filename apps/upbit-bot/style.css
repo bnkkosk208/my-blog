@@ -169,6 +169,9 @@ body:not(.is-live) #server-chip { display: none; }
 .acct-line + .acct-line { margin-top: 2px; }
 .acct-stats .stat.total { font-size: 1rem; }
 .acct-stats .stat.total dd { font-size: 1.05rem; font-weight: 800; }
+/* (Review) 375px에서 총 평가 값(· 일부 가격 대기 포함)이 길면 라벨이 한 글자씩 세로로 깨지던 문제: 라벨은 줄바꿈 금지, 값은 줄바꿈 허용 */
+.acct-stats dt { white-space: nowrap; flex: none; }
+.acct-stats .stat.total dd { white-space: normal; min-width: 0; }
 .acct-note { margin: 4px 0 0; }
 .bot-buttons.all-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 0; }
 .all-buttons .btn { width: 100%; padding: 0 8px; }

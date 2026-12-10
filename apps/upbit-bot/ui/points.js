@@ -126,15 +126,19 @@ const KIND_ORDER = { buy: 0, 'sell-up': 1, 'sell-down': 2 };
 /**
  * 종목 카드(v2.1)의 매수·매도 포인트 줄. 가격선은 현재가에서 가까운 순으로 최대 max개를 고른 뒤 매수→익절→손절 순으로 보여 준다
  * @param {{ points, price, strategyId, holding?, waiting?, loading?, hasData?, max? }} o
- *   loading: 정지 종목의 캔들을 아직 받지 못함(로드 예약 중) / waiting: 실행 중인데 아직 판정 전
+ *   loading: 정지 종목의 캔들을 아직 받지 못함(로드 예약 중) / empty: 받았는데 캔들이 0개 / waiting: 실행 중인데 아직 판정 전
  * @returns {{ state:'loading'|'waiting'|'none'|'note'|'lines', text:string,
  *   lines:Array<{kind, name, price, gapText, hit}> }}
  *   text: 한 줄 요약(스크린리더·좁은 자리용). lines: 가격선 줄(state가 'lines'일 때만)
  */
-export function cardPointLines({ points, price, strategyId, holding = false, waiting = false, loading = false, hasData = true, max = 2 }) {
+export function cardPointLines({ points, price, strategyId, holding = false, waiting = false, loading = false, empty = false, hasData = true, max = 2 }) {
   const list = points || [];
   if (waiting && !list.length) return { state: 'waiting', text: '판정 대기', lines: [] };
-  if (!hasData) return loading ? { state: 'loading', text: '불러오는 중…', lines: [] } : { state: 'none', text: '-', lines: [] };
+  if (!hasData) {
+    if (loading) return { state: 'loading', text: '불러오는 중…', lines: [] };
+    // (Review) 받았지만 캔들이 0개(신규 상장 등) — '불러오는 중'에 머물지 않게
+    return empty ? { state: 'none', text: '캔들 없음', lines: [] } : { state: 'none', text: '-', lines: [] };
+  }
   const priced = list
     .filter((pt) => pt.kind !== 'note' && pt.price > 0)
     .map((pt, i) => ({ pt, i, ...pointGap(pt, price, strategyId) }));

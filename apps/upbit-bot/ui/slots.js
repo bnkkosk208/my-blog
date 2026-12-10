@@ -109,7 +109,7 @@ function updateCard(li, r) {
 
   const hold = li.querySelector('.card-hold');
   if (r.holding) {
-    setText(hold, '');
+    // (Review) 여기서 글자를 비우면 두 번째 갱신부터 수량·평가손익이 지워지므로 서명이 바뀔 때만 다시 만든다
     const sig = `${r.holding.qtyText}|${r.holding.pnlText}|${r.holding.pnlCls}`;
     if (hold.dataset.s !== sig) {
       hold.dataset.s = sig;

@@ -15,7 +15,7 @@ import {
 import * as V from './ui/views.js';
 import { tradePoints, nearestPoint, cardPointLines } from './ui/points.js';
 import { renderBoard, renderAccountSummary, renderSlotHolding } from './ui/slots.js';
-import { planCandleLoads } from './ui/board.js';
+import { planCandleLoads, previewBackoff } from './ui/board.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog } from './ui/live-gate.js';
 
 export const APP_VERSION = '2.1.0'; // index.html의 importmap·스크립트 버전과 같게 유지
@@ -71,6 +71,7 @@ const app = {
   previewRetryAt: 0,
   loadBusy: false,
   loadFailUntil: {},
+  accountTrail: null,
   rowsPending: false,
   lastRowsAt: 0,
   hitAnnounced: {},
@@ -316,6 +317,8 @@ function onTicker(t) {
   // 카드는 묶어서(초당 최대 2회) 바뀐 값만 고친다
   scheduleRows();
   if (Date.now() - app.lastAccountAt > 1000) refreshAccount();
+  // (Review) 여러 종목 시세가 한꺼번에 오면 첫 건만 반영되고 나머지는 1초 제한에 걸려 '일부 가격 대기'·옛 총평가가 남던 문제: 끝에 한 번 더
+  else if (!app.accountTrail) app.accountTrail = setTimeout(() => { app.accountTrail = null; refreshAccount(); }, 1000);
 }
 
 // 스크린리더 가격 읽기는 선택 종목만 5초에 1회
@@ -378,7 +381,10 @@ function pumpCandleLoads() {
   if (!next) return;
   app.loadBusy = true;
   delete app.loadFailUntil[next.key];
-  cache.get(next.unit, next.market, { priority: 2 }).then(() => {
+  cache.get(next.unit, next.market, { priority: 2 }).then((list) => {
+    // (Review) 빈 응답·마감 지난 봉뿐이면 15초마다 다시 받지 않고 1분 쉰다(다른 종목 차례를 막지 않게)
+    const wait = previewBackoff(list, CANDLE_UNITS[next.unit].ms, Date.now());
+    if (wait) app.loadFailUntil[next.key] = Date.now() + wait;
     if (selected().market === next.market) renderIndicators();
   }).catch((e) => {
     onDataError(e);
@@ -509,13 +515,15 @@ function cardPoint(slot) {
   if (running && e.refreshing && !isPriceBased(slot.strategyId)) return { point: { state: 'waiting', text: '판정 대기', lines: [] }, near: null };
   const points = slotPoints(slot);
   const hasCandles = slotCandles(slot).length > 0;
+  // (Review) 받았는데 0개인 캔들(빈 응답)은 '불러오는 중'이 아니라 '캔들 없음'(1분 뒤 다시 받는 동안에도 유지)
+  const emptyLoaded = !hasCandles && !!slot.market && Array.isArray(cache.peek(slotUnit(slot), slot.market));
   const hasData = running ? !!e.lastResult || hasCandles : hasCandles || !!e?.state.position;
   const waiting = running && !e.lastResult;
   // 정지 종목인데 아직 캔들이 없으면 로드 예약 중(spec-board: 카드에 "불러오는 중")
-  const loading = !running && !hasCandles && !!slot.market && validateParams(slot.strategyId, slot.params[slot.strategyId]).ok;
+  const loading = !running && !hasCandles && !emptyLoaded && !!slot.market && validateParams(slot.strategyId, slot.params[slot.strategyId]).ok;
   const price = app.prices[slot.market];
   return {
-    point: cardPointLines({ points, price, strategyId: slot.strategyId, holding: !!e?.state.position, waiting, loading, hasData }),
+    point: cardPointLines({ points, price, strategyId: slot.strategyId, holding: !!e?.state.position, waiting, loading, empty: emptyLoaded, hasData }),
     near: hasData ? nearestPoint(points, price, slot.strategyId) : null
   };
 }

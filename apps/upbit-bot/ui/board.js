@@ -26,3 +26,16 @@ export function planCandleLoads({ slots, selectedId, isRunning = () => false, is
   }
   return out;
 }
+
+// (Review) 빈 캔들 응답(신규 상장 등)이나 마감 지난 봉만 오는 경우(거래 없는 분봉)에는 캐시 규칙상 15초 뒤 다시 받게 되어
+// 정지 종목 미리보기가 요청 줄을 계속 차지하고, 앞 순서의 이런 종목 2개가 뒤 종목의 첫 로드를 영영 막을 수 있다.
+export const PREVIEW_RETRY_MS = 60000;
+/**
+ * 정지 종목 미리보기 캔들을 받은 뒤 같은 캔들을 다시 시도하기까지 쉴 시간(ms). 정상(형성 중인 봉 포함)이면 0 — 캐시 신선도(다음 마감)에 맡긴다
+ * @param {Array<{t:number}>} list 정규화된 캔들(과거→최신) / unitMs 봉 길이 / now 현재 시각
+ */
+export function previewBackoff(list, unitMs, now) {
+  const last = list && list[list.length - 1];
+  if (!last) return PREVIEW_RETRY_MS;
+  return now >= last.t + unitMs ? PREVIEW_RETRY_MS : 0;
+}

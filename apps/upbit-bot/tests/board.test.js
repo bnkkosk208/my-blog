@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createPublicClient } from '../lib/upbit-public.js';
 import { createCandleCache } from '../lib/candle-cache.js';
 import { tradePoints, cardPointLines } from '../ui/points.js';
-import { planCandleLoads } from '../ui/board.js';
+import { planCandleLoads, previewBackoff, PREVIEW_RETRY_MS } from '../ui/board.js';
 
 const H = 3600 * 1000;
 const D = 24 * H;
@@ -146,4 +146,42 @@ test('board-6 로드 예약: P2로 한 건씩, 실행 중 판정(P1)이 먼저, 
   const nextClose = Math.floor(now() / D) * D + D + 3000;
   advance(nextClose - now() + 1);
   assert.deepEqual(plan(sl, 'c', running).map((p) => p.key), ['KRW-XRP|days', 'KRW-BTC|days', 'KRW-ETH|days']);
+});
+
+// ---------- Review 추가 ----------
+test('Review: 빈 캔들 응답은 "불러오는 중"이 아니라 "캔들 없음"', () => {
+  const r = cardPointLines({ points: [], price: 100, strategyId: 'dip', loading: false, empty: true, hasData: false });
+  assert.equal(r.state, 'none');
+  assert.equal(r.text, '캔들 없음');
+  // 아직 받기 전이면 그대로 불러오는 중
+  assert.equal(cardPointLines({ points: [], price: 100, strategyId: 'dip', loading: true, hasData: false }).state, 'loading');
+});
+
+test('Review: 미리보기 캔들 재시도 대기 — 빈 응답·마감 지난 봉뿐이면 1분, 형성 중인 봉이 있으면 0', () => {
+  const now = T0 + 5 * 60000 + 1000;
+  assert.equal(previewBackoff([], 60000, now), PREVIEW_RETRY_MS);
+  assert.equal(previewBackoff(null, 60000, now), PREVIEW_RETRY_MS);
+  assert.equal(previewBackoff([{ t: T0 + 2 * 60000 }], 60000, now), PREVIEW_RETRY_MS); // 거래 없는 분봉(3분 전 봉이 마지막)
+  assert.equal(previewBackoff([{ t: T0 + 4 * 60000 }, { t: T0 + 5 * 60000 }], 60000, now), 0);
+  assert.equal(previewBackoff([{ t: T0 }], D, T0 + 3 * H), 0);
+});
+
+test('Review: 빈 캔들 종목 2개가 앞에 있어도 뒤 종목이 차례를 받는다(10.5초 간격 시뮬레이션)', () => {
+  const slots = [{ id: 's1', market: 'A' }, { id: 's2', market: 'B' }, { id: 's3', market: 'C' }];
+  const emptyMarkets = new Set(['A', 'B']);
+  const fresh = {}; // key → until
+  const skip = {};
+  const sent = [];
+  for (let k = 0; k < 8; k++) {
+    const t = k * 10500;
+    const next = planCandleLoads({ slots, selectedId: 's1', unitOf: () => 'days', isFresh: (m, u) => (fresh[`${m}|${u}`] || 0) > t || (skip[`${m}|${u}`] || 0) > t })[0];
+    if (!next) continue;
+    sent.push(next.market);
+    const list = emptyMarkets.has(next.market) ? [] : [{ t: Math.floor(t / D) * D }];
+    fresh[next.key] = t + (list.length ? D : 15000); // 캐시 규칙: 빈 응답은 15초 뒤 다시
+    const w = previewBackoff(list, D, t);
+    if (w) skip[next.key] = t + w;
+  }
+  assert.ok(sent.includes('C'), `C가 한 번도 나가지 않음: ${sent.join(',')}`);
+  assert.ok(sent.filter((m) => m === 'A').length <= 2, `A가 너무 자주 나감: ${sent.join(',')}`);
 });
