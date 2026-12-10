@@ -1,39 +1,49 @@
-// 슬롯 목록(행 2줄)·계좌 요약 렌더(v2). 외부 데이터는 textContent로만 넣는다
+// 종목 보드(카드)·계좌 요약 렌더(v2.1). 외부 데이터는 textContent로만 넣는다
 import { el, clear, fmtKrw, fmtSignedKrw, fmtPct, fmtPrice, trendClass } from './views.js';
 
 /**
- * 슬롯 목록. 같은 슬롯 구성이면 행을 다시 만들지 않고 글자만 바꾼다(포커스 유지, 초당 최대 2회 호출)
- * rows: [{ id, name, code, price, changeRate, strategy, status, statusCls, point, badges:[{text,cls}], running, toggleDisabled, toggleTitle, selected, ariaLabel }]
+ * 종목 보드. 같은 슬롯 구성이면 카드를 다시 만들지 않고 바뀐 글자만 바꾼다(포커스 유지, 초당 최대 2회 호출)
+ * cards: [{ id, name, code, price, changeRate, volumeText, strategy, status, statusCls,
+ *   point:{state, text, lines:[{kind,name,price,gapText,hit}]}, holding:{qtyText, pnlText, pnlCls}|null,
+ *   badges:[{text,cls}], running, toggleDisabled, toggleTitle, selected, ariaLabel }]
+ * tail: 보드 끝 칸(＋ 종목 추가). 카드를 다시 만들 때도 맨 끝에 둔다
  */
-export function renderSlotList(ul, rows, { onSelect, onToggle } = {}) {
-  const ids = rows.map((r) => r.id).join(',');
+export function renderBoard(ul, cards, { onSelect, onToggle, tail = null } = {}) {
+  const ids = cards.map((r) => r.id).join(',');
   if (ul.dataset.ids !== ids) {
     clear(ul);
     ul.dataset.ids = ids;
-    for (const r of rows) ul.append(buildRow(r, { onSelect, onToggle }));
+    for (const r of cards) ul.append(buildCard(r, { onSelect, onToggle }));
+    if (tail) ul.append(tail);
   }
-  rows.forEach((r, i) => updateRow(ul.children[i], r));
+  cards.forEach((r, i) => updateCard(ul.children[i], r));
 }
 
-function buildRow(r, { onSelect, onToggle }) {
-  const main = el('button', { type: 'button', class: 'slot-main', dataset: { id: r.id } }, [
-    el('span', { class: 'slot-l1' }, [
+function buildCard(r, { onSelect, onToggle }) {
+  const main = el('button', { type: 'button', class: 'card-main', dataset: { id: r.id } }, [
+    el('span', { class: 'card-head' }, [
       el('span', { class: 'slot-name' }),
+      el('span', { class: 'slot-badges' })
+    ]),
+    el('span', { class: 'card-price-row' }, [
       el('span', { class: 'slot-price num' }),
       el('span', { class: 'slot-chg num' })
     ]),
-    el('span', { class: 'slot-l2' }, [
+    el('span', { class: 'card-meta' }, [
       el('span', { class: 'slot-meta' }),
-      el('span', { class: 'slot-badges' })
-    ])
+      el('span', { class: 'slot-vol muted' })
+    ]),
+    el('span', { class: 'card-points' }),
+    el('span', { class: 'card-hold num' })
   ]);
   main.addEventListener('click', () => onSelect?.(r.id));
   main.addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const back = e.key === 'ArrowUp' || e.key === 'ArrowLeft';
+    if (!back && e.key !== 'ArrowDown' && e.key !== 'ArrowRight') return;
     e.preventDefault();
     const li = main.closest('li');
-    const sib = e.key === 'ArrowDown' ? li.nextElementSibling : li.previousElementSibling;
-    const next = sib?.querySelector('.slot-main');
+    const sib = back ? li.previousElementSibling : li.nextElementSibling;
+    const next = sib?.querySelector('.card-main');
     if (next) {
       next.focus();
       onSelect?.(next.dataset.id);
@@ -41,29 +51,52 @@ function buildRow(r, { onSelect, onToggle }) {
   });
   const toggle = el('button', { type: 'button', class: 'slot-toggle' });
   toggle.addEventListener('click', () => onToggle?.(r.id));
-  return el('li', { class: 'slot-row', dataset: { id: r.id } }, [main, toggle]);
+  return el('li', { class: 'slot-card', dataset: { id: r.id } }, [main, toggle]);
 }
 
 function setText(node, text) {
   if (node && node.textContent !== text) node.textContent = text;
 }
 
-function updateRow(li, r) {
+function setClass(node, cls) {
+  if (node && node.className !== cls) node.className = cls;
+}
+
+function updateCard(li, r) {
   if (!li) return;
   li.classList.toggle('selected', !!r.selected);
   li.classList.toggle('running', !!r.running);
-  const main = li.querySelector('.slot-main');
+  const main = li.querySelector('.card-main');
   main.setAttribute('aria-pressed', String(!!r.selected));
-  main.setAttribute('aria-label', r.ariaLabel);
+  if (r.selected) main.setAttribute('aria-current', 'true');
+  else main.removeAttribute('aria-current');
+  if (main.getAttribute('aria-label') !== r.ariaLabel) main.setAttribute('aria-label', r.ariaLabel);
   setText(li.querySelector('.slot-name'), `${r.name} ${r.code}`.trim());
-  setText(li.querySelector('.slot-price'), r.price > 0 ? fmtPrice(r.price) : '-');
+
+  // 현재가: 바뀌면 잠깐 색을 깜빡인다
+  const priceEl = li.querySelector('.slot-price');
+  const priceText = r.price > 0 ? `${fmtPrice(r.price)}원` : '-';
+  const prev = Number(priceEl.dataset.p || 0);
+  if (priceEl.textContent !== priceText) {
+    priceEl.textContent = priceText;
+    if (prev > 0 && r.price > 0 && prev !== r.price) {
+      const f = r.price > prev ? 'flash-up' : 'flash-down';
+      priceEl.classList.add(f);
+      setTimeout(() => priceEl.classList.remove(f), 150);
+    }
+  }
+  priceEl.dataset.p = r.price > 0 ? String(r.price) : '';
+
   const chg = li.querySelector('.slot-chg');
   const cr = r.changeRate;
   setText(chg, Number.isFinite(cr) ? `${cr > 0 ? '▲' : cr < 0 ? '▼' : ''}${(Math.abs(cr) * 100).toFixed(2)}%` : '');
-  chg.className = `slot-chg num ${Number.isFinite(cr) ? trendClass(cr) : ''}`;
+  setClass(chg, `slot-chg num ${Number.isFinite(cr) ? trendClass(cr) : ''}`.trim());
+
   const meta = li.querySelector('.slot-meta');
-  setText(meta, [r.strategy, r.status, r.point].filter(Boolean).join(' · '));
-  meta.className = `slot-meta ${r.statusCls || ''}`;
+  setText(meta, [r.strategy, r.status].filter(Boolean).join(' · '));
+  setClass(meta, `slot-meta ${r.statusCls || ''}`.trim());
+  setText(li.querySelector('.slot-vol'), r.volumeText || '');
+
   const badges = li.querySelector('.slot-badges');
   const btext = (r.badges || []).map((b) => b.text).join('|');
   if (badges.dataset.b !== btext) {
@@ -71,33 +104,92 @@ function updateRow(li, r) {
     clear(badges);
     for (const b of r.badges || []) badges.append(el('span', { class: `badge ${b.cls || ''}`, text: b.text }));
   }
+
+  updatePoints(li.querySelector('.card-points'), r.point);
+
+  const hold = li.querySelector('.card-hold');
+  if (r.holding) {
+    setText(hold, '');
+    const sig = `${r.holding.qtyText}|${r.holding.pnlText}|${r.holding.pnlCls}`;
+    if (hold.dataset.s !== sig) {
+      hold.dataset.s = sig;
+      clear(hold);
+      hold.append(
+        el('span', { class: 'hold-qty', text: r.holding.qtyText }),
+        el('span', { class: `hold-pnl ${r.holding.pnlCls || ''}`, text: r.holding.pnlText })
+      );
+    }
+    hold.hidden = false;
+  } else {
+    hold.dataset.s = '';
+    clear(hold);
+    hold.hidden = true;
+  }
+
   const t = li.querySelector('.slot-toggle');
   setText(t, r.running ? '■' : '▶');
-  t.setAttribute('aria-label', `${r.name || r.code} 슬롯 ${r.running ? '정지' : '시작'}`);
+  t.setAttribute('aria-label', `${r.name || r.code} ${r.running ? '정지' : '시작'}`);
   t.title = r.toggleTitle || '';
   t.disabled = !!r.toggleDisabled;
   t.classList.toggle('stop', !!r.running);
 }
 
+// 포인트 줄: 구성이 바뀌면 다시 만들고, 같으면 글자만 바꾼다
+function updatePoints(box, p) {
+  const pt = p || { state: 'none', text: '-', lines: [] };
+  const shape = pt.state === 'lines' ? pt.lines.map((l) => `${l.kind}:${l.name}`).join(',') : pt.state;
+  if (box.dataset.shape !== shape) {
+    box.dataset.shape = shape;
+    clear(box);
+    if (pt.state === 'lines') {
+      for (const _ of pt.lines) {
+        box.append(el('span', { class: 'cp-line' }, [
+          el('span', { class: 'cp-name' }),
+          el('span', { class: 'cp-price num' }),
+          el('span', { class: 'cp-gap num' })
+        ]));
+      }
+    } else {
+      box.append(el('span', { class: `cp-text ${pt.state}` }));
+    }
+  }
+  if (pt.state === 'lines') {
+    pt.lines.forEach((l, i) => {
+      const line = box.children[i];
+      setClass(line, `cp-line ${l.kind}${l.hit ? ' hit' : ''}`);
+      setText(line.children[0], l.name);
+      setText(line.children[1], fmtPrice(l.price));
+      setText(line.children[2], l.gapText);
+    });
+  } else {
+    setText(box.firstChild, pt.text);
+  }
+}
+
 /**
- * 계좌 요약 카드
- * s: computeAccountSummary 결과 + { dailyCount, dailyMax, running, total slots, halt, note }
+ * 계좌 요약 띠(v2.1): 모바일은 총 평가 1줄 + 나머지 1줄로 압축, 넓은 화면은 가로 한 줄
+ * s: computeAccountSummary 결과 + { dailyCount, dailyMax, running, slotCount, note }
  */
 export function renderAccountSummary(container, s) {
   clear(container);
   const totalText = s.total != null
     ? `${fmtKrw(s.total)}${s.totalReturn != null ? ` (${fmtPct(s.totalReturn)})` : ''}${s.priceWaiting ? ' · 일부 가격 대기' : ''}`
     : '-';
-  const row = (label, value, cls) => el('div', { class: 'stat' }, [el('dt', { text: label }), el('dd', { class: cls || '', text: value })]);
-  container.append(el('dl', { class: 'stats acct-stats' }, [
-    row('총 평가', totalText, s.totalReturn != null ? trendClass(s.totalReturn) : ''),
-    row('KRW 잔고', fmtKrw(s.krw)),
-    row('평가손익(봇 보유)', fmtSignedKrw(s.unrealized || 0), trendClass(s.unrealized || 0)),
-    row('누적 실현손익', fmtSignedKrw(s.realized || 0), trendClass(s.realized || 0)),
-    row('오늘 주문', `${s.dailyCount}/${s.dailyMax}회`),
-    row('실행 슬롯', `${s.running}/${s.slotCount}`)
+  const row = (label, value, cls, extra = '') => el('div', { class: `stat ${extra}`.trim() }, [el('dt', { text: label }), el('dd', { class: cls || '', text: value })]);
+  // 1줄째: 총 평가·평가손익, 2줄째: KRW·오늘 주문·실현손익·실행 수(넓은 화면은 CSS로 한 줄)
+  container.append(el('div', { class: 'acct-stats' }, [
+    el('dl', { class: 'acct-line' }, [
+      row('총 평가', totalText, s.totalReturn != null ? trendClass(s.totalReturn) : '', 'total'),
+      row('평가손익', fmtSignedKrw(s.unrealized || 0), trendClass(s.unrealized || 0), 'unreal')
+    ]),
+    el('dl', { class: 'acct-line' }, [
+      row('KRW', fmtKrw(s.krw)),
+      row('오늘', `${s.dailyCount}/${s.dailyMax}회`),
+      row('실현', fmtSignedKrw(s.realized || 0), trendClass(s.realized || 0)),
+      row('실행', `${s.running}/${s.slotCount}`)
+    ])
   ]));
-  if (s.note) container.append(el('p', { class: 'muted small', text: s.note }));
+  if (s.note) container.append(el('p', { class: 'muted small acct-note', text: s.note }));
 }
 
 /**
