@@ -16,31 +16,31 @@
       // 저장소 접근 불가 시 시스템 설정만 따른다
     }
   </script>
-  <link rel="stylesheet" href="./style.css?v=2.0.0">
+  <link rel="stylesheet" href="./style.css?v=2.0.1">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=2.0.0",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.0.0",
-    "./lib/bot.js": "./lib/bot.js?v=2.0.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=2.0.0",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.0.0",
-    "./lib/candles.js": "./lib/candles.js?v=2.0.0",
-    "./lib/indicators.js": "./lib/indicators.js?v=2.0.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=2.0.0",
-    "./lib/slots.js": "./lib/slots.js?v=2.0.0",
-    "./lib/store.js": "./lib/store.js?v=2.0.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=2.0.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.0.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=2.0.0",
-    "./ui/points.js": "./ui/points.js?v=2.0.0",
-    "./ui/slots.js": "./ui/slots.js?v=2.0.0",
-    "./ui/views.js": "./ui/views.js?v=2.0.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=2.0.1",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.0.1",
+    "./lib/bot.js": "./lib/bot.js?v=2.0.1",
+    "./lib/brokers.js": "./lib/brokers.js?v=2.0.1",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.0.1",
+    "./lib/candles.js": "./lib/candles.js?v=2.0.1",
+    "./lib/indicators.js": "./lib/indicators.js?v=2.0.1",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=2.0.1",
+    "./lib/slots.js": "./lib/slots.js?v=2.0.1",
+    "./lib/store.js": "./lib/store.js?v=2.0.1",
+    "./lib/strategies.js": "./lib/strategies.js?v=2.0.1",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.0.1",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=2.0.1",
+    "./ui/points.js": "./ui/points.js?v=2.0.1",
+    "./ui/slots.js": "./ui/slots.js?v=2.0.1",
+    "./ui/views.js": "./ui/views.js?v=2.0.1"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=2.0.0"></script>
+  <script type="module" src="./main.js?v=2.0.1"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -73,23 +73,6 @@
 
   <main class="layout">
     <div class="col col-left">
-      <section class="card account-card" aria-labelledby="acct-title">
-        <h2 class="card-title" id="acct-title">계좌 <span class="muted small" id="account-mode">(모의)</span></h2>
-        <p class="halt-band" id="halt-band" role="status" hidden></p>
-        <div id="account-summary"></div>
-        <div class="bot-buttons all-buttons">
-          <button type="button" class="btn primary" id="start-all-btn">▶ 전체 시작</button>
-          <button type="button" class="btn" id="stop-all-btn" disabled>■ 전체 정지</button>
-          <button type="button" class="btn danger" id="halt-btn">모두 정지</button>
-          <button type="button" class="btn danger" id="liquidate-btn" disabled>전 종목 청산</button>
-        </div>
-        <p class="muted small" id="start-progress" role="status"></p>
-        <div class="bot-buttons">
-          <button type="button" class="btn small" id="refresh-balance-btn" hidden>잔고 새로고침</button>
-        </div>
-        <p class="muted small hint">탭을 닫으면 봇도 멈춰요 · "모두 정지"는 매도하지 않아요</p>
-      </section>
-
       <section class="card slots-card" aria-labelledby="slots-title">
         <div class="slots-head">
           <h2 class="card-title" id="slots-title">종목 <span class="muted small" id="slot-count">(1/5)</span></h2>
@@ -120,6 +103,23 @@
         </div>
         <p class="notice small" id="feed-reason" role="status"></p>
         <p class="sr-only" id="price-live" aria-live="polite"></p>
+      </section>
+
+      <section class="card account-card" aria-labelledby="acct-title">
+        <h2 class="card-title" id="acct-title">계좌 <span class="muted small" id="account-mode">(모의)</span></h2>
+        <p class="halt-band" id="halt-band" role="status" hidden></p>
+        <div id="account-summary"></div>
+        <div class="bot-buttons all-buttons">
+          <button type="button" class="btn primary" id="start-all-btn">▶ 전체 시작</button>
+          <button type="button" class="btn" id="stop-all-btn" disabled>■ 전체 정지</button>
+          <button type="button" class="btn danger" id="halt-btn">모두 정지</button>
+          <button type="button" class="btn danger" id="liquidate-btn" disabled>전 종목 청산</button>
+        </div>
+        <p class="muted small" id="start-progress" role="status"></p>
+        <div class="bot-buttons">
+          <button type="button" class="btn small" id="refresh-balance-btn" hidden>잔고 새로고침</button>
+        </div>
+        <p class="muted small hint">탭을 닫으면 봇도 멈춰요 · "모두 정지"는 매도하지 않아요</p>
       </section>
 
     <section class="card panel" aria-label="봇 패널">
