@@ -87,12 +87,13 @@ export class AccountLimits {
     this.onChange();
   }
 
-  recordPnl(pnl) {
+  // soldCost: 이번 매도분 원가. 오늘 매수가 없어 기준 금액이 없으면 v1처럼 그 원가를 기준으로 본다(한도가 꺼지지 않게)
+  recordPnl(pnl, soldCost = 0) {
     this.roll();
     this.state.dailyPnl.pnl += pnl;
     this.onChange();
     const lim = this.getSettings().dailyLossLimit;
-    const base = this.state.dailyPnl.base;
+    const base = this.state.dailyPnl.base || soldCost;
     if (lim?.on && base > 0 && this.state.dailyPnl.pnl <= -base * lim.pct / 100) {
       this.onReached(`하루 손실 한도 −${lim.pct}%(계좌 합산 ${Math.round(this.state.dailyPnl.pnl).toLocaleString('ko-KR')}원)`);
     }
@@ -435,7 +436,9 @@ export class BotManager extends EventTarget {
       if (!e?.state.position) continue;
       if (!e.config) e.configure(slotConfig(s, this.mode));
       const before = e.state.position;
-      await e.sellPosition();
+      // sellPosition()은 판정 중(busy)이면 건너뛰므로 주문 줄(orderLock)을 직접 거친다. 이미 팔렸으면 doSell이 아무것도 안 함
+      const market = before.market || s.market;
+      await e.executeSell('전 종목 청산', this.getPrice(market), { manual: true });
       results.push({ id: s.id, market: before.market || s.market, ok: !e.state.position || e.state.position.qty < before.qty });
     }
     this.flush();

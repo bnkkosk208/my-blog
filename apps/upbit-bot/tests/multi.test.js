@@ -638,3 +638,49 @@ test('엔진 로그에 slotId, limits 없는 엔진은 v1 동작(엔진 자체 �
   await fx.manager.start('s1');
   assert.ok(fx.logs.some((l) => l.slotId === 's1' && l.msg.startsWith('봇 시작')));
 });
+
+// ---------- Review(review-multi.md)에서 추가 ----------
+test('Review: 주문 줄에서 기다리던 매수는 그 사이 모두 정지·전체 정지가 눌리면 취소된다(정지 뒤 매수 금지)', async () => {
+  const fx = managerFixture();
+  for (const id of ['s1', 's2']) fx.e(id).state.running = true;
+  // 다른 주문이 줄을 잡고 있는 상황을 흉내: 잠금을 잡아 두고 그 뒤에 s1 매수를 세운다
+  let release;
+  const held = fx.manager.lock(() => new Promise((r) => { release = r; }));
+  const buy = fx.e('s1').executeBuy('신호', 100000000);
+  await fx.manager.emergencyStop();
+  release();
+  await held;
+  await buy;
+  assert.equal(fx.e('s1').state.position, null, '정지 뒤에는 매수하지 않음');
+  assert.equal(fx.acc.krw, 1000000, '잔고 그대로');
+  assert.ok(fx.logs.some((l) => l.slotId === 's1' && l.msg.includes('대기 중이던 매수를 취소')));
+});
+
+test('Review: 전 종목 청산은 판정 중(busy)인 슬롯도 주문 줄을 거쳐 매도한다', async () => {
+  const fx = managerFixture({ coins: { BTC: { qty: 0.001, avgPrice: 100000000 } } });
+  const e = fx.e('s1');
+  e.state.running = true;
+  e.state.position = { market: 'KRW-BTC', qty: 0.001, avgPrice: 100000000, enteredAt: fx.now(), cost: 100050 };
+  e.busy = true; // 가격 틱 판정이 주문 줄을 기다리는 중
+  const results = await fx.manager.liquidateAll();
+  e.busy = false;
+  assert.deepEqual(results.map((r) => [r.id, r.ok]), [['s1', true]]);
+  assert.equal(e.state.position, null);
+  assert.equal(fx.manager.runningCount, 0);
+});
+
+test('Review: 오늘 매수가 없어 기준 금액이 0이어도 보유분 손실 매도로 계좌 손실 한도가 걸린다(v1처럼 매도 원가 기준)', async () => {
+  const fx = managerFixture({
+    account: { dailyMaxOrders: 50, dailyLossLimit: { on: true, pct: 5 } },
+    coins: { BTC: { qty: 0.001, avgPrice: 100000000 } }
+  });
+  for (const id of ['s1', 's2']) fx.e(id).state.running = true;
+  fx.e('s1').state.position = { market: 'KRW-BTC', qty: 0.001, avgPrice: 100000000, enteredAt: fx.now() - D, cost: 100050 };
+  const lim = fx.manager.limits;
+  lim.roll();
+  assert.equal(lim.state.dailyPnl.base, 0);
+  fx.prices['KRW-BTC'] = 90000000;
+  await fx.e('s1').executeSell('손절', 90000000);
+  assert.ok(lim.halted, '−10% 손실 → 5% 한도 도달');
+  assert.equal(fx.e('s2').running, false, '미보유 실행 슬롯 정지');
+});

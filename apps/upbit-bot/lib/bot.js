@@ -339,6 +339,11 @@ export class BotEngine extends EventTarget {
 
   async doBuy(reason, price) {
     if (this.state.position || this.state.exitOnly) return;
+    // 주문 줄(orderLock)에서 기다리는 사이 정지·모두 정지·전 종목 청산이 눌렸으면 매수하지 않는다
+    if (!this.state.running) {
+      this.log('info', `정지되어 대기 중이던 매수를 취소했습니다(${reason})`);
+      return;
+    }
     if (!this.checkDailyLimit(1)) return;
     let bal;
     try {
@@ -368,6 +373,11 @@ export class BotEngine extends EventTarget {
     }
     if (!order.ok) {
       this.log('warn', `${order.reason} — 주문하지 않음 (가능 금액 ${order.krw.toLocaleString('ko-KR')}원)`);
+      this.persist();
+      return;
+    }
+    if (!this.state.running) {
+      this.log('info', `정지되어 매수를 취소했습니다(${reason})`);
       this.persist();
       return;
     }
@@ -452,7 +462,7 @@ export class BotEngine extends EventTarget {
     if (this.limits) {
       // v2: 횟수·손실 한도는 계좌 단위. 도달 처리(신규 매수 중단·슬롯 정리)는 매니저가 한다
       this.limits.recordOrder('sell');
-      this.limits.recordPnl(pnl);
+      this.limits.recordPnl(pnl, pos.cost * fill.qty / pos.qty);
       this.setStatus();
       return;
     }
