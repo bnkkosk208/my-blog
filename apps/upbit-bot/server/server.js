@@ -8,8 +8,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadEnv, setEnvValue } from './env.js';
 import { buildQuery, makeJwt, decodeJwtUnsigned } from './upbit-auth.js';
 import { createLedger, toUnits, fromUnits } from './ledger.js';
+import { createKakao, sanitizeText, ID_RE as NOTIFY_ID_RE } from './kakao.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
+export const FEATURES = ['notify'];
 // 공식 문서 확인 필요(spec 11장 5번): 미체결 조회 경로, 주문 엔드포인트
 const UPBIT_API = 'https://api.upbit.com';
 const OPEN_ORDERS_PATH = '/v1/orders/open';
@@ -59,6 +61,12 @@ export function loadConfig(env) {
     allowedMarkets: String(env.ALLOWED_MARKETS || 'KRW-BTC').split(',').map((s) => s.trim()).filter(Boolean),
     localToken: env.LOCAL_TOKEN || crypto.randomBytes(24).toString('base64url'),
     pagesOrigin: parsePagesOrigin(env.ALLOWED_PAGES_ORIGIN),
+    // v2.4 카카오톡 매매 알림(선택)
+    kakaoRestKey: isPlaceholder(env.KAKAO_REST_API_KEY) ? '' : String(env.KAKAO_REST_API_KEY).trim(),
+    kakaoClientSecret: isPlaceholder(env.KAKAO_CLIENT_SECRET) ? '' : String(env.KAKAO_CLIENT_SECRET).trim(),
+    kakaoRedirectUri: String(env.KAKAO_REDIRECT_URI || '').trim() || `http://localhost:${port}/kakao/callback`,
+    kakaoLinkUrl: String(env.KAKAO_LINK_URL || '').trim() || `http://localhost:${port}/`,
+    notifyDailyMax: Number(env.NOTIFY_DAILY_MAX) > 0 ? Math.floor(Number(env.NOTIFY_DAILY_MAX)) : 100,
     get allowPagesOrigin() {
       return !!this.pagesOrigin;
     }
@@ -85,6 +93,9 @@ export function createApp(config, {
   fetchImpl = globalThis.fetch,
   log = console.log,
   ledgerFile = path.join(SERVER_DIR, 'data', 'positions.json'),
+  kakaoTokenFile = path.join(SERVER_DIR, 'data', 'kakao-token.json'),
+  kakaoFetch = fetchImpl,
+  now = () => Date.now(),
   pollMs = 1000,
   pollMax = 15,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -96,6 +107,18 @@ export function createApp(config, {
   const daily = { date: kstDateKey(), count: 0 };
   const identifiers = new Set();
   const ledger = createLedger(ledgerFile, { log });
+  const kakao = createKakao({
+    restKey: config.kakaoRestKey,
+    clientSecret: config.kakaoClientSecret,
+    redirectUri: config.kakaoRedirectUri,
+    linkUrl: config.kakaoLinkUrl,
+    tokenFile: kakaoTokenFile,
+    dailyMax: config.notifyDailyMax,
+    fetchImpl: kakaoFetch,
+    now,
+    timeoutMs: UPSTREAM_TIMEOUT_MS,
+    log
+  });
 
   function send(res, status, body, headers = {}) {
     const data = JSON.stringify(body);
@@ -336,6 +359,8 @@ export function createApp(config, {
 
     const route = `${req.method} ${url.pathname}`;
     if (route === 'GET /api/session') return send(res, 200, { ok: true, dryRun: config.dryRun }, cors);
+    // v2.4 카톡 알림: 업비트 키가 없어도(모의투자) 쓸 수 있도록 키 검사보다 앞에서 처리
+    if (url.pathname.startsWith('/api/notify/')) return handleNotify(req, res, route, cors);
     if (!config.keyConfigured) return fail(res, 503, 'key_not_configured', '.env에 API 키가 설정되지 않았습니다', cors);
 
     const q = url.searchParams;
@@ -378,6 +403,70 @@ export function createApp(config, {
       return fail(res, 404, 'not_found', '없는 API입니다', cors);
     }
     return send(res, out.status, out.body, { ...cors, ...(out.headers || {}) });
+  }
+
+  async function readJson(req, res, cors) {
+    if (!String(req.headers['content-type'] || '').startsWith('application/json')) {
+      fail(res, 415, 'validation_error', 'Content-Type: application/json만 허용합니다', cors);
+      return undefined;
+    }
+    try {
+      return JSON.parse(await readBody(req));
+    } catch (e) {
+      if (e.status === 413) fail(res, 413, 'validation_error', '요청 바디가 너무 큽니다', cors);
+      else fail(res, 400, 'validation_error', 'JSON 형식 오류', cors);
+      return undefined;
+    }
+  }
+
+  // 결과 코드 → HTTP 상태. 카카오 쪽 실패도 브라우저 큐가 retryable로 판단하도록 본문에 담는다
+  const notifyStatus = (out) => (out.ok ? 200 : out.code === 'not_configured' || out.code === 'not_connected' || out.code === 'reconnect' ? 409 : out.code === 'daily_limit' ? 429 : out.retryable ? 502 : 400);
+
+  async function handleNotify(req, res, route, cors) {
+    if (route === 'GET /api/notify/status') return send(res, 200, { ok: true, ...kakao.status() }, cors);
+    if (route === 'POST /api/notify/kakao/login') {
+      if (!kakao.configured) return fail(res, 409, 'not_configured', '.env에 카카오 키(KAKAO_REST_API_KEY, KAKAO_CLIENT_SECRET)가 없습니다', cors);
+      return send(res, 200, { ok: true, url: kakao.createAuthUrl() }, cors);
+    }
+    if (route === 'POST /api/notify/kakao/disconnect') {
+      kakao.disconnect();
+      return send(res, 200, { ok: true }, cors);
+    }
+    if (route === 'POST /api/notify/test') {
+      const out = await kakao.sendTest();
+      return send(res, notifyStatus(out), out, cors);
+    }
+    if (route === 'POST /api/notify/send') {
+      const body = await readJson(req, res, cors);
+      if (body === undefined) return;
+      if (!body || typeof body !== 'object' || typeof body.id !== 'string' || !NOTIFY_ID_RE.test(body.id)) {
+        return fail(res, 400, 'validation_error', 'id 형식 오류', cors);
+      }
+      const text = sanitizeText(body.text);
+      if (!text) return fail(res, 400, 'validation_error', 'text는 1~200자여야 합니다', cors);
+      const out = await kakao.send({ id: body.id, text });
+      return send(res, notifyStatus(out), out, cors);
+    }
+    return fail(res, 404, 'not_found', '없는 API입니다', cors);
+  }
+
+  // 카카오 로그인 리다이렉트. 로컬 토큰 대신 1회용 state로 확인한다. 응답에는 코드·토큰을 넣지 않는다
+  async function handleKakaoCallback(req, res, url) {
+    if (req.method !== 'GET') return fail(res, 405, 'method_not_allowed', '허용되지 않은 메서드');
+    const q = url.searchParams;
+    const out = await kakao.handleCallback({ code: q.get('code'), state: q.get('state'), error: q.get('error') });
+    const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>카카오 연결</title>`
+      + `<style>body{font-family:system-ui,sans-serif;max-width:420px;margin:15vh auto;padding:0 16px;line-height:1.6}h1{font-size:1.2rem}</style></head>`
+      + `<body><h1>${out.ok ? '✅ 카카오 연결 완료' : '⚠ 카카오 연결 실패'}</h1><p>${esc(out.message)}</p></body></html>`;
+    res.writeHead(out.status, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'"
+    });
+    res.end(html);
   }
 
   function serveStatic(req, res, rawUrl, url) {
@@ -436,9 +525,11 @@ export function createApp(config, {
           dailyMaxOrders: config.dailyMaxOrders,
           allowedMarkets: config.allowedMarkets,
           allowPagesOrigin: config.allowPagesOrigin,
-          keyExpireAt: config.keyExpireAt || null
+          keyExpireAt: config.keyExpireAt || null,
+          features: FEATURES
         }, cors);
       }
+      if (url.pathname === '/kakao/callback') return await handleKakaoCallback(req, res, url);
       if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url, cors);
       return serveStatic(req, res, rawUrl, url);
     } catch (e) {
@@ -534,6 +625,7 @@ export function start() {
     console.log(`DRY_RUN: ${config.dryRun ? 'true (업비트로 주문을 보내지 않음)' : 'false (실제 주문!)'}`);
     console.log(`API 키 설정: ${config.keyConfigured ? '예' : '아니오'} · 허용 마켓: ${config.allowedMarkets.join(', ')} · 1회 최대 ${config.maxOrderKrw}원 · 하루 ${config.dailyMaxOrders}회`);
     if (config.pagesOrigin) console.log(`추가 허용 출처: ${config.pagesOrigin}`);
+    if (config.kakaoRestKey && config.kakaoClientSecret) console.log(`카카오톡 알림: 키 설정됨 · 리다이렉트 ${config.kakaoRedirectUri} · 하루 최대 ${config.notifyDailyMax}건`);
     console.log('이 프로그램은 본인 계좌·본인 판단·본인 책임으로 사용하는 도구이며 수익을 보장하지 않습니다.');
     if (!config.dryRun && config.keyConfigured) {
       const r = await checkKeyExpiry(config);

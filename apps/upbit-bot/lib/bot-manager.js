@@ -129,11 +129,32 @@ export function computeAccountSummary({ mode, balance, prices = {}, slots = [], 
     }
     return row;
   });
+  // v2.4 총매입·총평가: 봇 슬롯 포지션만(수수료 포함 cost 기준). 가격이 없는 포지션은 평균 매수가로 임시 계산
+  const held = rows.filter((r) => r.qty > 0 && r.cost > 0);
+  let totalValue = 0;
+  let valueEstimated = false;
+  for (const r of held) {
+    if (r.price > 0) totalValue += r.qty * r.price;
+    else {
+      const pos = states[r.id]?.position;
+      totalValue += r.qty * (pos?.avgPrice || 0);
+      valueEstimated = true;
+    }
+  }
+  const totalCost = held.reduce((a, r) => a + r.cost, 0);
+  const totalPnl = totalValue - totalCost;
   const out = {
     mode,
     rows,
     realized: rows.reduce((a, r) => a + r.realized, 0),
-    unrealized: rows.reduce((a, r) => a + (r.unrealized || 0), 0),
+    // 예전 이름 유지: 총평가와 어긋나지 않게 totalPnl과 같은 값
+    unrealized: totalPnl,
+    totalCost,
+    totalValue,
+    totalPnl,
+    totalPnlPct: totalCost > 0 ? totalPnl / totalCost : null,
+    holdingCount: held.length,
+    valueEstimated,
     priceWaiting: false,
     krw: null,
     total: null,

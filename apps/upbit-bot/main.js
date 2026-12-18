@@ -16,11 +16,12 @@ import {
 import * as V from './ui/views.js';
 import { tradePoints, nearestPoint, cardPointLines, dipPrevClose, dipPriceFromDrop, dipPriceCheck, rsiView, startSellWarning } from './ui/points.js';
 import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, minPositive } from './ui/manual-buy.js';
-import { renderBoard, renderAccountSummary, renderSlotHolding } from './ui/slots.js';
+import { renderBoard, renderAccountSummary, renderSlotHolding, holdingView } from './ui/slots.js';
 import { planCandleLoads, previewBackoff } from './ui/board.js';
-import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog } from './ui/live-gate.js';
+import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog, verifyToken } from './ui/live-gate.js';
+import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.3.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.4.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -50,6 +51,7 @@ const store = createStore();
 // ---------- 설정(v2: 슬롯 + 계좌) ----------
 // v1 저장값(settings·bot:*)이 있으면 처음 한 번 v2로 옮긴다(옛 키는 남겨 둠)
 const settings = loadSlotsSettings(store, { debug: DEBUG, maxLogs: MAX_LOGS });
+settings.notify = normalizeNotifySettings(settings.notify);
 const saveSettings = () => store.set(SETTINGS_KEY, settings);
 saveSettings();
 
@@ -88,6 +90,7 @@ const cache = createCandleCache({ fetchCandles: (unit, market, opts) => client.g
 let manager = null;
 let feed = null;
 let monitor = null;
+let notifier = null;
 
 function showDataNotice(msg) {
   const el = $('feed-reason');
@@ -174,6 +177,8 @@ function addLog(entry) {
     renderServerChip();
   }
   if (entry.mode === app.mode) renderLogs();
+  // v2.4 카톡 알림: 새로 생긴 로그만(큐에 넣고 바로 돌아옴, 예외 없음 — 매매에 영향 없음)
+  notifier?.onLog(entry);
   const slot = settings.slots.find((s) => s.id === entry.slotId);
   if (entry.kind === 'buy' || entry.kind === 'sell') {
     renderRecentTrades();
@@ -528,15 +533,6 @@ function cardPoint(slot) {
   };
 }
 
-function holdingInfo(pos, price, market) {
-  if (!pos) return null;
-  const coin = coinOf(pos.market || market);
-  const qtyText = `보유 ${V.fmtQty(pos.qty)} ${coin}${pos.dryRun ? ' (가상)' : ''}${pos.buys >= 2 ? ` · ${pos.buys}회 매수` : ''}`;
-  if (!(price > 0) || !(pos.cost > 0)) return { qtyText, pnlText: '평가손익 -', pnlCls: '' };
-  const pnl = pos.qty * price - pos.cost;
-  return { qtyText, pnlText: `${V.fmtSignedKrw(pnl)} (${V.fmtPct(pnl / pos.cost)})`, pnlCls: V.trendClass(pnl) };
-}
-
 function slotRows() {
   const sel = selected();
   return settings.slots.map((slot) => {
@@ -549,9 +545,8 @@ function slotRows() {
     if (app.mode === 'live' && slot.market && !serverAllows(slot)) badges.push({ text: '서버 미허용', cls: 'live' });
     if (info.warning) badges.push({ text: '유의', cls: 'warn' });
     const pos = e?.state.position;
-    const holding = holdingInfo(pos, t?.price, slot.market);
-    let pnlText = '';
-    if (pos && t?.price > 0 && pos.cost > 0) pnlText = `, 평가손익 ${V.fmtPct(pos.qty * t.price / pos.cost - 1)}`;
+    const holding = holdingView(pos, t?.price, slot.market);
+    const pnlText = holding?.aria || '';
     // 포인트 도달 알림은 슬롯마다 한 번만(가격이 오가도 반복하지 않음)
     if (pt.near?.hit) {
       // 추가 매수로 평단이 바뀌면 다시 알린다
@@ -1061,8 +1056,8 @@ async function refreshAccount(fetchLive = false) {
   app.lastBalance = balance;
   const sum = manager.summary(app.prices, balance);
   if (!note) {
-    if (app.mode === 'live') note = '서버 잔고 기준(총 평가는 KRW + 슬롯 종목만 합산). 봇은 각 슬롯이 산 수량만 매도합니다.';
-    else if (sum.othersAtAvg) note = '슬롯에 없는 보유 코인은 평균 매수가로 계산했습니다.';
+    if (app.mode === 'live') note = '서버 잔고 기준(총자산은 KRW + 슬롯 종목만 합산). 총매입·총평가는 봇이 산 수량만(매입은 수수료 포함). 봇은 각 슬롯이 산 수량만 매도합니다.';
+    else note = `총매입·총평가는 봇이 산 수량만(매입은 수수료 포함).${sum.othersAtAvg ? ' 슬롯에 없는 보유 코인은 평균 매수가로 총자산에 넣었습니다.' : ''}`;
   }
   renderAccountSummary($('account-summary'), {
     ...sum,
@@ -1137,6 +1132,7 @@ function makeManager(mode) {
   });
   m.addEventListener('halt', (ev) => {
     renderHaltBand();
+    notifier?.onHalt({ mode, reason: ev.detail.reason });
     announce(`계좌 일일 한도 도달 — 신규 매수 중단: ${ev.detail.reason}`);
   });
   m.addEventListener('dataerror', (ev) => {
@@ -1680,7 +1676,9 @@ async function requestMode(mode) {
   app.liveToken = token;
   tokenStore.set(token);
   app.liveAuthFailed = false;
+  notifier?.resume();
   setMode('live');
+  refreshNotifyStatus();
 }
 
 function initModeSwitch() {
@@ -1696,7 +1694,10 @@ function initModeSwitch() {
 
   monitor = createServerMonitor({
     getBase: serverBase,
-    onChange: () => { if (manager) renderServerChip(); },
+    onChange: () => {
+      if (manager) renderServerChip();
+      onNotifyServerChange();
+    },
     onLost: () => {
       if (app.mode === 'live' && manager.runningCount) manager.stopAll('로컬 서버 응답이 3회 연속 실패해 실거래 슬롯을 모두 정지했습니다', 'error');
     }
@@ -1713,9 +1714,200 @@ function initModeSwitch() {
   $('token-clear-btn').addEventListener('click', () => {
     tokenStore.clear();
     app.liveToken = '';
+    notifyView.status = null;
+    renderNotify();
     if (app.mode === 'live' && !manager.runningCount) setMode('paper');
   });
   monitor.start();
+}
+
+// ---------- v2.4 카카오톡 매매 알림 ----------
+const notifyView = { status: null, error: '', msg: '', lastReachable: null, pollTimer: null, pollUntil: 0, busy: false };
+
+function serverHasNotify() {
+  const s = monitor?.state;
+  return !!(s?.reachable && Array.isArray(s.features) && s.features.includes('notify'));
+}
+
+function notifyStatusLine() {
+  if (!notifier.available()) return ['○ 로컬 서버 필요 — 블로그 화면에서는 쓸 수 없어요', 'off'];
+  const s = monitor?.state;
+  if (!s?.checked) return ['○ 로컬 서버 확인 중', 'off'];
+  if (!s.reachable) return ['○ 로컬 서버 응답 없음 — 서버가 켜져 있는지 확인하세요', 'off'];
+  if (!serverHasNotify()) return [`⚠ 서버 업데이트 필요 — 지금 서버 v${s.version || '?'}, 카톡 알림은 v1.1.0 이상`, 'warn'];
+  if (!app.liveToken) return ['○ 로컬 토큰을 넣어 주세요(.env의 LOCAL_TOKEN)', 'off'];
+  if (notifyView.error) return [`⚠ ${notifyView.error}`, 'warn'];
+  const st = notifyView.status;
+  if (!st) return ['○ 상태 확인 중', 'off'];
+  if (!st.configured) return ['○ .env에 카카오 키가 없어요(server/README ⑪)', 'off'];
+  if (st.needsReconnect) return ['⚠ 카카오 재연결 필요 — [카카오 계정 연결]을 다시 눌러 주세요', 'warn'];
+  if (!st.connected) return ['○ 카카오 계정 연결 안 됨', 'off'];
+  const last = st.lastSentAt ? ` · 마지막 ${formatKst(Date.parse(st.lastSentAt), 'hm')} 성공` : '';
+  const warn = st.refreshWarnDays != null ? ` · ⚠ ${st.refreshWarnDays}일 뒤 재연결 필요` : '';
+  return [`● 연결됨 · 오늘 ${st.sentToday}/${st.dailyMax}건${last}${warn}`, st.refreshWarnDays != null ? 'warn' : 'ok'];
+}
+
+function renderNotify() {
+  if (!notifier) return;
+  const n = settings.notify;
+  const avail = notifier.available();
+  $('notify-box').dataset.unavailable = String(!avail);
+  const [text, cls] = notifyStatusLine();
+  const st = $('notify-status');
+  st.textContent = text;
+  st.className = `notify-status ${cls}`;
+  $('notify-hint').textContent = avail ? '' : '카톡 알림은 내 PC에서 로컬 서버를 실행하고 http://localhost:8787/ 로 이 앱을 열어야 쓸 수 있어요(설치: server 폴더 README).';
+  const ready = avail && serverHasNotify() && !!app.liveToken;
+  const connected = ready && !!notifyView.status?.connected;
+  const configured = ready && !!notifyView.status?.configured;
+  $('notify-on').checked = n.on;
+  // 켜기는 연결됐을 때만, 끄기는 언제나
+  $('notify-on').disabled = !n.on && !connected;
+  $('notify-paper').checked = n.paper;
+  $('notify-alerts').checked = n.alerts;
+  $('notify-token-row').hidden = !(avail && serverHasNotify() && !app.liveToken) && !notifier.paused;
+  $('notify-connect-btn').disabled = !configured || notifyView.busy;
+  $('notify-connect-btn').textContent = notifyView.status?.needsReconnect ? '카카오 다시 연결' : '카카오 계정 연결';
+  $('notify-test-btn').disabled = !connected || notifyView.busy;
+  $('notify-disconnect-btn').disabled = !ready || !(notifyView.status?.connected || notifyView.status?.needsReconnect) || notifyView.busy;
+  $('notify-msg').textContent = notifyView.msg;
+  $('notify-recent').textContent = notifier.recent.length
+    ? `최근: ${notifier.recent.slice(0, 3).map((r) => `${formatKst(r.at, 'hm')} ${r.ok ? r.text : `실패(${r.text}${r.retries ? `, 재시도 ${r.retries}회` : ''})`}`).join(' · ')}`
+    : '';
+}
+
+// 로컬 토큰이 있을 때만 서버에 묻는다(토큰 없이 부르면 서버 잠금 횟수가 쌓임)
+async function refreshNotifyStatus() {
+  if (!notifier || !notifier.available() || !serverHasNotify() || !app.liveToken || notifier.paused) {
+    renderNotify();
+    return;
+  }
+  const r = await notifier.status();
+  if (r.ok) {
+    notifyView.status = r;
+    notifyView.error = '';
+    // 연결이 끊기면 알림 켜기를 유지하되 보내지는 못한다(서버가 not_connected로 거절) — 화면에만 안내
+  } else if (r.code === 'local_token') {
+    notifyView.error = '로컬 토큰 인증 실패 — 토큰을 다시 넣어 주세요';
+  } else if (r.code !== 'network') {
+    notifyView.error = r.message || '상태 확인 실패';
+  }
+  renderNotify();
+}
+
+function onNotifyServerChange() {
+  const reachable = !!monitor?.state?.reachable && serverHasNotify();
+  if (reachable !== notifyView.lastReachable) {
+    notifyView.lastReachable = reachable;
+    refreshNotifyStatus();
+  } else {
+    renderNotify();
+  }
+}
+
+// [카카오 계정 연결] 뒤: 창으로 돌아오면(focus) + 3초 간격 최대 2분 상태 다시 읽기
+function pollNotifyAfterConnect() {
+  clearInterval(notifyView.pollTimer);
+  notifyView.pollUntil = Date.now() + 2 * 60 * 1000;
+  notifyView.pollTimer = setInterval(async () => {
+    if (Date.now() > notifyView.pollUntil || notifyView.status?.connected) {
+      clearInterval(notifyView.pollTimer);
+      notifyView.pollTimer = null;
+      return;
+    }
+    await refreshNotifyStatus();
+  }, 3000);
+}
+
+async function notifyAction(fn) {
+  if (notifyView.busy) return;
+  notifyView.busy = true;
+  notifyView.msg = '';
+  renderNotify();
+  try {
+    await fn();
+  } finally {
+    notifyView.busy = false;
+    renderNotify();
+  }
+}
+
+function initNotify() {
+  notifier = createNotifier({
+    getBase: serverBase,
+    getToken: () => app.liveToken,
+    getSettings: () => settings.notify,
+    koreanOf: (m) => marketInfo(m).korean,
+    onResult: () => {
+      renderNotify();
+      if (notifyView.status) refreshNotifyStatus();
+    },
+    onWarn: (msg) => addLog({ at: Date.now(), mode: app.mode, kind: 'warn', market: '', msg }),
+    onAuthFail: () => {
+      notifyView.error = '로컬 토큰 인증 실패 — 알림을 멈췄어요. 토큰을 다시 넣어 주세요';
+      renderNotify();
+    }
+  });
+  const bindCheck = (id, key) => $(id).addEventListener('change', (e) => {
+    settings.notify[key] = e.target.checked;
+    saveSettings();
+    renderNotify();
+  });
+  bindCheck('notify-on', 'on');
+  bindCheck('notify-paper', 'paper');
+  bindCheck('notify-alerts', 'alerts');
+  $('notify-token-btn').addEventListener('click', () => notifyAction(async () => {
+    const t = $('notify-token').value.trim();
+    if (!t) { notifyView.msg = '토큰을 입력하세요'; return; }
+    const r = await verifyToken(serverBase() || '', t);
+    if (!r.ok) { notifyView.msg = r.message; return; }
+    $('notify-token').value = '';
+    app.liveToken = t;
+    tokenStore.set(t);
+    app.liveAuthFailed = false;
+    notifyView.error = '';
+    notifier.resume();
+    notifyView.msg = '토큰 확인됨';
+    await refreshNotifyStatus();
+  }));
+  $('notify-connect-btn').addEventListener('click', () => notifyAction(async () => {
+    // 팝업 차단을 피하려고 클릭 즉시 빈 창을 열고, 인가 주소를 받은 뒤 그 창을 이동한다
+    let w = null;
+    try { w = window.open('', '_blank'); } catch (e) { w = null; }
+    const r = await notifier.login();
+    if (!r.ok || typeof r.url !== 'string' || !r.url.startsWith('https://kauth.kakao.com/')) {
+      if (w) w.close();
+      notifyView.msg = r.message || '연결 주소를 받지 못했습니다';
+      return;
+    }
+    if (w) {
+      try { w.opener = null; } catch (e) { /* 무시 */ }
+      w.location.href = r.url;
+    } else {
+      window.open(r.url, '_blank', 'noopener');
+    }
+    notifyView.msg = '새 창에서 카카오 로그인·동의를 마치면 상태가 자동으로 바뀌어요';
+    pollNotifyAfterConnect();
+  }));
+  $('notify-test-btn').addEventListener('click', () => notifyAction(async () => {
+    const r = await notifier.test();
+    notifyView.msg = r.ok ? '보냈어요 — 카카오톡 "나와의 채팅"을 확인하세요' : `실패: ${r.message || r.code}`;
+    await refreshNotifyStatus();
+  }));
+  $('notify-disconnect-btn').addEventListener('click', () => notifyAction(async () => {
+    const ok = await confirmDialog('카카오 연결 해제', ['이 PC에 저장된 카카오 토큰을 지웁니다. 카카오 쪽 앱 연결까지 끊으려면 카카오톡 설정 > 카카오계정 > 연결된 서비스 관리에서 해제하세요.'], { okLabel: '해제' });
+    if (!ok) return;
+    const r = await notifier.disconnect();
+    if (r.ok) {
+      settings.notify.on = false;
+      saveSettings();
+    }
+    notifyView.msg = r.ok ? '연결을 해제했어요' : `실패: ${r.message || r.code}`;
+    await refreshNotifyStatus();
+  }));
+  $('tab-settings').addEventListener('click', () => refreshNotifyStatus());
+  window.addEventListener('focus', () => { if (notifyView.pollTimer) refreshNotifyStatus(); });
+  renderNotify();
 }
 
 // ---------- 주기 작업 ----------
@@ -1774,6 +1966,7 @@ function init() {
   initTheme();
   initTabs();
   initForms();
+  initNotify();
   initModeSwitch();
   initBotButtons();
   setMode('paper');

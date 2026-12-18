@@ -173,6 +173,7 @@ body:not(.is-live) #server-chip { display: none; }
 .acct-stats dt { white-space: nowrap; flex: none; }
 .acct-stats .stat.total dd { white-space: normal; min-width: 0; }
 .acct-note { margin: 4px 0 0; }
+.acct-stats dt[title] { cursor: help; }
 .bot-buttons.all-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 0; }
 .all-buttons .btn { width: 100%; padding: 0 8px; }
 #start-progress { margin: 6px 0 0; }
@@ -187,7 +188,9 @@ body:not(.is-live) #server-chip { display: none; }
 @media (min-width: 960px) {
   .acct-body { display: flex; align-items: center; gap: 16px; }
   .acct-body > #account-summary { flex: 1 1 auto; min-width: 0; }
-  .acct-stats { display: flex; gap: 4px 18px; }
+  /* (Review v2.4) 항목이 9개로 늘어 값이 옆 칸과 겹치지 않게: 칸은 줄지 않고 모자라면 다음 줄로 */
+  .acct-stats { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+  .acct-stats .stat { flex: none; }
   .acct-line { display: contents; }
   .acct-stats .stat { flex-direction: column; gap: 0; font-size: 0.95rem; }
   .acct-stats dt { font-size: 0.75rem; }
@@ -272,9 +275,14 @@ body:not(.is-live) #server-chip { display: none; }
 .cp-line.hit .cp-gap { background: var(--c); color: #fff; padding: 0 8px; border-radius: 999px; }
 .cp-text { font-size: 0.85rem; color: var(--text-muted); padding: 4px 0; }
 .cp-text.note { color: var(--text); font-weight: 600; }
-.card-hold { justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 0.82rem; padding-top: 6px; border-top: 1px dashed var(--border); }
-.hold-qty { color: var(--text-muted); min-width: 0; overflow-wrap: anywhere; }
-.hold-pnl { font-weight: 700; }
+/* v2.4 보유 줄: 1줄째 매입·평가 + 오른쪽 손익, 2줄째 작게 수량. 숫자 덩어리 단위로만 줄바꿈 */
+.card-main > .card-hold { flex-direction: column; gap: 2px; font-size: 0.82rem; padding-top: 6px; border-top: 1px dashed var(--border); }
+.card-hold .hold-main { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; min-width: 0; }
+.hold-amt { display: inline-flex; flex-wrap: wrap; align-items: baseline; min-width: 0; font-weight: 600; }
+.hold-cost, .hold-value { white-space: nowrap; }
+.hold-sep { margin: 0 5px; color: var(--text-muted); }
+.hold-pnl { margin-left: auto; font-weight: 700; white-space: nowrap; }
+.hold-qty { font-size: 0.75rem; color: var(--text-muted); min-width: 0; overflow-wrap: anywhere; }
 .slot-toggle {
   position: absolute; top: 6px; right: 6px; width: 44px; height: 44px; border-radius: var(--radius);
   border: 1px solid var(--accent); background: var(--bg); color: var(--accent); font-size: 1rem; cursor: pointer;
@@ -460,3 +468,18 @@ body:not(.is-live) #server-chip { display: none; }
 /* 조정 매수 매수가 칸 */
 /* (v2.3) 매수가 칸은 격자 한 칸(1억 원대 9자리도 들어가는 폭) */
 .bt-assumptions { margin: 0 0 8px; padding-left: 1.2em; }
+
+/* ========== v2.4 카카오톡 매매 알림(설정 탭) ========== */
+.notify-box { display: flex; flex-direction: column; gap: 6px; }
+.notify-status { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.notify-status.ok { color: var(--ok, var(--accent)); }
+.notify-status.warn { color: var(--warn, var(--live)); }
+.notify-status.off { color: var(--text-muted); }
+.notify-opts { display: flex; flex-direction: column; gap: 0; margin: 0; padding: 0; border: 0; }
+.notify-opts .check { min-height: 44px; display: flex; align-items: center; gap: 8px; }
+.notify-opts .sub { padding-left: 28px; }
+.notify-token { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.notify-token .input { flex: 1 1 160px; min-width: 0; }
+.notify-recent { margin: 0; overflow-wrap: anywhere; }
+.notify-recent:empty, .notify-msg:empty, #notify-hint:empty { display: none; }
+.notify-box[data-unavailable="true"] .notify-ctl { display: none; }

@@ -99,6 +99,8 @@ export function normalizeSettings2(raw) {
     slippage: raw.slippage ?? 0,
     serverBase: raw.serverBase || ''
   };
+  // v2.4 카톡 알림 설정(비밀값 아님). 저장돼 있을 때만 옮긴다(값 정리는 ui/notify.js normalizeNotifySettings)
+  if (raw.notify && typeof raw.notify === 'object') out.notify = { ...raw.notify };
   return out;
 }
 
@@ -458,6 +460,7 @@ export function loadSlotsSettings(store, opts = {}) {
     fresh.account = s.account;
     fresh.slippage = s.slippage;
     fresh.serverBase = s.serverBase;
+    if (s.notify) fresh.notify = s.notify;
     fresh.slots[0].id = `s${s.nextSlotNo}`;
     fresh.selectedSlotId = fresh.slots[0].id;
     fresh.nextSlotNo = s.nextSlotNo + 1;
