@@ -5,21 +5,21 @@ import { el, clear, fmtKrw, fmtSignedKrw, fmtPct, fmtPrice, trendClass } from '.
  * 종목 보드. 같은 슬롯 구성이면 카드를 다시 만들지 않고 바뀐 글자만 바꾼다(포커스 유지, 초당 최대 2회 호출)
  * cards: [{ id, name, code, price, changeRate, volumeText, strategy, status, statusCls,
  *   point:{state, text, lines:[{kind,name,price,gapText,hit}]}, holding:{qtyText, pnlText, pnlCls}|null,
- *   badges:[{text,cls}], running, toggleDisabled, toggleTitle, selected, ariaLabel }]
+ *   badges:[{text,cls}], running, toggleDisabled, toggleTitle, buyLabel, buyDisabled, buyTitle, selected, ariaLabel }]
  * tail: 보드 끝 칸(＋ 종목 추가). 카드를 다시 만들 때도 맨 끝에 둔다
  */
-export function renderBoard(ul, cards, { onSelect, onToggle, tail = null } = {}) {
+export function renderBoard(ul, cards, { onSelect, onToggle, onBuy, tail = null } = {}) {
   const ids = cards.map((r) => r.id).join(',');
   if (ul.dataset.ids !== ids) {
     clear(ul);
     ul.dataset.ids = ids;
-    for (const r of cards) ul.append(buildCard(r, { onSelect, onToggle }));
+    for (const r of cards) ul.append(buildCard(r, { onSelect, onToggle, onBuy }));
     if (tail) ul.append(tail);
   }
   cards.forEach((r, i) => updateCard(ul.children[i], r));
 }
 
-function buildCard(r, { onSelect, onToggle }) {
+function buildCard(r, { onSelect, onToggle, onBuy }) {
   const main = el('button', { type: 'button', class: 'card-main', dataset: { id: r.id } }, [
     el('span', { class: 'card-head' }, [
       el('span', { class: 'slot-name' }),
@@ -51,7 +51,10 @@ function buildCard(r, { onSelect, onToggle }) {
   });
   const toggle = el('button', { type: 'button', class: 'slot-toggle' });
   toggle.addEventListener('click', () => onToggle?.(r.id));
-  return el('li', { class: 'slot-card', dataset: { id: r.id } }, [main, toggle]);
+  // v2.2 지금 매수 / 추가 매수(보유 중이면 "추가")
+  const buy = el('button', { type: 'button', class: 'slot-buy' });
+  buy.addEventListener('click', () => onBuy?.(r.id));
+  return el('li', { class: 'slot-card', dataset: { id: r.id } }, [main, toggle, buy]);
 }
 
 function setText(node, text) {
@@ -132,6 +135,16 @@ function updateCard(li, r) {
   t.title = r.toggleTitle || '';
   t.disabled = !!r.toggleDisabled;
   t.classList.toggle('stop', !!r.running);
+
+  const b = li.querySelector('.slot-buy');
+  if (b) {
+    setText(b, r.buyLabel || '매수');
+    const label = `${r.name || r.code} ${r.buyLabel === '추가' ? '추가 매수' : '지금 매수'}`;
+    if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label);
+    b.title = r.buyTitle || '';
+    b.disabled = !!r.buyDisabled;
+    b.classList.toggle('add', r.buyLabel === '추가');
+  }
 }
 
 // 포인트 줄: 구성이 바뀌면 다시 만들고, 같으면 글자만 바꾼다
@@ -205,6 +218,7 @@ export function renderSlotHolding(container, h) {
   container.append(el('dl', { class: 'stats' }, [
     row('봇 보유 수량', pos ? `${fmtQtyShort(pos.qty)} ${h.coin}${pos.dryRun ? ' (DRY-RUN 가상)' : ''}` : `0 ${h.coin}`),
     row('평균 매수가', pos ? fmtPrice(pos.avgPrice) : '-'),
+    row('매수 횟수', pos ? `${pos.buys || 1}회` : '-'),
     row('평가금액', value != null ? fmtKrw(value) : '-'),
     row('평가손익', pnl != null ? `${fmtSignedKrw(pnl)} (${fmtPct(pnl / pos.cost)})` : '-', pnl != null ? trendClass(pnl) : ''),
     row('이 종목 실현손익', fmtSignedKrw(h.realized || 0), trendClass(h.realized || 0)),

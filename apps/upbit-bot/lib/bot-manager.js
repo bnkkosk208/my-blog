@@ -59,14 +59,17 @@ export class AccountLimits {
     return this.state.dailyCount.count;
   }
 
-  /** 매수 허용: count + 보유 슬롯 수 + 2 ≤ max (이번 매수·그 청산·이미 보유한 슬롯들의 청산을 남겨 둠). 매도는 막지 않는다 */
-  canBuy() {
+  /**
+   * 매수 허용: count + 보유 슬롯 수 + 2 ≤ max (이번 매수·그 청산·이미 보유한 슬롯들의 청산을 남겨 둠). 매도는 막지 않는다
+   * addTo=true(v2.2 추가 매수): 이 슬롯의 청산분은 이미 보유 수(held)에 들어 있으므로 이번 매수 1회분만 더 남긴다
+   */
+  canBuy({ addTo = false } = {}) {
     this.roll();
     if (this.state.buyHalt) return { ok: false, reason: this.state.buyHalt.reason };
     const max = this.getSettings().dailyMaxOrders;
     const count = this.state.dailyCount.count;
     const held = this.holdingCount();
-    if (max > 0 && count + held + 2 > max) {
+    if (max > 0 && count + held + (addTo ? 1 : 2) > max) {
       return { ok: false, reason: `하루 주문 ${max}회(계좌 합산) — 오늘 ${count}회, 보유 ${held}종목 청산분 남김` };
     }
     return { ok: true };
@@ -393,6 +396,31 @@ export class BotManager extends EventTarget {
     }
     onProgress(list.length, list.length, null);
     return results;
+  }
+
+  /**
+   * 지금 매수 / 추가 매수(v2.2, 수동). 정지 슬롯이면 최신 설정으로 엔진을 맞춘 뒤 현재가 시장가로 산다
+   * startAfter: 정지 슬롯이면 매수 뒤 이 슬롯을 시작(익절·손절 감시). 시작에 실패해도 포지션은 그대로 둔다
+   * @returns {Promise<{ok, error?, fill?, position?, started?, startError?}>}
+   */
+  async manualBuy(id, { krw, expectAdd = false, startAfter = false } = {}) {
+    const slot = this.slotOf(id);
+    const e = this.engines.get(id);
+    if (!slot || !e) return { ok: false, error: '슬롯이 없습니다' };
+    if (!e.running) e.configure(slotConfig(slot, this.mode));
+    const willStart = !!startAfter && !e.running;
+    const r = await e.manualBuy({ krw, expectAdd, willStart });
+    if (r.ok && willStart && !e.running) {
+      try {
+        await this.start(id);
+        r.started = true;
+      } catch (err) {
+        r.startError = err.message;
+        e.log('warn', '감시 안 함 — 이 종목을 시작해야 익절·손절이 동작합니다');
+      }
+    }
+    this.flush();
+    return r;
   }
 
   stop(id, reason = '사용자 정지') {

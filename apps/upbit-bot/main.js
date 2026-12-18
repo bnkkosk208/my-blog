@@ -13,12 +13,13 @@ import {
   addSlot, removeSlot, canChangeMarket, copySlotSettings, freshAccountState
 } from './lib/slots.js';
 import * as V from './ui/views.js';
-import { tradePoints, nearestPoint, cardPointLines } from './ui/points.js';
+import { tradePoints, nearestPoint, cardPointLines, dipPrevClose, dipPriceFromDrop, dipPriceCheck } from './ui/points.js';
+import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, minPositive } from './ui/manual-buy.js';
 import { renderBoard, renderAccountSummary, renderSlotHolding } from './ui/slots.js';
 import { planCandleLoads, previewBackoff } from './ui/board.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog } from './ui/live-gate.js';
 
-export const APP_VERSION = '2.1.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.2.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -76,6 +77,7 @@ const app = {
   lastRowsAt: 0,
   hitAnnounced: {},
   starting: false,
+  buying: false,
   errors: { market: [], params: [], invest: [], safety: [], account: [] }
 };
 
@@ -313,6 +315,7 @@ function onTicker(t) {
   if (t.market === selected().market) {
     renderIndicators();
     announcePrice();
+    if (isBuyDialogOpen()) refreshBuyDialog();
   }
   // 카드는 묶어서(초당 최대 2회) 바뀐 값만 고친다
   scheduleRows();
@@ -385,7 +388,10 @@ function pumpCandleLoads() {
     // (Review) 빈 응답·마감 지난 봉뿐이면 15초마다 다시 받지 않고 1분 쉰다(다른 종목 차례를 막지 않게)
     const wait = previewBackoff(list, CANDLE_UNITS[next.unit].ms, Date.now());
     if (wait) app.loadFailUntil[next.key] = Date.now() + wait;
-    if (selected().market === next.market) renderIndicators();
+    if (selected().market === next.market) {
+      renderIndicators();
+      syncDipPriceField();
+    }
   }).catch((e) => {
     onDataError(e);
     app.loadFailUntil[next.key] = Date.now() + 60000;
@@ -432,6 +438,7 @@ function renderIndicators() {
   const sid = slot.strategyId;
   const e = engineOf(slot.id);
   const r = slotResult(slot);
+  if (sid === 'dip') syncDipPriceField();
   const line = $('indicator-line');
   if (!r) {
     line.textContent = slotCandles(slot).length ? '-' : cache.isPending(slotUnit(slot), slot.market) || e?.refreshing ? '캔들 불러오는 중…' : '-';
@@ -480,7 +487,7 @@ function renderRecentTrades() {
   for (const l of trades) {
     const buy = l.kind === 'buy';
     ul.append(V.el('li', {}, [
-      V.el('span', { class: buy ? 't-buy' : 't-sell', text: buy ? '▲ 매수' : '▼ 매도' }),
+      V.el('span', { class: buy ? 't-buy' : 't-sell', text: buy ? (l.manual ? '▲ 수동 매수' : '▲ 매수') : '▼ 매도' }),
       V.el('span', { text: `${V.fmtPrice(l.price)}원` }),
       V.el('span', { class: 'muted', text: formatKst(l.at, 'datetime') })
     ]));
@@ -499,7 +506,8 @@ function slotStatus(slot) {
     return e.state.position ? { text: '보유', cls: 'up' } : { text: '대기', cls: '' };
   }
   if (e.state.error) return { text: '오류', cls: 'down' };
-  return { text: e.state.position ? '정지 · 보유' : '정지', cls: 'muted' };
+  // v2.2: 정지 + 보유(수동 매수 뒤 시작 안 함 등)는 익절·손절을 감시하지 않는다
+  return e.state.position ? { text: '보유 · 감시 안 함', cls: 'warn' } : { text: '정지', cls: 'muted' };
 }
 
 function strategyShort(slot) {
@@ -531,7 +539,7 @@ function cardPoint(slot) {
 function holdingInfo(pos, price, market) {
   if (!pos) return null;
   const coin = coinOf(pos.market || market);
-  const qtyText = `보유 ${V.fmtQty(pos.qty)} ${coin}${pos.dryRun ? ' (가상)' : ''}`;
+  const qtyText = `보유 ${V.fmtQty(pos.qty)} ${coin}${pos.dryRun ? ' (가상)' : ''}${pos.buys >= 2 ? ` · ${pos.buys}회 매수` : ''}`;
   if (!(price > 0) || !(pos.cost > 0)) return { qtyText, pnlText: '평가손익 -', pnlCls: '' };
   const pnl = pos.qty * price - pos.cost;
   return { qtyText, pnlText: `${V.fmtSignedKrw(pnl)} (${V.fmtPct(pnl / pos.cost)})`, pnlCls: V.trendClass(pnl) };
@@ -554,7 +562,8 @@ function slotRows() {
     if (pos && t?.price > 0 && pos.cost > 0) pnlText = `, 평가손익 ${V.fmtPct(pos.qty * t.price / pos.cost - 1)}`;
     // 포인트 도달 알림은 슬롯마다 한 번만(가격이 오가도 반복하지 않음)
     if (pt.near?.hit) {
-      const key = `${pt.near.kind}|${pt.near.label}|${pos?.enteredAt || ''}`;
+      // 추가 매수로 평단이 바뀌면 다시 알린다
+      const key = `${pt.near.kind}|${pt.near.label}|${pos ? `${pos.enteredAt}|${pos.buys || 1}` : ''}`;
       if (app.hitAnnounced[slot.id] !== key) {
         app.hitAnnounced[slot.id] = key;
         announce(`${slotName(slot)} ${pt.near.label} 도달`);
@@ -563,6 +572,7 @@ function slotRows() {
     const valid = slotValid(slot);
     const allowed = serverAllows(slot);
     const priceText = t?.price > 0 ? `, ${V.fmtPrice(t.price)}원 ${V.fmtPct(t.changeRate)}` : '';
+    const buyAv = buyAvailability(slot);
     return {
       id: slot.id,
       name: info.korean || '',
@@ -580,13 +590,16 @@ function slotRows() {
       selected: slot.id === sel.id,
       toggleDisabled: !e?.running && (app.starting || !valid || !allowed),
       toggleTitle: !allowed ? '서버 허용 마켓이 아닙니다' : !valid ? '설정 오류를 먼저 고치세요' : '',
+      buyLabel: pos ? '추가' : '매수',
+      buyDisabled: !buyAv.ok,
+      buyTitle: buyAv.ok ? '' : buyAv.reason,
       ariaLabel: `${slotName(slot)}${priceText}, ${STRATEGIES[slot.strategyId].name}, ${st.text}${pnlText}, ${pt.point.text}${slot.id === sel.id ? ', 선택됨' : ''}`
     };
   });
 }
 
 function renderRows() {
-  renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, tail: addItem });
+  renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, onBuy: openBuy, tail: addItem });
   $('slot-count').textContent = `(${settings.slots.length}/${MAX_SLOTS})`;
   $('add-slot-btn').disabled = settings.slots.length >= MAX_SLOTS;
 }
@@ -768,11 +781,13 @@ function renderStrategy() {
       p[spec.key] = parseNum(input.value);
       onSlotEdited();
       renderIndicators();
+      if (sid === 'dip' && spec.key === 'dropPct') syncDipPriceField();
     });
     box.append(V.el('label', { class: 'field', for: id }, [
       V.el('span', { class: 'field-label', text: `${spec.label} (${spec.min}~${spec.max})` }),
       input
     ]));
+    if (sid === 'dip' && spec.key === 'dropPct') box.append(buildDipPriceField(p, input));
   }
   if (sid === 'vb') {
     const cb = V.el('input', { type: 'checkbox', id: 'param-mafilter' });
@@ -796,6 +811,91 @@ function renderStrategy() {
     box.append(V.el('label', { class: 'field', for: 'param-unit' }, [V.el('span', { class: 'field-label', text: '캔들 단위' }), sel]));
   }
   validateForm();
+  syncDipPriceField();
+}
+
+// ---------- 조정 매수 매수가(원) 칸(v2.2) ----------
+// 하락폭(%)과 양방향 연동. 저장은 하락폭만(결정 T1), 기준은 이미 받은 일봉의 전일 종가(새 요청 없음)
+function dipBase(slot) {
+  const e = engineOf(slot.id);
+  const pc = e?.running ? e.lastResult?.indicators?.prevClose : 0;
+  return pc || dipPrevClose(slotCandles(slot), Date.now());
+}
+
+function buildDipPriceField(p, dropInput) {
+  const input = V.el('input', { class: 'input', id: 'param-buyPrice', inputmode: 'decimal', autocomplete: 'off', 'aria-describedby': 'dip-price-hint dip-price-error' });
+  const err = V.el('p', { class: 'error small', id: 'dip-price-error', role: 'alert' });
+  input.addEventListener('input', () => {
+    const slot = selected();
+    const r = dipPriceCheck(dipBase(slot), parseNum(input.value));
+    if (!r.ok) {
+      // 잘못된 값이면 하락폭은 마지막 유효값 그대로 둔다
+      err.textContent = r.error;
+      input.setAttribute('aria-invalid', 'true');
+      syncDipPriceField();
+      return;
+    }
+    err.textContent = '';
+    input.setAttribute('aria-invalid', 'false');
+    p.dropPct = r.dropPct;
+    // input 이벤트를 다시 보내지 않으므로 연동이 되돌아오지 않는다
+    dropInput.value = String(r.dropPct);
+    onSlotEdited();
+    renderIndicators();
+  });
+  // 포커스가 빠지면 실제 매수선(호가 내림)으로 바꿔 보여 준다
+  input.addEventListener('blur', () => syncDipPriceField(true));
+  return V.el('div', { class: 'field', id: 'dip-price-field' }, [
+    V.el('label', { class: 'field-label', for: 'param-buyPrice', id: 'dip-price-label', text: '매수가(원) · 하락폭과 연동' }),
+    input,
+    V.el('p', { class: 'muted small dip-hint', id: 'dip-price-hint' }),
+    err
+  ]);
+}
+
+function dropValid(v) {
+  return validateParams('dip', { ...STRATEGIES.dip.defaults, dropPct: v }).ok;
+}
+
+/** 매수가 칸을 하락폭·전일 종가에 맞춘다. force=false면 입력 중(포커스)인 값은 덮어쓰지 않는다 */
+function syncDipPriceField(force = false) {
+  const input = $('param-buyPrice');
+  if (!input) return;
+  const slot = selected();
+  if (slot.strategyId !== 'dip') return;
+  const p = slot.params.dip;
+  const e = engineOf(slot.id);
+  const hint = $('dip-price-hint');
+  const err = $('dip-price-error');
+  const focused = document.activeElement === input;
+  const pc = dipBase(slot);
+  if (!(pc > 0)) {
+    const loaded = !!slot.market && Array.isArray(cache.peek(slotUnit(slot), slot.market));
+    input.disabled = true;
+    input.value = '';
+    input.placeholder = !slot.market ? '마켓 없음' : loaded ? '캔들 없음' : '불러오는 중…';
+    V.setText(hint, loaded ? '일봉이 없어 매수가를 계산할 수 없습니다. 하락폭(%)으로 정하세요.' : '전일 종가를 불러오는 중… 하락폭(%)은 바로 입력할 수 있습니다.');
+    err.textContent = '';
+    return;
+  }
+  input.disabled = false;
+  input.placeholder = '';
+  const ok = dropValid(p.dropPct);
+  const line = ok ? dipPriceFromDrop(pc, p.dropPct) : 0;
+  if (!focused || force) {
+    input.value = line > 0 ? V.fmtPrice(line) : '';
+    err.textContent = '';
+    input.setAttribute('aria-invalid', 'false');
+  }
+  let text;
+  if (e?.state.position) {
+    text = '보유 중 — 익절·손절 대기(매수선 미사용)';
+  } else {
+    const lineText = line > 0 ? ` · 실제 매수선 ${V.fmtPrice(line)}원` : ' · 하락폭을 먼저 고치세요';
+    text = `기준: 전일 종가 ${V.fmtPrice(pc)}원(업비트 일봉, KST 09:00)${lineText}. 내일은 전일 종가가 바뀌어 매수가도 바뀝니다. 저장되는 값은 하락폭(%)입니다.`;
+    if (e?.running) text = `오늘 매수선(읽기 전용)${lineText}`;
+  }
+  if (hint.textContent !== text) hint.textContent = text;
 }
 
 // 편집 값 저장 + 정지 엔진 설정 갱신(실행 중 슬롯은 폼이 잠겨 있다)
@@ -902,6 +1002,7 @@ function renderStatus() {
   const st = e.status;
   let text = st === 'error' ? `오류 · ${e.state.error}` : STATUS_TEXT[st];
   if (e.running && e.state.exitOnly) text = '실행 중 · 청산 전용(신규 매수 안 함)';
+  if (st === 'stopped' && e.state.position) text = '정지 · 보유 중(익절·손절 감시 안 함)';
   const el = $('bot-status');
   el.textContent = text;
   el.className = st === 'error' ? 'down' : st === 'holding' ? 'up' : '';
@@ -942,6 +1043,12 @@ function updateButtons() {
   $('start-btn').disabled = running || app.starting || !formValid() || !serverAllows(slot);
   $('stop-btn').disabled = !running;
   $('sell-all-btn').disabled = !e?.state.position;
+  const buyBtn = $('buy-now-btn');
+  const av = buyAvailability(slot);
+  buyBtn.textContent = e?.state.position ? '추가 매수' : '지금 매수';
+  buyBtn.disabled = !av.ok;
+  buyBtn.title = av.ok ? '' : av.reason;
+  $('buy-now-note').textContent = av.ok || av.quiet ? '' : `매수 불가: ${av.reason}`;
   $('remove-slot-btn').disabled = running || settings.slots.length <= 1;
   $('reset-paper-btn').disabled = anyRunning;
   $('start-all-btn').disabled = app.starting || !settings.slots.some((s) => !engineOf(s.id)?.running);
@@ -1225,6 +1332,119 @@ async function sellSelected() {
   renderStatus();
 }
 
+// ---------- 지금 매수 / 추가 매수(v2.2) ----------
+/** 매수 버튼을 켤 수 있는지. quiet: 안내 문구 없이 끄기만(마켓 없음) */
+function buyAvailability(slot) {
+  if (!manager || !slot?.market) return { ok: false, reason: '마켓 없음', quiet: true };
+  if (!(app.prices[slot.market] > 0)) return { ok: false, reason: '현재가 대기' };
+  const e = engineOf(slot.id);
+  if (manager.limits.halted || e?.state.exitOnly) return { ok: false, reason: '오늘 계좌 한도로 신규 매수 중단' };
+  if (app.mode === 'live') {
+    if (!monitor?.state?.reachable) return { ok: false, reason: '로컬 서버 연결 안 됨' };
+    if (!app.liveToken) return { ok: false, reason: '로컬 토큰 없음' };
+    if (!serverAllows(slot)) return { ok: false, reason: '서버 허용 마켓이 아닙니다' };
+  }
+  if (app.buying) return { ok: false, reason: '매수 처리 중' };
+  return { ok: true };
+}
+
+const STRATEGY_EXIT_NOTE = {
+  dip: '조정 매수: 새 평균가 기준 익절·손절선에서 매도합니다.',
+  vb: '변동성 돌파: 다음 일봉(KST 09:00) 이후 매도합니다.',
+  ma: '이동평균: 데드크로스 때 매도합니다.',
+  rsi: 'RSI: 과매수 이탈 때 매도합니다.'
+};
+
+function buyModel(slot, openedWithPos) {
+  const e = engineOf(slot.id);
+  const pos = e?.state.position || null;
+  const live = app.mode === 'live';
+  const s = monitor?.state || {};
+  const slotMax = live ? slot.safety.maxOrderLive : slot.safety.maxOrderPaper;
+  const maxOrderKrw = minPositive(slotMax, live && s.reachable ? s.maxOrderKrw : 0);
+  const availableKrw = app.lastBalance ? app.lastBalance.krw : NaN;
+  const price = app.prices[slot.market] || 0;
+  const add = !!pos;
+  const modeText = live ? (s.dryRun ? '(실거래 · 서버 DRY-RUN)' : '(실거래)') : '(모의)';
+  const limitCheck = e?.state.exitOnly ? { ok: false, reason: '청산 전용 — 오늘은 계좌 한도로 신규 매수 중단' } : manager.limits.canBuy({ addTo: add });
+  const daily = `오늘 주문 ${manager.limits.count}/${settings.account.dailyMaxOrders}회(전 종목 합산)`;
+  const limitsText = `가능 KRW ${Number.isFinite(availableKrw) ? V.fmtKrw(Math.floor(availableKrw)) : '-'} · 1회 최대 ${maxOrderKrw > 0 ? V.fmtKrw(maxOrderKrw) : '제한 없음'} · ${daily}${live && s.reachable && s.dailyMaxOrders ? ` · 서버 하루 매수 최대 ${s.dailyMaxOrders}회` : ''}`;
+  let startAfterBlocked = '';
+  if (!slotValid(slot)) startAfterBlocked = `설정 오류로 봇을 시작할 수 없습니다: ${validateSlot(slot, settings.slots).join(', ')}`;
+  else if (app.errors.account.length) startAfterBlocked = '설정 탭의 계좌 한도 값 오류로 봇을 시작할 수 없습니다';
+  else if (!serverAllows(slot)) startAfterBlocked = '서버 허용 마켓이 아니라 봇을 시작할 수 없습니다';
+  const running = !!e?.running;
+  return {
+    title: `${slotName(slot)} ${slot.market} ${add ? '추가 매수' : '지금 매수'} ${modeText}`,
+    price,
+    priceText: `${V.fmtPrice(price)}원${app.tickers[slot.market] ? '(실시간)' : ''}`,
+    fmtPrice: (x) => `${V.fmtPrice(x)}원`,
+    availableKrw,
+    maxOrderKrw,
+    feeRate: e?.feeRate || FEE_RATE,
+    position: pos,
+    coin: coinOf(slot.market),
+    strategyId: slot.strategyId,
+    params: slot.params[slot.strategyId],
+    safety: slot.safety,
+    defaultKrw: defaultBuyKrw({ invest: slot.invest, availableKrw: Number.isFinite(availableKrw) ? availableKrw : 0, maxOrderKrw }),
+    limitCheck,
+    limitsText,
+    strategyNote: running
+      ? `실행 중 · ${STRATEGY_EXIT_NOTE[slot.strategyId]}`
+      : `봇을 시작하면 ${STRATEGY_EXIT_NOTE[slot.strategyId]}`,
+    showStartAfter: !running,
+    startAfterBlocked,
+    live,
+    mode: app.mode,
+    serverDryRun: live && s.reachable ? !!s.dryRun : null,
+    openedWithPos
+  };
+}
+
+async function openBuy(id) {
+  const slot = settings.slots.find((s) => s.id === id);
+  if (!slot || isBuyDialogOpen()) return;
+  const returnFocus = document.activeElement;
+  if (id !== settings.selectedSlotId) selectSlot(id);
+  const av = buyAvailability(slot);
+  if (!av.ok) {
+    await confirmDialog('지금 매수', [av.reason], { cancel: false });
+    return;
+  }
+  // 잔고: 모의는 즉시, 실거래는 로컬 서버 /api/accounts 1회(업비트 공개 API 요청 없음)
+  await refreshAccount(app.mode === 'live');
+  const openedWithPos = !!engineOf(id)?.state.position;
+  await openBuyDialog($('buy-dialog'), {
+    getModel: () => buyModel(slot, openedWithPos),
+    onSubmit: (o) => submitBuy(slot, openedWithPos, o),
+    returnFocus
+  });
+}
+
+async function submitBuy(slot, expectAdd, { krw, startAfter }) {
+  app.buying = true;
+  updateButtons();
+  scheduleRows();
+  try {
+    const r = await manager.manualBuy(slot.id, { krw, expectAdd, startAfter });
+    if (!r.ok) return r;
+    const name = slotName(slot);
+    const parts = [`${name} ${expectAdd ? '추가 매수' : '매수'} 체결`];
+    if (r.started) parts.push('봇 시작');
+    if (r.startError) parts.push(`봇 시작 실패(${r.startError}) — 보유 · 감시 안 함`);
+    else if (!engineOf(slot.id)?.running) parts.push('봇 정지 상태 — 익절·손절 감시 안 함');
+    $('start-progress').textContent = parts.join(' · ');
+    return r;
+  } finally {
+    app.buying = false;
+    renderStatus();
+    renderIndicators();
+    scheduleRows();
+    refreshAccount(true);
+  }
+}
+
 async function liquidateAction() {
   const held = settings.slots.filter((s) => engineOf(s.id)?.state.position);
   if (!held.length) return;
@@ -1261,6 +1481,7 @@ function initBotButtons() {
     renderRestoreBanner();
   });
   $('sell-all-btn').addEventListener('click', sellSelected);
+  $('buy-now-btn').addEventListener('click', () => openBuy(selected().id));
   $('refresh-balance-btn').addEventListener('click', () => refreshAccount(true));
   $('backtest-btn').addEventListener('click', runBt);
 
