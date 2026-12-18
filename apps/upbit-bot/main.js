@@ -663,8 +663,10 @@ async function removeSlotAction() {
     await confirmDialog('종목 삭제', [r0.error], { cancel: false });
     return;
   }
-  const ok = await confirmDialog('종목 삭제', [`${slotName(slot)} ${slot.market} 슬롯을 삭제합니다. 이 슬롯의 로그는 남습니다.`], { okLabel: '삭제', danger: true });
+  const wasRunning = !!engineOf(slot.id)?.running;
+  const ok = await confirmDialog('종목 삭제', [`${slotName(slot)} ${slot.market} 슬롯을 삭제합니다.${wasRunning ? ' 실행 중(대기)이라 먼저 정지합니다.' : ''} 이 슬롯의 로그는 남습니다.`], { okLabel: '삭제', danger: true });
   if (!ok) return;
+  if (engineOf(slot.id)?.running) manager.stop(slot.id, '종목 삭제로 정지');
   const r = removeSlot(settings, slot.id, allStates());
   if (!r.ok) return;
   manager.forget(slot.id);
@@ -757,6 +759,8 @@ function fillForm() {
   validateForm();
 }
 
+const PARAM_SHORT = { dropPct: '매수 하락(%)', risePct: '익절(%)', stopPct: '손절(%)' };
+
 function renderStrategy() {
   const slot = selected();
   const sid = slot.strategyId;
@@ -775,12 +779,19 @@ function renderStrategy() {
       renderIndicators();
       if (spec.key === 'dropPct') syncDipPriceField();
     });
+    // (v2.3) 컴팩트: 짧은 이름 + 범위는 작게, 2열(넓으면 4열) 격자
+    input.title = `${spec.label} ${spec.min}~${spec.max}`;
     box.append(V.el('label', { class: 'field', for: id }, [
-      V.el('span', { class: 'field-label', text: `${spec.label} (${spec.min}~${spec.max})` }),
+      V.el('span', { class: 'field-label' }, [
+        V.el('span', { text: PARAM_SHORT[spec.key] || spec.label }),
+        V.el('span', { class: 'range', text: ` ${spec.min}~${spec.max}` })
+      ]),
       input
     ]));
     if (spec.key === 'dropPct') box.append(buildDipPriceField(p, input));
   }
+  // 매수가 안내·오류는 격자 아래 한 줄로
+  box.append(V.el('p', { class: 'muted small dip-hint', id: 'dip-price-hint' }), V.el('p', { class: 'error small', id: 'dip-price-error', role: 'alert' }));
   validateForm();
   syncDipPriceField();
 }
@@ -795,8 +806,8 @@ function dipBase(slot) {
 
 function buildDipPriceField(p, dropInput) {
   const input = V.el('input', { class: 'input', id: 'param-buyPrice', inputmode: 'decimal', autocomplete: 'off', 'aria-describedby': 'dip-price-hint dip-price-error' });
-  const err = V.el('p', { class: 'error small', id: 'dip-price-error', role: 'alert' });
   input.addEventListener('input', () => {
+    const err = $('dip-price-error');
     const slot = selected();
     const r = dipPriceCheck(dipBase(slot), parseNum(input.value));
     if (!r.ok) {
@@ -817,10 +828,8 @@ function buildDipPriceField(p, dropInput) {
   // 포커스가 빠지면 실제 매수선(호가 내림)으로 바꿔 보여 준다
   input.addEventListener('blur', () => syncDipPriceField(true));
   return V.el('div', { class: 'field', id: 'dip-price-field' }, [
-    V.el('label', { class: 'field-label', for: 'param-buyPrice', id: 'dip-price-label', text: '매수가(원) · 하락폭과 연동' }),
-    input,
-    V.el('p', { class: 'muted small dip-hint', id: 'dip-price-hint' }),
-    err
+    V.el('label', { class: 'field-label', for: 'param-buyPrice', id: 'dip-price-label', title: '하락폭과 연동', text: '매수가(원)' }),
+    input
   ]);
 }
 
@@ -1008,7 +1017,7 @@ function updateButtons() {
   buyBtn.disabled = !av.ok;
   buyBtn.title = av.ok ? '' : av.reason;
   $('buy-now-note').textContent = av.ok || av.quiet ? '' : `매수 불가: ${av.reason}`;
-  $('remove-slot-btn').disabled = running || settings.slots.length <= 1;
+  $('remove-slot-btn').disabled = !!e?.state.position || settings.slots.length <= 1;
   $('reset-paper-btn').disabled = anyRunning;
   $('start-all-btn').disabled = app.starting || !settings.slots.some((s) => !engineOf(s.id)?.running);
   $('stop-all-btn').disabled = !anyRunning;

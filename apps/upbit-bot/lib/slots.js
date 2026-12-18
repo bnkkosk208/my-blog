@@ -169,7 +169,7 @@ export function removeSlot(settings, id, states = {}) {
   const i = settings.slots.findIndex((s) => s.id === id);
   if (i < 0) return { ok: false, error: '슬롯이 없습니다' };
   if (settings.slots.length <= 1) return { ok: false, error: '종목이 하나뿐이면 삭제할 수 없습니다(마켓을 바꿔 쓰세요)' };
-  if (runningIn(states, id)) return { ok: false, error: '실행 중인 슬롯은 정지한 뒤 삭제하세요' };
+  // v2.3: 실행 중이어도 대기(미보유)면 삭제 가능(호출부가 먼저 정지). 보유 중이면 막는다
   if (heldIn(states, id)) return { ok: false, error: '보유분을 매도한 뒤 삭제하세요' };
   settings.slots.splice(i, 1);
   if (settings.selectedSlotId === id) settings.selectedSlotId = settings.slots[Math.min(i, settings.slots.length - 1)]?.id || null;

@@ -359,9 +359,14 @@ body:not(.is-live) #server-chip { display: none; }
 .check.block { display: flex; }
 .radio input, .check input { width: 20px; height: 20px; margin: 0; }
 .unit { font-size: 0.85rem; color: var(--text-muted); }
-.params { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 6px; }
-.params .field { margin: 0; }
-.params .input { width: 96px; }
+.params { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; margin-bottom: 6px; max-width: 560px; }
+@media (min-width: 600px) { .params { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.params .field { margin: 0; min-width: 0; }
+.params .field-label { margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.params .field-label .range { font-size: 0.75rem; opacity: 0.75; }
+.params .input { width: 100%; }
+.params .dip-hint, .params .error { grid-column: 1 / -1; margin: 0; }
+.params .dip-hint:empty, .params .error:empty { display: none; }
 .params select.input { width: auto; }
 .grid2 { display: grid; gap: 0 12px; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 520px) { .grid2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
@@ -453,8 +458,5 @@ body:not(.is-live) #server-chip { display: none; }
 .buy-dialog .check input { flex: none; margin-top: 1px; }
 #buy-start-note:empty, #buy-now-note:empty { display: none; }
 /* 조정 매수 매수가 칸 */
-#dip-price-field .dip-hint { margin: 4px 0 0; }
-/* (Review) 1억 원대 가격이 96px 칸에서 잘리지 않게, 375px에서는 한 줄 전체 */
-#dip-price-field { flex: 1 1 100%; }
-.params #param-buyPrice { width: min(220px, 100%); }
+/* (v2.3) 매수가 칸은 격자 한 칸(1억 원대 9자리도 들어가는 폭) */
 .bt-assumptions { margin: 0 0 8px; padding-left: 1.2em; }

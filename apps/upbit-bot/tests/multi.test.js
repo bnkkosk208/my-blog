@@ -603,6 +603,7 @@ test('9.1-14 슬롯 규칙: 6번째 추가 거부, 중복 마켓 거부, 보유 
   assert.equal(canChangeMarket(s, 's2', 'KRW-ADA', states).ok, false);
   assert.equal(canChangeMarket(s, 's2', 'KRW-ADA', { live: { s2: { position: { qty: 1 } } } }).ok, false, '다른 모드 보유도 확인');
   assert.equal(canChangeMarket(s, 's3', 'KRW-ADA', states).ok, true);
+  assert.equal(removeSlot({ ...s, slots: [...s.slots] }, 's3', { paper: { s3: { running: true, position: null } }, live: {} }).ok, true, '실행 중이어도 대기(미보유)면 삭제 가능');
   const r = removeSlot(s, 's3', states);
   assert.equal(r.ok, true);
   const added = addSlot(s);
