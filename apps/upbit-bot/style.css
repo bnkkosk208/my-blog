@@ -214,7 +214,10 @@ body:not(.is-live) #server-chip { display: none; }
   padding: 12px 14px; border: 0; border-radius: 14px; background: none; color: var(--text);
   font: inherit; text-align: left; cursor: pointer;
 }
-.card-main > span { display: flex; min-width: 0; }
+.card-main > span, .card-top > span { display: flex; min-width: 0; }
+/* (v2.2.1) 오른쪽 버튼 두 개는 위에서 6~100px을 차지한다. 윗부분이 그보다 짧으면(글꼴이 작은 PC 등) 매수/추가 버튼이 포인트 줄을 덮으므로 최소 높이를 둔다.
+   100px(버튼 아래 끝) − 12px(카드 위 여백) − 4px(줄 간격) + 2px(여유) = 86px */
+.card-main > .card-top { flex-direction: column; gap: 4px; min-height: 86px; }
 .card-head { align-items: center; gap: 6px; padding-right: 48px; min-height: 28px; }
 .slot-name { flex: 0 1 auto; min-width: 0; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .slot-badges { flex: none; display: inline-flex; gap: 4px; }

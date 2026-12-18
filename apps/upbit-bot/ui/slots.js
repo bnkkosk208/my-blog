@@ -21,17 +21,20 @@ export function renderBoard(ul, cards, { onSelect, onToggle, onBuy, tail = null 
 
 function buildCard(r, { onSelect, onToggle, onBuy }) {
   const main = el('button', { type: 'button', class: 'card-main', dataset: { id: r.id } }, [
-    el('span', { class: 'card-head' }, [
-      el('span', { class: 'slot-name' }),
-      el('span', { class: 'slot-badges' })
-    ]),
-    el('span', { class: 'card-price-row' }, [
-      el('span', { class: 'slot-price num' }),
-      el('span', { class: 'slot-chg num' })
-    ]),
-    el('span', { class: 'card-meta' }, [
-      el('span', { class: 'slot-meta' }),
-      el('span', { class: 'slot-vol muted' })
+    // 윗부분(이름·가격·상태)은 오른쪽 버튼 2개(시작/정지, 매수/추가) 높이만큼 자리를 잡아 아래 포인트 줄과 겹치지 않게 한다
+    el('span', { class: 'card-top' }, [
+      el('span', { class: 'card-head' }, [
+        el('span', { class: 'slot-name' }),
+        el('span', { class: 'slot-badges' })
+      ]),
+      el('span', { class: 'card-price-row' }, [
+        el('span', { class: 'slot-price num' }),
+        el('span', { class: 'slot-chg num' })
+      ]),
+      el('span', { class: 'card-meta' }, [
+        el('span', { class: 'slot-meta' }),
+        el('span', { class: 'slot-vol muted' })
+      ])
     ]),
     el('span', { class: 'card-points' }),
     el('span', { class: 'card-hold num' })
