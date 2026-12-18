@@ -1,6 +1,7 @@
 // 렌더링 도우미. 외부 데이터·사용자 입력은 textContent로만 넣는다(innerHTML 사용 안 함)
 import { roundToTick, tickSize, decimalsOf } from '../lib/market-rules.js';
-import { formatKst } from '../lib/candles.js';
+import { formatKst, kstDateKey } from '../lib/candles.js';
+import { paramsText } from '../lib/bot.js';
 
 export function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -97,25 +98,76 @@ export function logMatchesSlot(l, slot) {
   return !!l.market && l.market === slot.market;
 }
 
-// 로그 표: 데스크톱은 표, 모바일은 CSS로 카드형. opts.slot = { id, market }이면 그 종목만
-export function renderLogs(tbody, logs, filter = 'all', emptyNode, opts = {}) {
-  clear(tbody);
+// 옛 로그의 매개변수 JSON({"dropPct":1,...})을 사람이 읽는 문장으로(표시용, 저장값은 그대로)
+export function logMsgText(msg) {
+  if (!msg) return '';
+  return String(msg).replace(/\{[^{}]*\}/g, (m) => {
+    try {
+      const o = JSON.parse(m);
+      if (o && typeof o === 'object' && !Array.isArray(o)) return paramsText(o) || m;
+    } catch { /* JSON이 아니면 그대로 */ }
+    return m;
+  });
+}
+
+// 로그 시각: 오늘(KST)이면 14:15:55, 아니면 12-17 14:15
+export function logTimeText(at, now = Date.now()) {
+  if (!Number.isFinite(at)) return '';
+  if (kstDateKey(at) === kstDateKey(now)) return formatKst(at, 'time');
+  return formatKst(at, 'datetime').replace('/', '-');
+}
+
+const coinOfMarket = (market) => (market || '').split('-')[1] || '';
+
+// 종목 표시: 한글 이름이 있으면 '비트코인 BTC', 없으면 마켓 코드
+export function logMarketText(market, korean) {
+  if (!market) return '';
+  if (!korean) return market;
+  return market.startsWith('KRW-') ? `${korean} ${coinOfMarket(market)}` : `${korean} ${market}`;
+}
+
+// 매매 줄 항목(값이 없는 항목은 뺀다). 매도 손익은 따로
+export function logTradeParts(l) {
+  if (l.kind !== 'buy' && l.kind !== 'sell') return { parts: [], pnl: null };
+  const ok = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  const coin = coinOfMarket(l.market);
+  const parts = [];
+  if (ok(l.price)) parts.push(`가격 ${fmtPrice(l.price)}`);
+  if (ok(l.qty)) parts.push(`수량 ${fmtQty(l.qty)}${coin ? ` ${coin}` : ''}`);
+  if (ok(l.krw)) parts.push(`금액 ${fmtKrw(l.krw)}`);
+  if (ok(l.fee)) parts.push(`수수료 ${fmtKrw(l.fee)}`);
+  let pnl = null;
+  if (l.kind === 'sell' && typeof l.pnl === 'number' && Number.isFinite(l.pnl)) {
+    pnl = { text: `${fmtSignedKrw(l.pnl)}${Number.isFinite(l.pnlPct) ? ` (${fmtPct(l.pnlPct, 1)})` : ''}`, cls: trendClass(l.pnl) };
+  }
+  return { parts, pnl };
+}
+
+// 로그 목록(모바일·PC 공통 카드). 최신이 위. opts.slot = { id, market }이면 그 종목만, opts.nameOf(market) → 한글 이름
+export function renderLogs(listNode, logs, filter = 'all', emptyNode, opts = {}) {
+  clear(listNode);
   const list = logs.filter((l) => (FILTERS[filter] || FILTERS.all)(l) && logMatchesSlot(l, opts.slot));
   if (emptyNode) emptyNode.hidden = list.length > 0;
+  const now = opts.now ?? Date.now();
   for (const l of list) {
-    const tr = el('tr', { class: `log-${l.kind}` }, [
-      el('td', { 'data-label': '시각', text: formatKst(l.at, 'full') }),
-      el('td', { 'data-label': '모드', text: `${l.mode === 'live' ? '실거래' : '모의'}${l.dryRun ? '·DRY' : ''}` }),
-      el('td', { 'data-label': '구분' }, el('span', { class: `kind kind-${l.kind}`, text: KIND_LABEL[l.kind] || l.kind })),
-      el('td', { 'data-label': '마켓', text: l.market || '-' }),
-      el('td', { 'data-label': '가격', class: 'num', text: l.price ? fmtPrice(l.price) : '-' }),
-      el('td', { 'data-label': '수량', class: 'num', text: l.qty ? fmtQty(l.qty) : '-' }),
-      el('td', { 'data-label': '금액', class: 'num', text: l.krw ? fmtKrw(l.krw) : '-' }),
-      el('td', { 'data-label': '수수료', class: 'num', text: l.fee ? fmtKrw(l.fee) : '-' }),
-      el('td', { 'data-label': '손익', class: `num ${l.pnl != null ? trendClass(l.pnl) : ''}`, text: l.pnl != null ? `${fmtSignedKrw(l.pnl)} (${fmtPct(l.pnlPct)})` : '-' }),
-      el('td', { 'data-label': '내용', class: 'msg', text: l.msg || '' })
+    const market = logMarketText(l.market, l.market && opts.nameOf ? opts.nameOf(l.market) : '');
+    const head = el('div', { class: 'log-head' }, [
+      el('time', { class: 'log-time', datetime: Number.isFinite(l.at) ? new Date(l.at).toISOString() : null, title: Number.isFinite(l.at) ? `${formatKst(l.at, 'full')} KST` : null, text: logTimeText(l.at, now) }),
+      el('span', { class: `log-kind kind kind-${l.kind}`, text: KIND_LABEL[l.kind] || l.kind }),
+      market ? el('span', { class: 'log-market', text: market }) : null,
+      l.mode === 'live' ? el('span', { class: 'badge live', text: `실거래${l.dryRun ? '·DRY' : ''}` }) : null
     ]);
-    tbody.append(tr);
+    const item = el('li', { class: `log-item log-${l.kind}` }, [head, el('p', { class: 'log-msg', text: logMsgText(l.msg) })]);
+    const { parts, pnl } = logTradeParts(l);
+    if (parts.length || pnl) {
+      const trade = el('p', { class: 'log-trade' }, parts.join(' · '));
+      if (pnl) {
+        if (parts.length) trade.append(' · ');
+        trade.append('손익 ', el('strong', { class: `log-pnl ${pnl.cls}`, text: pnl.text }));
+      }
+      item.append(trade);
+    }
+    listNode.append(item);
   }
 }
 

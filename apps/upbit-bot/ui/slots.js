@@ -3,7 +3,7 @@ import { el, clear, fmtKrw, fmtSignedKrw, fmtPct, fmtPrice, trendClass } from '.
 
 /**
  * 종목 보드. 같은 슬롯 구성이면 카드를 다시 만들지 않고 바뀐 글자만 바꾼다(포커스 유지, 초당 최대 2회 호출)
- * cards: [{ id, name, code, price, changeRate, volumeText, strategy, status, statusCls,
+ * cards: [{ id, name, code, price, changeRate, volumeText, rsi:{text, oversold}, status, statusCls,
  *   point:{state, text, lines:[{kind,name,price,gapText,hit}]}, holding:{qtyText, pnlText, pnlCls}|null,
  *   badges:[{text,cls}], running, toggleDisabled, toggleTitle, buyLabel, buyDisabled, buyTitle, selected, ariaLabel }]
  * tail: 보드 끝 칸(＋ 종목 추가). 카드를 다시 만들 때도 맨 끝에 둔다
@@ -29,7 +29,12 @@ function buildCard(r, { onSelect, onToggle, onBuy }) {
       ]),
       el('span', { class: 'card-price-row' }, [
         el('span', { class: 'slot-price num' }),
-        el('span', { class: 'slot-chg num' })
+        el('span', { class: 'slot-chg num' }),
+        // v2.3 RSI 지수(참고용). 좁으면 숫자·배지가 통째로 다음 줄로 넘어간다
+        el('span', { class: 'slot-rsi' }, [
+          el('span', { class: 'rsi-num num' }),
+          el('span', { class: 'rsi-badge', text: '과매도', hidden: true })
+        ])
       ]),
       el('span', { class: 'card-meta' }, [
         el('span', { class: 'slot-meta' }),
@@ -98,8 +103,15 @@ function updateCard(li, r) {
   setText(chg, Number.isFinite(cr) ? `${cr > 0 ? '▲' : cr < 0 ? '▼' : ''}${(Math.abs(cr) * 100).toFixed(2)}%` : '');
   setClass(chg, `slot-chg num ${Number.isFinite(cr) ? trendClass(cr) : ''}`.trim());
 
+  const rsi = li.querySelector('.slot-rsi');
+  setText(rsi.querySelector('.rsi-num'), r.rsi?.text || 'RSI —');
+  rsi.classList.toggle('oversold', !!r.rsi?.oversold);
+  const badge = rsi.querySelector('.rsi-badge');
+  if (badge.hidden !== !r.rsi?.oversold) badge.hidden = !r.rsi?.oversold;
+
+  // v2.3: 전략이 하나라 상태 줄에 전략 이름("조정 · ")을 붙이지 않는다
   const meta = li.querySelector('.slot-meta');
-  setText(meta, [r.strategy, r.status].filter(Boolean).join(' · '));
+  setText(meta, r.status || '');
   setClass(meta, `slot-meta ${r.statusCls || ''}`.trim());
   setText(li.querySelector('.slot-vol'), r.volumeText || '');
 
@@ -141,12 +153,13 @@ function updateCard(li, r) {
 
   const b = li.querySelector('.slot-buy');
   if (b) {
-    setText(b, r.buyLabel || '매수');
-    const label = `${r.name || r.code} ${r.buyLabel === '추가' ? '추가 매수' : '지금 매수'}`;
+    // 44px 버튼 안에 두 줄로: "바로/매수", "추가/매수"
+    setText(b, (r.buyLabel || '바로매수').replace(/^(..)/, '$1\n'));
+    const label = `${r.name || r.code} ${r.buyLabel === '추가매수' ? '추가매수' : '바로매수'}`;
     if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label);
     b.title = r.buyTitle || '';
     b.disabled = !!r.buyDisabled;
-    b.classList.toggle('add', r.buyLabel === '추가');
+    b.classList.toggle('add', r.buyLabel === '추가매수');
   }
 }
 

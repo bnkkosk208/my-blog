@@ -44,17 +44,15 @@ test('board-2 카드 포인트: 보유 중이면 가까운 2개만, 매수→익
   assert.ok(stopHit.lines.some((l) => l.name === '손절(설정)' && l.hit && l.gapText === '도달'));
 });
 
-test('board-3 카드 포인트: 불러오는 중 · 판정 대기 · 신호 문구 · 없음', () => {
-  assert.deepEqual(cardPointLines({ points: [], price: 1, strategyId: 'dip', hasData: false, loading: true }), { state: 'loading', text: '불러오는 중…', lines: [] });
-  assert.deepEqual(cardPointLines({ points: [], price: 1, strategyId: 'dip', hasData: false }), { state: 'none', text: '-', lines: [] });
-  assert.equal(cardPointLines({ points: [], price: 1, strategyId: 'ma', waiting: true }).text, '판정 대기');
-  const ma = tradePoints({ strategyId: 'ma', params: {}, result: { reason: '골든 구간(교차 대기)' }, now: T0 });
-  assert.deepEqual(cardPointLines({ points: ma, price: 1, strategyId: 'ma' }), { state: 'note', text: '매수 신호 대기', lines: [] });
-  const vbHeld = tradePoints({ strategyId: 'vb', params: { k: 0.5 }, position: { avgPrice: 0 }, now: T0 });
-  assert.equal(cardPointLines({ points: vbHeld, price: 1, strategyId: 'vb', holding: true }).text, '09:00 매도');
+test('board-3 카드 포인트: 불러오는 중 · 판정 대기 · 없음 · 현재가 없음', () => {
+  assert.deepEqual(cardPointLines({ points: [], price: 1, hasData: false, loading: true }), { state: 'loading', text: '불러오는 중…', lines: [] });
+  assert.deepEqual(cardPointLines({ points: [], price: 1, hasData: false }), { state: 'none', text: '-', lines: [] });
+  assert.equal(cardPointLines({ points: [], price: 1, waiting: true }).text, '판정 대기');
+  assert.deepEqual(cardPointLines({ points: [], price: 1 }), { state: 'none', text: '-', lines: [] });
   // 현재가가 아직 없으면 거리 없이 가격만
-  const vb = tradePoints({ strategyId: 'vb', params: { k: 0.5 }, result: { reason: '', indicators: { target: 101000000 } }, now: T0 });
-  assert.deepEqual(cardPointLines({ points: vb, price: undefined, strategyId: 'vb' }).lines, [{ kind: 'buy', name: '매수선', price: 101000000, gapText: '', hit: false }]);
+  const candles = [{ t: T0, o: 1, h: 1, l: 1, c: 100000000 }, { t: T0 + D, o: 1, h: 1, l: 1, c: 1 }];
+  const buy = tradePoints({ params: { dropPct: 10, risePct: 5, stopPct: 30 }, candles, now: T0 + D + H });
+  assert.deepEqual(cardPointLines({ points: buy, price: undefined }).lines, [{ kind: 'buy', name: '매수선', price: 90000000, gapText: '', hit: false }]);
 });
 
 // ---------- 로드 시 캔들 예약 순서 ----------

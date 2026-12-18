@@ -1,6 +1,7 @@
 // spec 8장 계산 케이스. Node: `node --test apps/upbit-bot/tests/` / 브라우저: tests/index.html
-import { sma, rsiWilder, round } from '../lib/indicators.js';
-import { evaluate, validateParams, rsiCross, vbTarget, dipBuyLine, dipTakeProfit, dipStopLine, candleUnitOf, isPriceBased, STRATEGIES } from '../lib/strategies.js';
+import { rsiWilder, round, liveRsi, RSI_PERIOD } from '../lib/indicators.js';
+import * as strategiesMod from '../lib/strategies.js';
+import { evaluate, validateParams, dipBuyLine, dipTakeProfit, dipStopLine, STRATEGIES, STRATEGY_UNIT, PARAM_SPECS } from '../lib/strategies.js';
 import { normalizeCandles, closedOnly, nextCloseTime, isClosed } from '../lib/candles.js';
 import { calcOrderKrw, floor8, tickSize, roundToTick, simulateBuy, simulateSell, realizedPnl, canSell } from '../lib/market-rules.js';
 import { PaperBroker } from '../lib/brokers.js';
@@ -28,48 +29,23 @@ const mk = (closes, unitMs = H, start = T0) => closes.map((c, i) => ({ t: start 
 export const cases = [];
 const test = (name, fn) => cases.push({ name, fn });
 
-// 8.1-1 변동성 돌파
-test('변동성 돌파: 목표가 K=0.5 / K=0.3', () => {
-  eq(vbTarget(98000000, 100000000, 96000000, 0.5), 100000000);
-  approx(vbTarget(98000000, 100000000, 96000000, 0.3), 99200000, 1e-6);
-});
-
-test('변동성 돌파: 돌파 전 hold, 돌파 시 buy, 같은 날 재돌파 hold, 다음날 09:00 sell', () => {
-  const candles = [
-    { t: T0, o: 97000000, h: 100000000, l: 96000000, c: 98000000 },
-    { t: T0 + D, o: 98000000, h: 98500000, l: 97500000, c: 98000000 }
-  ];
-  const now = T0 + D + 3 * H;
-  const params = { k: 0.5 };
-  const r1 = evaluate('vb', { candles, price: 99999000, now, position: null, memo: {}, params });
-  eq(r1.action, 'hold', '99,999,000');
-  eq(r1.indicators.target, 100000000);
-  const r2 = evaluate('vb', { candles, price: 100000000, now, position: null, memo: r1.memo, params });
-  eq(r2.action, 'buy', '100,000,000');
-  const r3 = evaluate('vb', { candles, price: 100500000, now: now + H, position: null, memo: r2.memo, params });
-  eq(r3.action, 'hold', '같은 날 두 번째 돌파');
-  const pos = { qty: 0.001, avgPrice: 100000000, enteredAt: now };
-  const r4 = evaluate('vb', { candles, price: 101000000, now: T0 + 2 * D, position: pos, memo: r2.memo, params });
-  eq(r4.action, 'sell', '다음날 09:00:00 KST');
-  const r5 = evaluate('vb', { candles, price: 101000000, now: T0 + 2 * D - 1, position: pos, memo: r2.memo, params });
-  eq(r5.action, 'hold', '08:59:59 KST에는 보유 유지');
-});
-
-// 8.1-2 SMA
-test('SMA [1,2,3,4,5] 기간 3', () => {
-  eq(sma([1, 2, 3, 4, 5], 3), [null, null, 2, 3, 4]);
-});
-
-// 8.1-3 골든/데드크로스
-test('이동평균: 골든크로스 buy / 데드크로스 sell / 유지 hold', () => {
-  const params = { short: 2, long: 3 };
-  eq(evaluate('ma', { candles: mk([5, 4, 3, 4, 6]), params }).action, 'buy');
-  const pos = { qty: 1, avgPrice: 4, enteredAt: T0 };
-  eq(evaluate('ma', { candles: mk([3, 4, 5, 4, 2]), params, position: pos }).action, 'sell');
-  eq(evaluate('ma', { candles: mk([1, 2, 3, 4, 5]), params }).action, 'hold');
-  const r = evaluate('ma', { candles: mk([5, 4, 3, 4, 6]), params });
-  eq(evaluate('ma', { candles: mk([5, 4, 3, 4, 6]), params, memo: r.memo }).action, 'hold', '같은 캔들 중복 처리 금지');
-  eq(evaluate('ma', { candles: mk([5, 4, 3]), params }).reason, '데이터 부족');
+// v2.3: 전략은 조정 매수 하나(변동성 돌파·이동평균·RSI 전략 삭제)
+test('v2.3 전략 정리: STRATEGIES·PARAM_SPECS는 dip만, 일봉 고정, 지운 전략은 evaluate·백테스트에서 throw', () => {
+  eq(Object.keys(STRATEGIES), ['dip']);
+  eq(Object.keys(PARAM_SPECS), ['dip']);
+  eq(STRATEGY_UNIT, 'days');
+  for (const name of ['isPriceBased', 'candleUnitOf', 'minCandlesFor', 'maCross', 'rsiCross', 'vbTarget', 'STRATEGY_UNITS']) {
+    eq(name in strategiesMod, false, `${name} 남아 있음`);
+  }
+  for (const sid of ['vb', 'ma', 'rsi', 'xyz']) {
+    let err = null;
+    try { evaluate(sid, { candles: [] }); } catch (e) { err = e; }
+    eq(!!err && err.message.includes('알 수 없는 전략'), true, `evaluate ${sid}`);
+    err = null;
+    try { runBacktest([], sid, {}); } catch (e) { err = e; }
+    eq(!!err && err.message.includes('알 수 없는 전략'), true, `runBacktest ${sid}`);
+    eq(validateParams(sid, {}).ok, false, `validateParams ${sid}`);
+  }
 });
 
 // 8.1-4 RSI
@@ -81,26 +57,39 @@ test('RSI(Wilder, 3): 66.67 → 83.33, 전부 상승 100, 변화 없음 50', () 
   eq(rsiWilder([5, 5, 5, 5], 3)[3], 50);
 });
 
-test('RSI 교차: 28→31 buy, 72→69 sell, 25→27 hold', () => {
-  eq(rsiCross(28, 31, 30, 70), 'buy');
-  eq(rsiCross(72, 69, 30, 70), 'sell');
-  eq(rsiCross(25, 27, 30, 70), null);
+// v2.3 RSI 지수 표시(참고용): Wilder 14, 일봉 + 오늘 봉이면 실시간 가격
+const rsiDays = (closes, start = T0) => closes.map((c, i) => ({ t: start + i * D, o: c, h: c, l: c, c, v: 1 }));
+const RSI_CLOSES = Array.from({ length: 15 }, (_, i) => 100 + i); // 100..114 (14연속 상승)
+const RSI_TODAY = T0 + 14 * D + 3 * H; // 마지막 봉(T0+14D)이 오늘 봉
+
+test('liveRsi: 14연속 상승 100 / 오늘 봉 가격 99 → 48.1 / 97 → 44.8 / 어제 봉이면 가격 무시', () => {
+  eq(RSI_PERIOD, 14);
+  const cs = rsiDays(RSI_CLOSES);
+  eq(liveRsi(cs, undefined, RSI_TODAY), 100);
+  eq(liveRsi(cs, 114, RSI_TODAY), 100);
+  eq(round(liveRsi(cs, 99, RSI_TODAY), 1), 48.1); // 평균 상승 13/14, 평균 하락 14/14
+  eq(round(liveRsi(cs, 97, RSI_TODAY), 1), 44.8); // 13/(13+16)
+  // 다음날(새 일봉을 아직 못 받음): 마지막 봉은 어제 봉이라 실시간 가격을 넣지 않는다
+  eq(liveRsi(cs, 97, RSI_TODAY + D), 100);
+  // 현재가 0·NaN은 무시
+  eq(liveRsi(cs, 0, RSI_TODAY), 100);
+  eq(liveRsi(cs, NaN, RSI_TODAY), 100);
 });
 
-test('RSI 전략 evaluate: 과매도 탈출 시 buy', () => {
-  // 하락 후 반등 → RSI가 30 아래에서 위로
-  const closes = [100, 95, 90, 85, 80, 75, 70, 90];
-  const r = rsiWilder(closes, 3);
-  const res = evaluate('rsi', { candles: mk(closes), params: { period: 3, low: 30, high: 70 } });
-  if (r[6] < 30 && r[7] >= 30) eq(res.action, 'buy');
-  else fail(`테스트 데이터 RSI 확인 필요 ${r[6]} ${r[7]}`);
-});
-
-test('파라미터 검증', () => {
-  eq(validateParams('ma', { short: 20, long: 5 }).ok, false);
-  eq(validateParams('rsi', { period: 14, low: 70, high: 30 }).ok, false);
-  eq(validateParams('vb', { k: 1.5 }).ok, false);
-  eq(validateParams('vb', { k: 0.5 }).ok, true);
+test('liveRsi: 데이터 부족(15개 미만)·빈 값이면 null, 입력 캔들을 바꾸지 않음', () => {
+  eq(liveRsi(rsiDays(RSI_CLOSES.slice(0, 14)), 99, RSI_TODAY), null);
+  eq(liveRsi([], 99, RSI_TODAY), null);
+  eq(liveRsi(null, 99, RSI_TODAY), null);
+  eq(liveRsi(undefined, 99, RSI_TODAY), null);
+  const cs = rsiDays(RSI_CLOSES);
+  const before = JSON.stringify(cs);
+  liveRsi(cs, 97, RSI_TODAY);
+  eq(JSON.stringify(cs), before);
+  // 200개 일봉에서도 rsiWilder 마지막 값과 같다
+  const long = [];
+  for (let i = 0; i < 200; i++) long.push(100 + 20 * Math.sin(i / 6) + i * 0.05);
+  const w = rsiWilder(long, 14);
+  approx(liveRsi(rsiDays(long), undefined, T0 + 199 * D + H), w[199], 1e-9);
 });
 
 // 8.1-5 캔들 정렬·마감
@@ -172,10 +161,14 @@ test('Remaining-Req 헤더 파싱', () => {
 });
 
 // 엔진 통합: 모의 브로커로 신호→주문, 최소금액, 먼지, 일일 횟수
-function engineFixture({ closes = [5, 4, 3, 4, 6], krw = 1000000, safety = {}, invest = {} } = {}) {
-  let now = T0 + closes.length * H + 10 * 1000;
+// 엔진 공통 시나리오(v2.3: 조정 매수). 전일 종가 = 현재가라 매수선(−10%)에 닿지 않는다
+function engineFixture({ krw = 1000000, safety = {}, invest = {} } = {}) {
+  let now = T0 + D + 10 * 1000;
   let price = 50000000;
-  const candles = mk(closes);
+  const candles = [
+    { t: T0, o: 50000000, h: 50000000, l: 50000000, c: 50000000, v: 1 },
+    { t: T0 + D, o: 50000000, h: 50000000, l: 50000000, c: 50000000, v: 1 }
+  ];
   const account = { krw, coins: {}, initialKrw: krw, createdAt: T0 };
   const broker = new PaperBroker({ load: () => account, getPrice: () => price, now: () => now });
   const logs = [];
@@ -187,7 +180,7 @@ function engineFixture({ closes = [5, 4, 3, 4, 6], krw = 1000000, safety = {}, i
     now: () => now
   });
   engine.addEventListener('log', (e) => logs.push(e.detail));
-  engine.configure({ market: 'KRW-BTC', strategyId: 'ma', params: { short: 2, long: 3 }, invest: { type: 'fixed', amount: 100000, ...invest }, safety });
+  engine.configure({ market: 'KRW-BTC', strategyId: 'dip', params: { dropPct: 10, risePct: 5, stopPct: 30 }, invest: { type: 'fixed', amount: 100000, ...invest }, safety });
   return {
     engine, broker, logs, candles,
     setPrice: (p) => { price = p; },
@@ -195,30 +188,18 @@ function engineFixture({ closes = [5, 4, 3, 4, 6], krw = 1000000, safety = {}, i
   };
 }
 
-test('엔진: 시작 시점에 이미 교차한 캔들로는 매수하지 않음', async () => {
+test('엔진: 매수선 위에서 시작하면 대기(미보유), 지운 전략으로는 설정 거부', async () => {
   const fx = engineFixture();
   await fx.engine.start();
   eq(fx.engine.state.position, null);
   eq(fx.engine.status, 'waiting');
-});
-
-test('엔진: 골든크로스 → 모의 매수 체결, 데드크로스 → 매도와 손익', async () => {
-  const fx = engineFixture({ closes: [5, 4, 3, 3] });
-  await fx.engine.start();
-  fx.candles.push({ t: fx.candles[3].t + H, o: 6, h: 6, l: 6, c: 6, v: 1 });
-  fx.advance(H);
-  await fx.engine.heartbeat({ force: true });
-  eq(fx.engine.status, 'holding');
-  approx(fx.engine.state.position.qty, 0.002, 1e-12);
-  // 하락으로 데드크로스
-  fx.candles.push({ t: fx.candles[4].t + H, o: 2, h: 2, l: 2, c: 2, v: 1 });
-  fx.candles.push({ t: fx.candles[5].t + H, o: 1, h: 1, l: 1, c: 1, v: 1 });
-  fx.setPrice(52000000);
-  fx.advance(2 * H);
-  await fx.engine.heartbeat({ force: true });
-  eq(fx.engine.state.position, null);
-  approx(fx.engine.state.realizedPnl, 3898, 1e-6);
-  eq(fx.engine.state.dailyCount.count, 2);
+  eq(fx.engine.unit, 'days');
+  fx.engine.stop();
+  for (const sid of ['vb', 'ma', 'rsi']) {
+    let err = null;
+    try { fx.engine.configure({ market: 'KRW-BTC', strategyId: sid }); } catch (e) { err = e; }
+    eq(!!err && err.message.includes('알 수 없는 전략'), true, sid);
+  }
 });
 
 test('엔진: 가능 KRW 4,000원이면 주문 안 함 + "최소 주문금액 미달" 로그', async () => {
@@ -270,37 +251,14 @@ test('엔진: 손절 -3% 켜면 실시간 가격으로 매도', async () => {
 });
 
 // 백테스트
-test('백테스트: 변동성 돌파 목표가 매수 → 다음 일봉 시가 매도', () => {
-  const candles = [
-    { t: T0, o: 100, h: 110, l: 90, c: 100 },
-    { t: T0 + D, o: 100, h: 120, l: 95, c: 115 }, // target 110 → 매수
-    { t: T0 + 2 * D, o: 121, h: 125, l: 118, c: 120 } // 시가 121 매도, target 121+15=136 미돌파
-  ];
-  const r = runBacktest(candles, 'vb', { k: 0.5 }, { feeRate: 0 });
-  eq(r.tradeCount, 1);
-  eq(r.markers.map((m) => [m.side, m.price]), [['buy', 110], ['sell', 121]]);
-  approx(r.trades[0].exitPrice, 121, 1e-9);
-  eq(r.winRate, 1);
-  if (!(r.totalReturn > 0.09 && r.totalReturn < 0.1001)) fail(`수익률 ${r.totalReturn}`);
-});
-
-test('백테스트: MA 신호 다음 캔들 시가 체결, MDD·Buy&Hold 존재', () => {
-  const closes = [5, 4, 3, 4, 6, 7, 8, 6, 3, 2, 2];
-  const candles = closes.map((c, i) => ({ t: T0 + i * H, o: c, h: c, l: c, c }));
-  const r = runBacktest(candles, 'ma', { short: 2, long: 3 }, { feeRate: 0 });
-  eq(r.markers[0], { t: T0 + 5 * H, side: 'buy', price: 7 });
-  eq(r.tradeCount >= 1, true);
+test('백테스트(dip): MDD·Buy&Hold·가정 문구 존재', () => {
+  const closes = [100, 89, 95, 99, 80, 60, 70];
+  const candles = closes.map((c, i) => ({ t: T0 + i * D, o: c, h: c, l: c, c }));
+  const r = runBacktest(candles, 'dip', { dropPct: 10, risePct: 5, stopPct: 30 }, { feeRate: 0 });
+  eq(r.markers[0].side, 'buy');
   eq(typeof r.mdd, 'number');
   eq(typeof r.buyHoldReturn, 'number');
-});
-
-test('백테스트: RSI 실행', () => {
-  const closes = [];
-  for (let i = 0; i < 200; i++) closes.push(100 + 20 * Math.sin(i / 6) + i * 0.05);
-  const candles = closes.map((c, i) => ({ t: T0 + i * H, o: c, h: c + 1, l: c - 1, c }));
-  const r = runBacktest(candles, 'rsi', { period: 14, low: 30, high: 70 });
-  eq(r.tradeCount > 0, true);
-  eq(Number.isFinite(r.totalReturn), true);
+  eq(r.assumptions.length > 0, true);
 });
 
 // Review에서 추가: 돈 관련 경계 사례
@@ -337,7 +295,7 @@ test('엔진: 다른 마켓 포지션이 남아 있으면 시작 거부, 포지�
   await fx.engine.executeBuy('테스트', 50000000);
   eq(fx.engine.state.position.market, 'KRW-BTC');
   fx.engine.stop();
-  fx.engine.configure({ market: 'KRW-ETH', strategyId: 'ma', params: { short: 2, long: 3 } });
+  fx.engine.configure({ market: 'KRW-ETH', strategyId: 'dip', params: { dropPct: 10, risePct: 5, stopPct: 30 } });
   let err = null;
   try { await fx.engine.start(); } catch (e) { err = e; }
   eq(!!err && err.message.includes('KRW-BTC'), true);
@@ -369,9 +327,7 @@ const DIP_P = { dropPct: 10, risePct: 10, stopPct: 10 };
 test('조정 매수: 기본 전략·일봉·가격 기반, 확정 기본값 하락 10 · 익절 5 · 손절 30', () => {
   eq(Object.keys(STRATEGIES)[0], 'dip');
   eq(STRATEGIES.dip.defaults, { dropPct: 10, risePct: 5, stopPct: 30 });
-  eq(candleUnitOf('dip', {}), 'days');
-  eq(isPriceBased('dip'), true);
-  eq(isPriceBased('ma'), false);
+  eq(STRATEGY_UNIT, 'days');
   eq(STRATEGIES.dip.desc.includes('몇 주·몇 달'), true);
 });
 
@@ -454,7 +410,7 @@ test('조정 매수 파라미터 검증', () => {
   eq(validateParams('dip', { ...DIP_P, stopPct: NaN }).ok, false);
 });
 
-test('엔진(dip): 가격 틱으로 매수 → 익절 매도, 같은 날 재매수 없음, 다음날 자동 청산 없음', async () => {
+test('엔진(dip): 가격 틱으로 매수 → 익절 매도 후 정지, 다시 시작하면 같은 날 재매수 없음, 다음날 자동 청산 없음', async () => {
   const candles = DIP_CANDLES.map((c) => ({ ...c }));
   let now = T0 + D + 10 * 1000;
   let price = 95000000;
@@ -473,7 +429,7 @@ test('엔진(dip): 가격 틱으로 매수 → 익절 매도, 같은 날 재매�
   await engine.evaluate('price');
   eq(engine.status, 'holding');
   eq(engine.state.position.avgPrice, 90000000);
-  // 다음날로 넘어가도(vb와 달리) 청산하지 않음
+  // 다음날로 넘어가도 청산하지 않음(보유 기간 제한 없음)
   candles.push({ t: T0 + 2 * D, o: 91000000, h: 91000000, l: 91000000, c: 91000000 });
   now = T0 + 2 * D + 6000;
   price = 91000000;
@@ -484,10 +440,13 @@ test('엔진(dip): 가격 틱으로 매수 → 익절 매도, 같은 날 재매�
   await engine.evaluate('price');
   eq(engine.state.position, null);
   eq(logs.some((l) => l.kind === 'sell' && l.msg.includes('목표 수익 도달 +10%')), true);
-  // 익절 후 같은 날 매수가격선(전일 종가 96,000,000 × 0.9 = 86,400,000) 이하 → 이 날은 아직 진입 전이므로 매수
+  // v2.3: 매도 체결 후 봇 정지
+  eq(engine.running, false);
+  eq(logs.filter((l) => l.msg === '매도 완료 — 봇 정지').length, 1);
+  // 사용자가 다시 시작: 같은 날 매수가격선(전일 종가 96,000,000 × 0.9 = 86,400,000) 이하 → 이 날은 아직 진입 전이므로 매수
   price = 81000000;
   now += 2000;
-  await engine.evaluate('price');
+  await engine.start();
   eq(engine.status, 'holding');
   // 손절 후 같은 날 재매수 없음
   price = 72000000;
@@ -495,9 +454,11 @@ test('엔진(dip): 가격 틱으로 매수 → 익절 매도, 같은 날 재매�
   await engine.evaluate('price');
   eq(engine.state.position, null);
   eq(logs.some((l) => l.kind === 'sell' && l.msg.includes('손절 −10%')), true);
+  eq(engine.running, false, '손절 후에도 정지');
+  eq(logs.filter((l) => l.msg === '매도 완료 — 봇 정지').length, 2);
   price = 70000000;
   now += 2000;
-  await engine.evaluate('price');
+  await engine.start();
   eq(engine.state.position, null);
   // 일일 주문 횟수는 KST 자정 기준: 11/11 KST에 익절·매수·손절 3회
   eq(engine.state.dailyCount.count, 3);
@@ -520,10 +481,11 @@ test('엔진(dip): 설정 탭 손절(-3%)이 켜져 있으면 먼저 작동해�
   await engine.evaluate('price');
   eq(engine.state.position, null);
   eq(logs.some((l) => l.kind === 'signal' && l.msg.startsWith('손절(')), true);
+  eq(engine.running, false, '안전장치 손절 후 정지');
   price = 80000000;
   now += 2000;
-  await engine.evaluate('price');
-  eq(engine.state.position, null, '같은 날 재매수 없음');
+  await engine.start();
+  eq(engine.state.position, null, '다시 시작해도 같은 날 재매수 없음');
 });
 
 test('백테스트(dip): 저가가 매수가격선 이하 → 매수가격선 체결, 고가가 익절선 이상 → 익절선 체결', () => {

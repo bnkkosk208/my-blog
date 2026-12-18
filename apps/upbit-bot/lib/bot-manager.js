@@ -1,7 +1,6 @@
 // BotManager(v2): 슬롯마다 BotEngine 1개를 만들고 계좌(브로커 1개)·하루 한도·주문 순서를 함께 관리한다. DOM 없음
 import { BotEngine } from './bot.js';
 import { kstDateKey } from './candles.js';
-import { isPriceBased } from './strategies.js';
 import { coinOf } from './brokers.js';
 import { MAX_SLOTS, slotConfig, freshSlotState, freshAccountState } from './slots.js';
 
@@ -166,10 +165,9 @@ export function computeAccountSummary({ mode, balance, prices = {}, slots = [], 
   return out;
 }
 
-// 5.3 P1 안의 순서: ① 보유 중인 ma/rsi ② 미보유 ma/rsi ③ dip/vb ④ 같은 그룹은 슬롯 순서
+// P1 안의 순서: 슬롯 순서(v2.3: 모든 슬롯이 조정 매수·일봉이라 전략별 그룹이 없다)
 export function candleRank(slot, index, holding) {
-  const group = isPriceBased(slot.strategyId) ? 2 : holding ? 0 : 1;
-  return group * 10 + index;
+  return index;
 }
 
 export class BotManager extends EventTarget {

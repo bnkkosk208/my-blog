@@ -1,11 +1,12 @@
-// 종목 슬롯(v2): 기본값·검증·추가/삭제/복사, v1 저장값 이전(migrateV1). DOM 없는 순수 모듈
+// 종목 슬롯(v2): 기본값·검증·추가/삭제/복사, v1 저장값 이전(migrateV1), v2.3 전략 정리(migrateStrategies). DOM 없는 순수 모듈
 import { STRATEGIES, validateParams } from './strategies.js';
-import { CANDLE_UNITS } from './candles.js';
 import { MIN_ORDER_KRW } from './market-rules.js';
 
 export const MAX_SLOTS = 5;
 export const SETTINGS_KEY = 'settings2';
 export const MIGRATED_KEY = 'migrated2';
+// v2.3 전략 정리 배너(닫을 때까지 유지)
+export const STRATEGY_NOTICE_KEY = 'notice:strategy23';
 export const botKey = (mode) => `bot2:${mode}`;
 // 슬롯 추가 때 아직 안 쓰인 첫 마켓을 고르는 순서
 export const DEFAULT_MARKETS = ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-DOGE', 'KRW-ADA'];
@@ -15,10 +16,7 @@ const MARKET_RE = /^KRW-[A-Z0-9]{1,15}$/;
 
 export function defaultParams() {
   return {
-    dip: { ...STRATEGIES.dip.defaults },
-    vb: { ...STRATEGIES.vb.defaults },
-    ma: { ...STRATEGIES.ma.defaults },
-    rsi: { ...STRATEGIES.rsi.defaults }
+    dip: { ...STRATEGIES.dip.defaults }
   };
 }
 
@@ -53,12 +51,9 @@ export function defaultSettings2({ dailyMaxOrders = NEW_USER_DAILY_MAX } = {}) {
   };
 }
 
-function normUnit(u, debug) {
-  return CANDLE_UNITS[u] && (u !== 'minutes/1' || debug) ? u : 'minutes/60';
-}
-
 // 저장된 슬롯(일부 값 누락 가능)을 기본값으로 채운다. v1 loadSettings와 같은 규칙
-export function normalizeSlot(raw = {}, { debug = false } = {}) {
+// v2.3: 조정 매수 매개변수만 남긴다(다른 전략 슬롯은 loadSlotsSettings가 먼저 migrateStrategies로 바꾼다)
+export function normalizeSlot(raw = {}) {
   const d = defaultSlot(raw.id || 's1', raw.market || 'KRW-BTC');
   const p = raw.params || {};
   const out = {
@@ -66,10 +61,7 @@ export function normalizeSlot(raw = {}, { debug = false } = {}) {
     market: typeof raw.market === 'string' ? raw.market : d.market,
     strategyId: STRATEGIES[raw.strategyId] ? raw.strategyId : 'dip',
     params: {
-      dip: { ...d.params.dip, ...(p.dip || {}) },
-      vb: { ...d.params.vb, ...(p.vb || {}) },
-      ma: { ...d.params.ma, ...(p.ma || {}) },
-      rsi: { ...d.params.rsi, ...(p.rsi || {}) }
+      dip: { ...d.params.dip, ...(p.dip || {}) }
     },
     invest: { ...d.invest, ...(raw.invest || {}) },
     safety: {
@@ -79,17 +71,16 @@ export function normalizeSlot(raw = {}, { debug = false } = {}) {
       takeProfit: { ...d.safety.takeProfit, ...(raw.safety?.takeProfit || {}) }
     }
   };
-  for (const id of ['ma', 'rsi']) out.params[id].unit = normUnit(out.params[id].unit, debug);
   return out;
 }
 
-export function normalizeSettings2(raw, opts = {}) {
+export function normalizeSettings2(raw) {
   if (!raw || raw.version !== 2) return null;
   const d = defaultSettings2();
   const seen = new Set();
   const slots = [];
   for (const s of Array.isArray(raw.slots) ? raw.slots : []) {
-    const n = normalizeSlot(s, opts);
+    const n = normalizeSlot(s);
     if (seen.has(n.id) || slots.length >= MAX_SLOTS) continue;
     seen.add(n.id);
     slots.push(n);
@@ -229,7 +220,8 @@ export function slotConfig(slot, mode) {
 // ---------- v1 → v2 이전 ----------
 
 // v1 main.js loadSettings와 같은 정규화
-export function normalizeV1Settings(s, { debug = false } = {}) {
+// v2.3: 전략 ID는 그대로 옮긴다(변동성 돌파 등은 이어서 migrateStrategies가 조정 매수로 바꾸고 알린다)
+export function normalizeV1Settings(s) {
   s = s || {};
   const d = {
     market: 'KRW-BTC',
@@ -241,16 +233,12 @@ export function normalizeV1Settings(s, { debug = false } = {}) {
     serverBase: ''
   };
   const out = { ...d, ...s };
-  out.params = {
-    dip: { ...d.params.dip, ...(s.params?.dip || {}) },
-    vb: { ...d.params.vb, ...(s.params?.vb || {}) },
-    ma: { ...d.params.ma, ...(s.params?.ma || {}) },
-    rsi: { ...d.params.rsi, ...(s.params?.rsi || {}) }
-  };
+  // 저장된 dip 값은 검증 없이 옮긴다(잘못된 값은 이전 때와 마찬가지로 폼 검증이 알린다)
+  out.params = { dip: { ...d.params.dip, ...(s.params?.dip || {}) } };
+  // 다른 전략의 저장값은 migrateStrategies가 버린다(조정 매수 값만 쓴다)
   out.invest = { ...d.invest, ...(s.invest || {}) };
   out.safety = { ...d.safety, ...(s.safety || {}) };
-  if (!STRATEGIES[out.strategyId]) out.strategyId = 'dip';
-  for (const id of ['ma', 'rsi']) out.params[id].unit = normUnit(out.params[id].unit, debug);
+  if (typeof out.strategyId !== 'string' || !out.strategyId) out.strategyId = 'dip';
   return out;
 }
 
@@ -273,8 +261,8 @@ export function freshBot2() {
  * @param {{ oldSettings: object|null, oldBot: {paper?:object|null, live?:object|null}, existingUser?: boolean }} input
  * @returns {{ settings2, bot2: {paper, live}, summary: { slots:number, positions:number } }}
  */
-export function planMigration({ oldSettings = null, oldBot = {}, existingUser, debug = false } = {}) {
-  const v1 = normalizeV1Settings(oldSettings, { debug });
+export function planMigration({ oldSettings = null, oldBot = {}, existingUser } = {}) {
+  const v1 = normalizeV1Settings(oldSettings);
   const had = existingUser ?? !!(oldSettings || oldBot.paper || oldBot.live);
   // 저장된 설정이 있으면 그 값(없던 항목은 v1 기본 10회), 저장 흔적이 전혀 없으면 새 사용자 기본값
   const dailyMax = oldSettings?.safety?.dailyMaxOrders ?? (had ? V1_DAILY_MAX : NEW_USER_DAILY_MAX);
@@ -343,12 +331,12 @@ export function planMigration({ oldSettings = null, oldBot = {}, existingUser, d
  * 저장소에 v1 → v2 이전 실행. 조건: settings2 없음 그리고 migrated2 없음. 옛 키는 지우지 않는다(되돌리기용)
  * @returns {{ migrated:boolean, settings2?, summary? }}
  */
-export function migrateV1(store, { now = Date.now(), debug = false, maxLogs = 500 } = {}) {
+export function migrateV1(store, { now = Date.now(), maxLogs = 500 } = {}) {
   if (store.get(SETTINGS_KEY) || store.get(MIGRATED_KEY)) return { migrated: false };
   const oldSettings = store.get('settings');
   const oldBot = { paper: store.get('bot:paper'), live: store.get('bot:live') };
   const existingUser = !!(oldSettings || oldBot.paper || oldBot.live || store.get('paper'));
-  const plan = planMigration({ oldSettings, oldBot, existingUser, debug });
+  const plan = planMigration({ oldSettings, oldBot, existingUser });
   store.set(SETTINGS_KEY, plan.settings2);
   store.set(botKey('paper'), plan.bot2.paper);
   store.set(botKey('live'), plan.bot2.live);
@@ -366,10 +354,103 @@ export function migrateV1(store, { now = Date.now(), debug = false, maxLogs = 50
   return { migrated: true, settings2: plan.settings2, summary: plan.summary };
 }
 
+// ---------- v2.3 전략 정리(변동성 돌파·이동평균 교차·RSI → 조정 매수) ----------
+
+// 지운 전략의 이름(알림 문구용). 모르는 값은 그 값을 그대로 쓴다
+export const REMOVED_STRATEGY_NAMES = { vb: '변동성 돌파', ma: '이동평균 교차', rsi: 'RSI' };
+
+/** 저장된 dip 값이 유효하면 그 값, 아니면 기본값(결정 S2) */
+function migratedDip(raw) {
+  const p = { ...STRATEGIES.dip.defaults, ...(raw && typeof raw === 'object' ? raw : {}) };
+  const dip = { dropPct: p.dropPct, risePct: p.risePct, stopPct: p.stopPct };
+  return validateParams('dip', dip).ok ? dip : { ...STRATEGIES.dip.defaults };
+}
+
+/**
+ * v2.3 전략 정리 계획(순수 함수). strategyId가 'dip'이 아닌 슬롯(모르는 값 포함)을 조정 매수로 바꾼다
+ * - 설정: strategyId='dip', params={dip}(저장된 dip이 유효하면 그 값), market·invest·safety 유지
+ * - 엔진 상태(모드별): running=false, wasRunning에서 제외(재개 배너에 안 나옴, 결정 S8), memo는 enteredDay만. 포지션·손익은 그대로
+ * 바뀔 슬롯이 없으면 changes가 비고 입력을 그대로 돌려준다(멱등)
+ * @param {{ settings2: object|null, bot2?: {paper?:object|null, live?:object|null} }} input 저장된 값(바꾸지 않는다)
+ * @returns {{ settings2, bot2: {paper, live}, changes: Array<{slotId, market, from, fromName, dip, held:{paper:boolean, live:boolean}}> }}
+ */
+export function planStrategyMigration({ settings2 = null, bot2 = {} } = {}) {
+  const out = { settings2, bot2: { paper: bot2.paper ?? null, live: bot2.live ?? null }, changes: [] };
+  const slots = Array.isArray(settings2?.slots) ? settings2.slots : [];
+  const targets = slots.filter((s) => s && typeof s === 'object' && s.strategyId !== 'dip');
+  if (!targets.length) return out;
+  const s2 = structuredClone(settings2);
+  const b2 = { paper: bot2.paper ? structuredClone(bot2.paper) : null, live: bot2.live ? structuredClone(bot2.live) : null };
+  for (const slot of s2.slots) {
+    if (!slot || typeof slot !== 'object' || slot.strategyId === 'dip') continue;
+    const from = slot.strategyId == null ? '' : String(slot.strategyId);
+    const dip = migratedDip(slot.params?.dip);
+    slot.strategyId = 'dip';
+    slot.params = { dip: { ...dip } };
+    const held = { paper: false, live: false };
+    for (const mode of ['paper', 'live']) {
+      const b = b2[mode];
+      if (!b || typeof b !== 'object') continue;
+      if (Array.isArray(b.wasRunning)) b.wasRunning = b.wasRunning.filter((id) => id !== slot.id);
+      const st = b.slots?.[slot.id];
+      if (!st || typeof st !== 'object') continue;
+      st.running = false;
+      const ed = st.memo?.enteredDay;
+      st.memo = ed != null ? { enteredDay: ed } : {};
+      held[mode] = !!st.position;
+    }
+    out.changes.push({ slotId: slot.id, market: slot.market || '', from, fromName: REMOVED_STRATEGY_NAMES[from] || from || '알 수 없는', dip, held });
+  }
+  out.settings2 = s2;
+  out.bot2 = b2;
+  return out;
+}
+
+/** 전략 정리 로그 문구(spec-simplify 2.5) */
+export function strategyMigrationMessage(change, held = false) {
+  const { dropPct, risePct, stopPct } = change.dip;
+  let msg = `전략 정리(v2.3): ${change.market || '마켓 없음'} 슬롯의 ${change.fromName} 전략을 조정 매수(하락 ${dropPct}%·익절 ${risePct}%·손절 ${stopPct}%)로 바꿨습니다. 정지 상태입니다.`;
+  if (held) msg += ` 보유분은 그대로이며, 시작하면 매수가 대비 +${risePct}% 익절·−${stopPct}% 손절선으로 감시합니다.`;
+  return msg;
+}
+
+/**
+ * 저장소에 v2.3 전략 정리 실행(loadSlotsSettings가 migrateV1 다음, 엔진 생성 전에 부른다)
+ * 바뀐 슬롯이 있으면 설정·봇 상태를 저장하고, 모드별 warn 로그와 배너(STRATEGY_NOTICE_KEY)를 남긴다. 다시 불러도 변화 없음(멱등)
+ * @returns {{ migrated:boolean, changes:Array }}
+ */
+export function migrateStrategies(store, { now = Date.now(), maxLogs = 500 } = {}) {
+  const settings2 = store.get(SETTINGS_KEY);
+  if (!settings2 || settings2.version !== 2) return { migrated: false, changes: [] };
+  const bot2 = { paper: store.get(botKey('paper')), live: store.get(botKey('live')) };
+  const plan = planStrategyMigration({ settings2, bot2 });
+  if (!plan.changes.length) return { migrated: false, changes: [] };
+  store.set(SETTINGS_KEY, plan.settings2);
+  for (const mode of ['paper', 'live']) if (plan.bot2[mode]) store.set(botKey(mode), plan.bot2[mode]);
+  for (const mode of ['paper', 'live']) {
+    // 실거래 로그는 실거래를 쓴 흔적(봇 상태나 로그)이 있을 때만
+    const logs = store.get(`logs:${mode}`, []) || [];
+    if (mode === 'live' && !bot2.live && !logs.length) continue;
+    for (const c of plan.changes) {
+      logs.unshift({ at: now, mode, kind: 'warn', market: c.market, slotId: c.slotId, msg: strategyMigrationMessage(c, c.held[mode]) });
+    }
+    if (logs.length > maxLogs) logs.length = maxLogs;
+    store.set(`logs:${mode}`, logs);
+  }
+  // 배너: 닫기 전까지 유지. 아직 닫지 않은 이전 알림이 있으면 합친다
+  const prev = store.get(STRATEGY_NOTICE_KEY);
+  const items = Array.isArray(prev?.items) ? prev.items.slice() : [];
+  for (const c of plan.changes) items.push({ slotId: c.slotId, market: c.market, from: c.from, fromName: c.fromName });
+  store.set(STRATEGY_NOTICE_KEY, { at: now, items });
+  return { migrated: true, changes: plan.changes };
+}
+
 /** v2 설정 읽기: 필요하면 이전부터 하고, 없으면 기본 슬롯 1개 */
 export function loadSlotsSettings(store, opts = {}) {
   migrateV1(store, opts);
-  const s = normalizeSettings2(store.get(SETTINGS_KEY), opts);
+  // v2.3: 변동성 돌파·이동평균·RSI 슬롯을 조정 매수로(엔진이 상태를 읽기 전에)
+  migrateStrategies(store, opts);
+  const s = normalizeSettings2(store.get(SETTINGS_KEY));
   if (s && s.slots.length) return s;
   const fresh = defaultSettings2();
   if (s) {
