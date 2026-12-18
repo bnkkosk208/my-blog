@@ -16,32 +16,33 @@
       // 저장소 접근 불가 시 시스템 설정만 따른다
     }
   </script>
-  <link rel="stylesheet" href="./style.css?v=2.1.0">
+  <link rel="stylesheet" href="./style.css?v=2.2.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=2.1.0",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.1.0",
-    "./lib/bot.js": "./lib/bot.js?v=2.1.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=2.1.0",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.1.0",
-    "./lib/candles.js": "./lib/candles.js?v=2.1.0",
-    "./lib/indicators.js": "./lib/indicators.js?v=2.1.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=2.1.0",
-    "./lib/slots.js": "./lib/slots.js?v=2.1.0",
-    "./lib/store.js": "./lib/store.js?v=2.1.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=2.1.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.1.0",
-    "./ui/board.js": "./ui/board.js?v=2.1.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=2.1.0",
-    "./ui/points.js": "./ui/points.js?v=2.1.0",
-    "./ui/slots.js": "./ui/slots.js?v=2.1.0",
-    "./ui/views.js": "./ui/views.js?v=2.1.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=2.2.0",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.2.0",
+    "./lib/bot.js": "./lib/bot.js?v=2.2.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=2.2.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.2.0",
+    "./lib/candles.js": "./lib/candles.js?v=2.2.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=2.2.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=2.2.0",
+    "./lib/slots.js": "./lib/slots.js?v=2.2.0",
+    "./lib/store.js": "./lib/store.js?v=2.2.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=2.2.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.2.0",
+    "./ui/board.js": "./ui/board.js?v=2.2.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=2.2.0",
+    "./ui/manual-buy.js": "./ui/manual-buy.js?v=2.2.0",
+    "./ui/points.js": "./ui/points.js?v=2.2.0",
+    "./ui/slots.js": "./ui/slots.js?v=2.2.0",
+    "./ui/views.js": "./ui/views.js?v=2.2.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=2.1.0"></script>
+  <script type="module" src="./main.js?v=2.2.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -201,8 +202,10 @@
         <h3 class="sub-title">이 종목 보유</h3>
         <div id="account"></div>
         <div class="bot-buttons">
+          <button type="button" class="btn small primary" id="buy-now-btn" disabled>지금 매수</button>
           <button type="button" class="btn small" id="sell-all-btn" disabled>보유분 시장가 매도</button>
         </div>
+        <p class="muted small" id="buy-now-note"></p>
       </div>
 
       <div role="tabpanel" id="panel-backtest" aria-labelledby="tab-backtest" hidden>
@@ -314,6 +317,26 @@
     <div class="dialog-actions">
       <button type="button" class="btn" id="confirm-cancel">취소</button>
       <button type="button" class="btn primary" id="confirm-ok">확인</button>
+    </div>
+  </dialog>
+
+  <dialog id="buy-dialog" class="dialog buy-dialog" aria-labelledby="buy-title">
+    <h2 id="buy-title">지금 매수</h2>
+    <p class="small" id="buy-price"></p>
+    <label class="field" for="buy-krw">
+      <span class="field-label">주문금액(원)</span>
+      <input class="input" id="buy-krw" inputmode="numeric" autocomplete="off">
+    </label>
+    <div class="small buy-preview" id="buy-preview" aria-live="polite"></div>
+    <p class="muted small" id="buy-limits"></p>
+    <p class="muted small" id="buy-strategy-note"></p>
+    <label class="check block" id="buy-start-row"><input type="checkbox" id="buy-start-after"> 매수 후 이 종목 봇 시작(익절·손절 감시)</label>
+    <p class="notice small" id="buy-start-note"></p>
+    <label class="check block live-confirm" id="buy-live-row" hidden><input type="checkbox" id="buy-live-confirm"> 실제 자산으로 시장가 매수 주문이 나갑니다</label>
+    <p class="error small" id="buy-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="buy-cancel">취소</button>
+      <button type="button" class="btn primary" id="buy-ok">매수</button>
     </div>
   </dialog>
 

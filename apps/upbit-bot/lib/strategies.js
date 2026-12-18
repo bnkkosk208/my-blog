@@ -46,7 +46,7 @@ export const STRATEGIES = {
 // 숫자 파라미터 범위 (UI 입력과 검증에 같이 사용)
 export const PARAM_SPECS = {
   dip: [
-    { key: 'dropPct', label: '매수 하락폭(%)', min: 1, max: 50, step: 0.5 },
+    { key: 'dropPct', label: '매수 하락폭(%)', min: 1, max: 50, step: 0.01, decimals: 2 },
     { key: 'risePct', label: '익절 상승폭(%)', min: 1, max: 100, step: 0.5 },
     { key: 'stopPct', label: '손절 하락폭(%)', min: 1, max: 50, step: 0.5 }
   ],
@@ -96,6 +96,9 @@ export function validateParams(strategyId, params = {}) {
       errors.push(`${s.label}은(는) ${s.min}~${s.max} 사이여야 합니다`);
     } else if (s.int && !Number.isInteger(v)) {
       errors.push(`${s.label}은(는) 정수여야 합니다`);
+    } else if (s.decimals != null) {
+      const f = 10 ** s.decimals;
+      if (Math.abs(v * f - Math.round(v * f)) > 1e-6) errors.push(`${s.label}은(는) 소수 ${s.decimals === 2 ? '둘째' : `${s.decimals}번째`} 자리까지`);
     }
   }
   if (strategyId === 'ma' && params.short >= params.long) errors.push('단기는 장기보다 작아야 합니다');

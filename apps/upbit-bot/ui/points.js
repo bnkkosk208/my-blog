@@ -1,6 +1,7 @@
 // 매수·매도 포인트(v2): v1.2.2 main.js의 tradePoints·dipPrevClose·renderPoints 거리 계산을 순수 함수로 옮김
 // DOM·전역 상태·네트워크 없음 — 이미 받은 전략 캔들과 실시간 가격만으로 계산한다(업비트 요청을 만들지 않음)
-import { dipBuyLine, dipTakeProfit, dipStopLine } from '../lib/strategies.js';
+import { dipBuyLine, dipTakeProfit, dipStopLine, PARAM_SPECS } from '../lib/strategies.js';
+import { roundToTick } from '../lib/market-rules.js';
 
 const DAY = 86400000;
 
@@ -157,4 +158,46 @@ export function cardPointLines({ points, price, strategyId, holding = false, wai
     hit
   }));
   return { state: 'lines', text: slotPointText({ points: list, price, strategyId, holding, waiting, hasData }), lines };
+}
+
+// ---------- 조정 매수 매수가 ↔ 하락폭 연동(v2.2) ----------
+// 저장·판정은 하락폭(%)만 쓰고, 매수가는 그날의 전일 종가로 다시 계산하는 파생값이다(결정 T1)
+const DROP_SPEC = PARAM_SPECS.dip.find((s) => s.key === 'dropPct');
+
+/** 하락폭 → 매수가: 매수선을 호가 단위로 내림(체결가는 호가 단위뿐이라 '가격 ≤ 매수선'과 같은 판정) */
+export function dipPriceFromDrop(prevClose, dropPct) {
+  if (!(prevClose > 0) || !Number.isFinite(dropPct)) return 0;
+  const line = dipBuyLine(prevClose, dropPct);
+  if (!(line > 0)) return 0;
+  // 부동소수 오차(87,992,999.9999…)로 한 호가 아래로 내려가지 않게 아주 작게 보정
+  return roundToTick(line * (1 + 1e-12), 'floor');
+}
+
+/** 매수가 → 하락폭: 소수 둘째 자리 올림(결정 T5) — 다시 계산한 매수선이 입력가보다 높아지지 않는다 */
+export function dipDropFromPrice(prevClose, price) {
+  if (!(prevClose > 0) || !Number.isFinite(price)) return NaN;
+  return Math.ceil((1 - price / prevClose) * 100 * 100 - 1e-9) / 100;
+}
+
+/** 입력 가능한 매수가 범위: 하락폭 50%(min) ~ 1%(max)의 매수가 */
+export function dipPriceBounds(prevClose) {
+  return { min: dipPriceFromDrop(prevClose, DROP_SPEC.max), max: dipPriceFromDrop(prevClose, DROP_SPEC.min) };
+}
+
+const won = (n) => `${Number(n).toLocaleString('ko-KR', { maximumFractionDigits: 8 })}원`;
+
+/**
+ * 매수가 칸 입력 검증. ok면 저장할 하락폭(dropPct)과 실제 매수선(line)을 돌려준다
+ * @returns {{ok:true, dropPct:number, line:number}|{ok:false, error:string}}
+ */
+export function dipPriceCheck(prevClose, price) {
+  if (!(prevClose > 0)) return { ok: false, error: '전일 종가를 아직 받지 못했습니다' };
+  if (!Number.isFinite(price) || price <= 0) return { ok: false, error: '매수가를 숫자로 입력하세요' };
+  if (price >= prevClose) return { ok: false, error: `매수가는 전일 종가(${won(prevClose)})보다 낮아야 합니다` };
+  const dropPct = dipDropFromPrice(prevClose, price);
+  if (!(dropPct >= DROP_SPEC.min && dropPct <= DROP_SPEC.max)) {
+    const b = dipPriceBounds(prevClose);
+    return { ok: false, error: `매수가는 ${won(b.min)}~${won(b.max)} 사이여야 합니다(하락폭 ${DROP_SPEC.min}~${DROP_SPEC.max}%)` };
+  }
+  return { ok: true, dropPct, line: dipPriceFromDrop(prevClose, dropPct) };
 }

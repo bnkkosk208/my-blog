@@ -27,6 +27,29 @@ export function freshBotState() {
   };
 }
 
+/**
+ * 매수 체결을 포지션에 합친다(순수 함수, v2.2). 자동 매수·수동 매수·추가 매수가 같이 쓴다
+ * 평균가는 수수료를 뺀 체결가 가중 평균(기존 정의와 같음), 원가(cost)는 KRW 차감액(체결액+수수료) 합계
+ * DRY-RUN 체결과 실주문 체결이 섞이면 dryRun=false(실주문 쪽)로 둔다 — 호출하는 쪽이 경고를 남긴다
+ */
+export function mergeBuy(pos, fill, now, market) {
+  const cost = fill.krw + fill.fee;
+  if (!pos) {
+    return { market, qty: fill.qty, avgPrice: fill.price, enteredAt: now, cost, dryRun: !!fill.dryRun, buys: 1 };
+  }
+  const total = pos.qty + fill.qty;
+  return {
+    ...pos,
+    market: pos.market || market,
+    qty: floor8(total),
+    avgPrice: total > 0 ? (pos.qty * pos.avgPrice + fill.qty * fill.price) / total : fill.price,
+    cost: pos.cost + cost,
+    enteredAt: pos.enteredAt,
+    dryRun: !!pos.dryRun && !!fill.dryRun,
+    buys: (pos.buys || 1) + 1
+  };
+}
+
 const CANDLE_DELAY_MS = 3000;
 const VB_REFRESH_DELAY_MS = 5000;
 const PRICE_THROTTLE_MS = 1000;
@@ -81,6 +104,7 @@ export class BotEngine extends EventTarget {
     this.busy = false;
     this.orderErrors = 0;
     this.lastResult = null;
+    this.feeChecked = false; // 수수료 정보(getChance)를 한 번이라도 받았는지(정지 슬롯 수동 매수용)
   }
 
   configure(cfg) {
@@ -159,6 +183,7 @@ export class BotEngine extends EventTarget {
     try {
       const chance = await this.broker.getChance(this.config.market);
       if (chance.bidFee > 0) this.feeRate = chance.bidFee;
+      this.feeChecked = true;
     } catch (e) {
       this.log('warn', `수수료 정보 조회 실패, 기본값 ${FEE_RATE * 100}% 사용: ${e.message}`);
     }
@@ -391,19 +416,99 @@ export class BotEngine extends EventTarget {
     this.orderErrors = 0;
     this.state.dailyCount.count += 1;
     if (this.limits) this.limits.recordOrder('buy');
-    this.state.position = {
-      market: this.config.market,
-      qty: fill.qty,
-      avgPrice: fill.price,
-      enteredAt: this.now(),
-      cost: fill.krw + fill.fee,
-      dryRun: !!fill.dryRun
-    };
+    this.state.position = mergeBuy(null, fill, this.now(), this.config.market);
     this.log('buy', `${fill.dryRun ? '[DRY-RUN] ' : ''}매수 체결 (${reason})`, {
       price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, dryRun: !!fill.dryRun
     });
     this.emit('fill', fill);
     this.setStatus();
+  }
+
+  /**
+   * 지금 매수 / 추가 매수(v2.2, 수동): 현재가 시장가. 실행 중·정지 모두 가능, 주문 줄(orderLock)에서 차례를 기다린다
+   * 거부해도 계좌 신규 매수 중단(onHaltRequest)을 부르지 않고(결정 T6), memo.enteredDay도 건드리지 않는다(결정 T7)
+   * @param {{krw:number, expectAdd?:boolean, willStart?:boolean}} o
+   *   expectAdd: 추가 매수로 열었음(그 사이 매도되었으면 취소) / willStart: 매수 뒤 매니저가 바로 시작함('감시 안 함' 경고 생략)
+   * @returns {Promise<{ok:boolean, error?:string, fill?:object, position?:object}>}
+   */
+  async manualBuy({ krw, expectAdd = false, expectNew = false, willStart = false } = {}) {
+    return this.orderLock(() => this.doManualBuy({ krw, expectAdd, expectNew, willStart }));
+  }
+
+  // expectNew(Review): 미보유로 대화상자를 열었는데 그 사이 자동 매수가 체결되었으면 추가 매수로 바뀌지 않게 취소(이중 매수 방지)
+  async doManualBuy({ krw, expectAdd = false, expectNew = false, willStart = false }) {
+    const reject = (error, kind = 'warn') => {
+      if (this.config) this.log(kind, `수동 매수 취소 — ${error}`);
+      return { ok: false, error };
+    };
+    if (!this.config) return { ok: false, error: '설정이 없습니다' };
+    const market = this.config.market;
+    const pos = this.state.position;
+    // exitOnly는 실행 중일 때만 뜻이 있다(정지 슬롯에 남은 어제 값은 start()가 다시 정함 — Review)
+    if ((this.state.running && this.state.exitOnly) || this.limits?.halted) return reject('오늘은 계좌 한도로 신규 매수 중단');
+    if (expectAdd && !pos) return reject('그 사이 매도되어 추가 매수를 취소했습니다', 'info');
+    if (expectNew && pos) return reject('그 사이 이미 매수되어 지금 매수를 취소했습니다(추가 매수는 다시 눌러 주세요)', 'info');
+    if (pos && pos.market && pos.market !== market) return reject(`${pos.market} 보유 포지션이 남아 있어 ${market}을(를) 살 수 없습니다`);
+    const price = this.getPrice(market);
+    if (!(price > 0)) return reject('현재가 없음');
+    if (!Number.isFinite(krw) || krw <= 0) return reject('주문금액 오류');
+    // 하루 주문 횟수(계좌 합산). 거부 문구만 남기고 신규 매수 중단 처리는 하지 않는다
+    this.rollDaily();
+    if (this.limits) {
+      const r = this.limits.canBuy({ addTo: !!pos });
+      if (!r.ok) return reject(`계좌 일일 한도 — ${r.reason}`);
+    } else {
+      const max = this.config.safety.dailyMaxOrders;
+      if (max > 0 && this.state.dailyCount.count + (pos ? 1 : 0) + (pos ? 1 : 2) > max) return reject(`일일 최대 주문 횟수(${max}회)`);
+    }
+    if (!this.feeChecked) {
+      try {
+        const chance = await this.broker.getChance(market);
+        if (chance.bidFee > 0) this.feeRate = chance.bidFee;
+        this.feeChecked = true;
+      } catch (e) {
+        // 실패하면 기본 수수료로 계산(다음 수동 매수 때 다시 시도)
+      }
+    }
+    let bal;
+    try {
+      bal = await this.broker.getBalance();
+    } catch (e) {
+      return reject(`잔고 조회 실패: ${e.message}`, 'error');
+    }
+    if (this.limits) this.limits.noteBase(bal.krw);
+    else if (!this.state.dailyPnl.base) this.state.dailyPnl.base = bal.krw;
+    const maxOrderKrw = this.config.safety.maxOrderKrw;
+    if (maxOrderKrw > 0 && krw > maxOrderKrw) return reject(`1회 최대 주문금액 ${maxOrderKrw.toLocaleString('ko-KR')}원 초과`);
+    const order = calcOrderKrw({ type: 'fixed', amount: krw, availableKrw: bal.krw, maxOrderKrw, feeRate: this.feeRate, allowPartial: false });
+    if (!order.ok && order.insufficient) {
+      return reject(`잔고 부족(필요 ${Math.ceil(order.need * (1 + this.feeRate)).toLocaleString('ko-KR')}원, 가능 ${Math.floor(bal.krw).toLocaleString('ko-KR')}원)`);
+    }
+    if (!order.ok) return reject(`${order.reason}(최소 5,000원)`);
+    let fill;
+    try {
+      fill = await this.broker.marketBuy(market, order.krw, price, this.slotId ? { tag: this.slotId } : undefined);
+    } catch (e) {
+      this.onOrderError(e);
+      return { ok: false, error: `주문 실패: ${e.message}` };
+    }
+    this.orderErrors = 0;
+    this.state.dailyCount.count += 1;
+    if (this.limits) this.limits.recordOrder('buy');
+    const before = this.state.position;
+    this.state.position = mergeBuy(before, fill, this.now(), market);
+    if (before && !!before.dryRun !== !!fill.dryRun) {
+      this.log('warn', 'DRY-RUN/실주문 섞임 — 업비트 잔고 확인');
+    }
+    const p = this.state.position;
+    const msg = before ? `수동 추가 매수 체결 (${p.buys}회째)` : '수동 매수 체결';
+    this.log('buy', `${fill.dryRun ? '[DRY-RUN] ' : ''}${msg}`, {
+      price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, manual: true, avgPrice: p.avgPrice, dryRun: !!fill.dryRun
+    });
+    this.emit('fill', fill);
+    this.setStatus();
+    if (!this.state.running && !willStart) this.log('warn', '감시 안 함 — 이 종목을 시작해야 익절·손절이 동작합니다');
+    return { ok: true, fill, position: structuredClone(p) };
   }
 
   async executeSell(reason, price, opts = {}) {
