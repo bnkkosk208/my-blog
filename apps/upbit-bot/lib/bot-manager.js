@@ -403,13 +403,13 @@ export class BotManager extends EventTarget {
    * startAfter: 정지 슬롯이면 매수 뒤 이 슬롯을 시작(익절·손절 감시). 시작에 실패해도 포지션은 그대로 둔다
    * @returns {Promise<{ok, error?, fill?, position?, started?, startError?}>}
    */
-  async manualBuy(id, { krw, expectAdd = false, startAfter = false } = {}) {
+  async manualBuy(id, { krw, expectAdd = false, expectNew = false, startAfter = false } = {}) {
     const slot = this.slotOf(id);
     const e = this.engines.get(id);
     if (!slot || !e) return { ok: false, error: '슬롯이 없습니다' };
     if (!e.running) e.configure(slotConfig(slot, this.mode));
     const willStart = !!startAfter && !e.running;
-    const r = await e.manualBuy({ krw, expectAdd, willStart });
+    const r = await e.manualBuy({ krw, expectAdd, expectNew, willStart });
     if (r.ok && willStart && !e.running) {
       try {
         await this.start(id);

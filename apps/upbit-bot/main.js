@@ -1338,7 +1338,7 @@ function buyAvailability(slot) {
   if (!manager || !slot?.market) return { ok: false, reason: '마켓 없음', quiet: true };
   if (!(app.prices[slot.market] > 0)) return { ok: false, reason: '현재가 대기' };
   const e = engineOf(slot.id);
-  if (manager.limits.halted || e?.state.exitOnly) return { ok: false, reason: '오늘 계좌 한도로 신규 매수 중단' };
+  if (manager.limits.halted || (e?.running && e.state.exitOnly)) return { ok: false, reason: '오늘 계좌 한도로 신규 매수 중단' };
   if (app.mode === 'live') {
     if (!monitor?.state?.reachable) return { ok: false, reason: '로컬 서버 연결 안 됨' };
     if (!app.liveToken) return { ok: false, reason: '로컬 토큰 없음' };
@@ -1366,7 +1366,7 @@ function buyModel(slot, openedWithPos) {
   const price = app.prices[slot.market] || 0;
   const add = !!pos;
   const modeText = live ? (s.dryRun ? '(실거래 · 서버 DRY-RUN)' : '(실거래)') : '(모의)';
-  const limitCheck = e?.state.exitOnly ? { ok: false, reason: '청산 전용 — 오늘은 계좌 한도로 신규 매수 중단' } : manager.limits.canBuy({ addTo: add });
+  const limitCheck = e?.running && e.state.exitOnly ? { ok: false, reason: '청산 전용 — 오늘은 계좌 한도로 신규 매수 중단' } : manager.limits.canBuy({ addTo: add });
   const daily = `오늘 주문 ${manager.limits.count}/${settings.account.dailyMaxOrders}회(전 종목 합산)`;
   const limitsText = `가능 KRW ${Number.isFinite(availableKrw) ? V.fmtKrw(Math.floor(availableKrw)) : '-'} · 1회 최대 ${maxOrderKrw > 0 ? V.fmtKrw(maxOrderKrw) : '제한 없음'} · ${daily}${live && s.reachable && s.dailyMaxOrders ? ` · 서버 하루 매수 최대 ${s.dailyMaxOrders}회` : ''}`;
   let startAfterBlocked = '';
@@ -1375,7 +1375,8 @@ function buyModel(slot, openedWithPos) {
   else if (!serverAllows(slot)) startAfterBlocked = '서버 허용 마켓이 아니라 봇을 시작할 수 없습니다';
   const running = !!e?.running;
   return {
-    title: `${slotName(slot)} ${slot.market} ${add ? '추가 매수' : '지금 매수'} ${modeText}`,
+    // (Review) 마켓 목록 전에는 이름이 마켓 코드라 'KRW-BTC KRW-BTC'로 겹치지 않게 한 번만
+    title: `${slotName(slot) === slot.market ? slot.market : `${slotName(slot)} ${slot.market}`} ${add ? '추가 매수' : '지금 매수'} ${modeText}`,
     price,
     priceText: `${V.fmtPrice(price)}원${app.tickers[slot.market] ? '(실시간)' : ''}`,
     fmtPrice: (x) => `${V.fmtPrice(x)}원`,
@@ -1427,7 +1428,7 @@ async function submitBuy(slot, expectAdd, { krw, startAfter }) {
   updateButtons();
   scheduleRows();
   try {
-    const r = await manager.manualBuy(slot.id, { krw, expectAdd, startAfter });
+    const r = await manager.manualBuy(slot.id, { krw, expectAdd, expectNew: !expectAdd, startAfter });
     if (!r.ok) return r;
     const name = slotName(slot);
     const parts = [`${name} ${expectAdd ? '추가 매수' : '매수'} 체결`];

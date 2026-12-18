@@ -431,11 +431,12 @@ export class BotEngine extends EventTarget {
    *   expectAdd: 추가 매수로 열었음(그 사이 매도되었으면 취소) / willStart: 매수 뒤 매니저가 바로 시작함('감시 안 함' 경고 생략)
    * @returns {Promise<{ok:boolean, error?:string, fill?:object, position?:object}>}
    */
-  async manualBuy({ krw, expectAdd = false, willStart = false } = {}) {
-    return this.orderLock(() => this.doManualBuy({ krw, expectAdd, willStart }));
+  async manualBuy({ krw, expectAdd = false, expectNew = false, willStart = false } = {}) {
+    return this.orderLock(() => this.doManualBuy({ krw, expectAdd, expectNew, willStart }));
   }
 
-  async doManualBuy({ krw, expectAdd = false, willStart = false }) {
+  // expectNew(Review): 미보유로 대화상자를 열었는데 그 사이 자동 매수가 체결되었으면 추가 매수로 바뀌지 않게 취소(이중 매수 방지)
+  async doManualBuy({ krw, expectAdd = false, expectNew = false, willStart = false }) {
     const reject = (error, kind = 'warn') => {
       if (this.config) this.log(kind, `수동 매수 취소 — ${error}`);
       return { ok: false, error };
@@ -443,8 +444,10 @@ export class BotEngine extends EventTarget {
     if (!this.config) return { ok: false, error: '설정이 없습니다' };
     const market = this.config.market;
     const pos = this.state.position;
-    if (this.state.exitOnly || this.limits?.halted) return reject('오늘은 계좌 한도로 신규 매수 중단');
+    // exitOnly는 실행 중일 때만 뜻이 있다(정지 슬롯에 남은 어제 값은 start()가 다시 정함 — Review)
+    if ((this.state.running && this.state.exitOnly) || this.limits?.halted) return reject('오늘은 계좌 한도로 신규 매수 중단');
     if (expectAdd && !pos) return reject('그 사이 매도되어 추가 매수를 취소했습니다', 'info');
+    if (expectNew && pos) return reject('그 사이 이미 매수되어 지금 매수를 취소했습니다(추가 매수는 다시 눌러 주세요)', 'info');
     if (pos && pos.market && pos.market !== market) return reject(`${pos.market} 보유 포지션이 남아 있어 ${market}을(를) 살 수 없습니다`);
     const price = this.getPrice(market);
     if (!(price > 0)) return reject('현재가 없음');

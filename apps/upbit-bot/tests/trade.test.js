@@ -222,9 +222,11 @@ test('6.1-6 한도로 수동 매수 거부 시 haltBuys 미호출, exitOnly 날 
   assert.equal(f.orders.buy, 0);
   f.manager.limits.state.dailyCount.count = 0;
   f.e().state.exitOnly = true;
+  f.e().state.running = true; // 청산 전용은 실행 중 슬롯의 상태(Review: 정지 슬롯에 남은 값은 무시)
   const r2 = await f.manager.manualBuy('s1', { krw: 100000 });
   assert.equal(r2.ok, false);
   assert.match(r2.error, /신규 매수 중단/);
+  f.e().state.running = false;
   f.e().state.exitOnly = false;
   f.manager.limits.halt('테스트');
   assert.equal((await f.manager.manualBuy('s1', { krw: 100000 })).ok, false);
@@ -404,4 +406,27 @@ test('6.1-11 매수가 연동·대화상자 계산·수동 매수(모의) 동안
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+// ---------- Review 추가 ----------
+test('Review: 미보유로 연 대화상자 대기 중 자동 매수 체결 → 지금 매수 취소(추가 매수로 바뀌지 않음, 매수 1건)', async () => {
+  const f = fixture();
+  await f.manager.start('s1');
+  f.prices[f.market] = 90000000; // 매수선 도달
+  const auto = f.e().evaluate('price'); // 자동 매수가 먼저 줄에 섬
+  const manual = f.manager.manualBuy('s1', { krw: 100000, expectNew: true });
+  const [, r] = await Promise.all([auto, manual]);
+  assert.equal(r.ok, false);
+  assert.match(r.error, /그 사이 이미 매수되어/);
+  assert.equal(f.orders.buy, 1);
+  assert.equal(f.e().state.position.buys, 1);
+});
+
+test('Review: 정지 슬롯에 남은 어제의 exitOnly는 수동 매수를 막지 않음(계좌 halt가 없으면 허용)', async () => {
+  const f = fixture();
+  f.e().state.exitOnly = true; // 청산 전용으로 돌다가 사용자가 정지한 슬롯
+  assert.equal(f.e().running, false);
+  const r = await f.manager.manualBuy('s1', { krw: 100000 });
+  assert.equal(r.ok, true);
+  assert.equal(f.orders.buy, 1);
 });
