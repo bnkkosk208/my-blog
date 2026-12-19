@@ -1,7 +1,6 @@
 // BotManager(v2): 슬롯마다 BotEngine 1개를 만들고 계좌(브로커 1개)·하루 한도·주문 순서를 함께 관리한다. DOM 없음
 import { BotEngine } from './bot.js';
 import { kstDateKey } from './candles.js';
-import { isPriceBased } from './strategies.js';
 import { coinOf } from './brokers.js';
 import { MAX_SLOTS, slotConfig, freshSlotState, freshAccountState } from './slots.js';
 
@@ -130,11 +129,32 @@ export function computeAccountSummary({ mode, balance, prices = {}, slots = [], 
     }
     return row;
   });
+  // v2.4 총매입·총평가: 봇 슬롯 포지션만(수수료 포함 cost 기준). 가격이 없는 포지션은 평균 매수가로 임시 계산
+  const held = rows.filter((r) => r.qty > 0 && r.cost > 0);
+  let totalValue = 0;
+  let valueEstimated = false;
+  for (const r of held) {
+    if (r.price > 0) totalValue += r.qty * r.price;
+    else {
+      const pos = states[r.id]?.position;
+      totalValue += r.qty * (pos?.avgPrice || 0);
+      valueEstimated = true;
+    }
+  }
+  const totalCost = held.reduce((a, r) => a + r.cost, 0);
+  const totalPnl = totalValue - totalCost;
   const out = {
     mode,
     rows,
     realized: rows.reduce((a, r) => a + r.realized, 0),
-    unrealized: rows.reduce((a, r) => a + (r.unrealized || 0), 0),
+    // 예전 이름 유지: 총평가와 어긋나지 않게 totalPnl과 같은 값
+    unrealized: totalPnl,
+    totalCost,
+    totalValue,
+    totalPnl,
+    totalPnlPct: totalCost > 0 ? totalPnl / totalCost : null,
+    holdingCount: held.length,
+    valueEstimated,
     priceWaiting: false,
     krw: null,
     total: null,
@@ -166,10 +186,9 @@ export function computeAccountSummary({ mode, balance, prices = {}, slots = [], 
   return out;
 }
 
-// 5.3 P1 안의 순서: ① 보유 중인 ma/rsi ② 미보유 ma/rsi ③ dip/vb ④ 같은 그룹은 슬롯 순서
+// P1 안의 순서: 슬롯 순서(v2.3: 모든 슬롯이 조정 매수·일봉이라 전략별 그룹이 없다)
 export function candleRank(slot, index, holding) {
-  const group = isPriceBased(slot.strategyId) ? 2 : holding ? 0 : 1;
-  return group * 10 + index;
+  return index;
 }
 
 export class BotManager extends EventTarget {

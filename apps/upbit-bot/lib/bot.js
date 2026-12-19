@@ -1,6 +1,6 @@
 // BotEngine: 스케줄, 안전장치, 신호→주문, 이벤트 발행. 브로커 종류를 모른다
-import { evaluate, validateParams, candleUnitOf, minCandlesFor, isPriceBased, STRATEGIES } from './strategies.js';
-import { closedOnly, nextCloseTime, dayStartUtc, kstDateKey, formatKst, DAY_MS } from './candles.js';
+import { evaluate, validateParams, STRATEGIES, STRATEGY_UNIT } from './strategies.js';
+import { dayStartUtc, kstDateKey, formatKst, DAY_MS } from './candles.js';
 import { calcOrderKrw, canSell, realizedPnl, floor8, FEE_RATE } from './market-rules.js';
 import { coinOf } from './brokers.js';
 
@@ -50,8 +50,17 @@ export function mergeBuy(pos, fill, now, market) {
   };
 }
 
-const CANDLE_DELAY_MS = 3000;
-const VB_REFRESH_DELAY_MS = 5000;
+// 일봉 목록은 다음 일봉 시작(KST 09:00) 5초 뒤 다시 받는다
+export const DAY_REFRESH_DELAY_MS = 5000;
+
+// 로그용 매개변수 문장: {dropPct:1,risePct:2,stopPct:2} → '하락 1% · 익절 2% · 손절 2%'
+const PARAM_WORDS = { dropPct: '하락', risePct: '익절', stopPct: '손절' };
+export function paramsText(params = {}) {
+  return Object.entries(params || {})
+    .filter(([, v]) => v != null && v !== '')
+    .map(([k, v]) => (PARAM_WORDS[k] ? `${PARAM_WORDS[k]} ${v}%` : `${k} ${typeof v === 'object' ? JSON.stringify(v) : v}`))
+    .join(' · ');
+}
 const PRICE_THROTTLE_MS = 1000;
 const GAP_MS = 90 * 1000;
 
@@ -109,6 +118,7 @@ export class BotEngine extends EventTarget {
 
   configure(cfg) {
     if (this.state.running) throw new Error('실행 중에는 설정을 바꿀 수 없습니다');
+    if (!STRATEGIES[cfg.strategyId]) throw new Error(`알 수 없는 전략: ${cfg.strategyId}`);
     this.config = {
       market: cfg.market,
       strategyId: cfg.strategyId,
@@ -116,7 +126,7 @@ export class BotEngine extends EventTarget {
       invest: { type: 'fixed', amount: 100000, ratio: 50, ...(cfg.invest || {}) },
       safety: { ...DEFAULT_SAFETY, ...(cfg.safety || {}) }
     };
-    this.unit = candleUnitOf(this.config.strategyId, this.config.params);
+    this.unit = STRATEGY_UNIT;
   }
 
   get running() {
@@ -156,15 +166,14 @@ export class BotEngine extends EventTarget {
 
   scheduleNext() {
     const now = this.now();
-    // dip/vb: 가격 틱마다 판정하고, 일봉 목록은 다음 일봉 시작(KST 09:00) 직후 갱신
-    this.nextEvalAt = isPriceBased(this.config.strategyId)
-      ? dayStartUtc(now) + DAY_MS + VB_REFRESH_DELAY_MS
-      : nextCloseTime(now, this.unit) + CANDLE_DELAY_MS;
+    // 조정 매수: 가격 틱마다 판정하고, 일봉 목록은 다음 일봉 시작(KST 09:00) 직후 갱신
+    this.nextEvalAt = dayStartUtc(now) + DAY_MS + DAY_REFRESH_DELAY_MS;
   }
 
   async refreshCandles() {
     const all = await this.getCandles(this.unit, this.config.market);
-    this.candles = isPriceBased(this.config.strategyId) ? all : closedOnly(all, this.unit, this.now());
+    // 마지막에 당일 형성 중인 일봉까지 포함해 쓴다
+    this.candles = all;
     if (this.candles.length) this.state.lastCandleT = this.candles[this.candles.length - 1].t;
     return this.candles;
   }
@@ -188,12 +197,8 @@ export class BotEngine extends EventTarget {
       this.log('warn', `수수료 정보 조회 실패, 기본값 ${FEE_RATE * 100}% 사용: ${e.message}`);
     }
     await this.refreshCandles();
-    if (this.candles.length < minCandlesFor(this.config.strategyId, this.config.params)) {
+    if (this.candles.length < STRATEGIES[this.config.strategyId].minCandles) {
       this.log('warn', '데이터 부족 — 캔들이 충분히 쌓이면 판정합니다');
-    }
-    // ma/rsi: 시작 시점의 마지막 마감 캔들은 판정 완료로 처리(이미 교차한 상태로 매수하지 않음)
-    if (!isPriceBased(this.config.strategyId) && this.candles.length) {
-      this.state.memo = { ...this.state.memo, lastT: this.candles[this.candles.length - 1].t };
     }
     this.rollDaily();
     this.state.running = true;
@@ -201,7 +206,8 @@ export class BotEngine extends EventTarget {
     this.orderErrors = 0;
     this.scheduleNext();
     const p = this.config.params;
-    this.log('info', `봇 시작 · ${STRATEGIES[this.config.strategyId].name} · ${JSON.stringify(p)}`);
+    const pt = paramsText(p);
+    this.log('info', `봇 시작 · ${STRATEGIES[this.config.strategyId].name}${pt ? ` · ${pt}` : ''}`);
     this.setStatus();
     await this.evaluate('start');
   }
@@ -240,9 +246,6 @@ export class BotEngine extends EventTarget {
       if (!this.state.running) return;
       this.scheduleNext();
       await this.evaluate('candle');
-      // 다음날 자동 청산 타이머는 vb 전용(dip은 보유 기간 제한 없음 — 익절·손절선으로만 청산)
-    } else if (this.config.strategyId === 'vb' && this.state.position && now >= dayStartUtc(this.state.position.enteredAt ?? 0) + DAY_MS) {
-      await this.evaluate('timer');
     }
   }
 
@@ -290,8 +293,6 @@ export class BotEngine extends EventTarget {
         await this.executeSell(risk, price);
         return null;
       }
-      // ma/rsi는 캔들 마감 시에만 전략 판정, 가격 틱에서는 안전장치만(dip/vb는 가격 틱마다 판정)
-      if (!isPriceBased(this.config.strategyId) && (trigger === 'price' || trigger === 'timer')) return null;
       const result = evaluate(this.config.strategyId, {
         candles: this.candles,
         price,
@@ -391,8 +392,7 @@ export class BotEngine extends EventTarget {
       allowPartial: this.allowPartial
     });
     if (!order.ok && order.insufficient) {
-      const noRetry = isPriceBased(this.config.strategyId) ? ' · 오늘은 다시 시도하지 않음' : '';
-      this.log('warn', `잔고 부족 — 다른 슬롯이 먼저 매수했을 수 있음(필요 ${order.need.toLocaleString('ko-KR')}원, 가능 ${order.krw.toLocaleString('ko-KR')}원) · 주문하지 않음${noRetry}`);
+      this.log('warn', `잔고 부족 — 다른 슬롯이 먼저 매수했을 수 있음(필요 ${order.need.toLocaleString('ko-KR')}원, 가능 ${order.krw.toLocaleString('ko-KR')}원) · 주문하지 않음 · 오늘은 다시 시도하지 않음`);
       this.persist();
       return;
     }
@@ -564,6 +564,10 @@ export class BotEngine extends EventTarget {
       price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, pnl, pnlPct: pnl / (pos.cost * fill.qty / pos.qty), dryRun: !!fill.dryRun
     });
     this.emit('fill', fill);
+    if (!this.state.position && this.state.running) {
+      // v2.3: 매도 체결로 포지션이 없어지면 이 종목 봇은 정지한다(다시 사려면 사용자가 직접 시작)
+      this.stop('매도 완료 — 봇 정지', 'info');
+    }
     if (this.limits) {
       // v2: 횟수·손실 한도는 계좌 단위. 도달 처리(신규 매수 중단·슬롯 정리)는 매니저가 한다
       this.limits.recordOrder('sell');

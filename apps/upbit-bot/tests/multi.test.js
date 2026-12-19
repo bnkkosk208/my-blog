@@ -254,17 +254,8 @@ test('9.1-7b 매수·매도 포인트: v1.2.2와 같은 값·방향 규칙, 가�
     assert.equal(slotPointText({ points: held, price: 92000000, strategyId: 'dip', holding: true }), '익절까지 +2.7%');
     assert.equal(slotPointText({ points: held, price: 87000000, strategyId: 'dip', holding: true }), '손절선 도달');
 
-    const vb = tradePoints({ strategyId: 'vb', params: { k: 0.5 }, result: { reason: '목표가 대기', indicators: { target: 101000000 } }, position: null, now });
-    assert.deepEqual(vb, [{ kind: 'buy', label: '매수', price: 101000000 }]);
-    assert.equal(pointGap(vb[0], 101000000, 'vb').hit, true, '돌파 매수선은 올라가서 닿음');
-    const vbHeld = tradePoints({ strategyId: 'vb', params: { k: 0.5 }, result: null, position: pos, now });
-    assert.equal(slotPointText({ points: vbHeld, price: 1, strategyId: 'vb', holding: true }), '09:00 매도');
-
-    const ma = tradePoints({ strategyId: 'ma', params: {}, result: { reason: '골든 구간(교차 대기)' }, position: null, now });
-    assert.deepEqual(ma, [{ kind: 'note', text: '골든 구간(교차 대기)' }]);
-    assert.equal(slotPointText({ points: ma, price: 1, strategyId: 'ma' }), '매수 신호 대기');
-    assert.equal(slotPointText({ points: [], price: 1, strategyId: 'ma', hasData: false }), '-');
-    assert.equal(slotPointText({ points: [], price: 1, strategyId: 'ma', waiting: true }), '판정 대기');
+    assert.equal(slotPointText({ points: [], price: 1, hasData: false }), '-');
+    assert.equal(slotPointText({ points: [], price: 1, waiting: true }), '판정 대기');
     // slot 인자로도 같은 결과
     const slot = defaultSlot('s1', 'KRW-BTC');
     assert.deepEqual(tradePoints({ slot, candles, now }), [{ kind: 'buy', label: '매수 −10%', price: 90000000 }]);
@@ -501,7 +492,11 @@ test('9.1-12 슬롯별 안전장치: A만 손절 −3% → A만 매도 / A 1회 
   await fx.e('s2').evaluate('price');
   assert.equal(fx.e('s1').state.position, null, 'A 손절');
   assert.ok(fx.e('s2').state.position, 'B 유지');
-  // 1회 최대 주문금액
+  // v2.3: 매도 체결 후 A는 정지, B는 계속 실행
+  assert.equal(fx.e('s1').running, false, 'A 매도 후 정지');
+  assert.equal(fx.e('s2').running, true, 'B 계속 실행');
+  // 1회 최대 주문금액(사용자가 A를 다시 시작한 것으로 본다)
+  fx.e('s1').state.running = true;
   fx.e('s1').state.memo = {};
   fx.prices['KRW-BTC'] = 89000000;
   await fx.e('s1').executeBuy('A', 89000000);
@@ -526,8 +521,9 @@ test('9.1-13 마이그레이션 (a) 포지션 그대로·옛 키 유지·migrate
   const s = loadSlotsSettings(st);
   assert.equal(s.slots.length, 1);
   assert.equal(s.slots[0].id, 's1');
-  assert.equal(s.slots[0].strategyId, 'ma');
-  assert.deepEqual(s.slots[0].params.ma, { short: 3, long: 9, unit: 'minutes/15' });
+  // v2.3: v1의 이동평균 슬롯은 같은 로드에서 조정 매수(기본값, 정지)로 정리된다
+  assert.equal(s.slots[0].strategyId, 'dip');
+  assert.deepEqual(s.slots[0].params, { dip: { dropPct: 10, risePct: 5, stopPct: 30 } });
   assert.equal(s.slots[0].safety.maxOrderLive, 30000);
   assert.deepEqual(s.slots[0].safety.stopLoss, { on: true, pct: 4 });
   assert.equal(s.account.dailyMaxOrders, 7, '기존 사용자는 저장값 유지(M4)');
@@ -538,8 +534,10 @@ test('9.1-13 마이그레이션 (a) 포지션 그대로·옛 키 유지·migrate
   assert.deepEqual(b.account.dailyCount, { date: today, count: 3 });
   assert.ok(st.get('settings') && st.get('bot:paper'), '옛 키 유지');
   assert.equal(st.get(MIGRATED_KEY).from, '1.x');
-  assert.match(st.get('logs:paper')[0].msg, /v2로 이전: 슬롯 1개, 보유 포지션 1개 유지/);
-  assert.equal(st.get('logs:paper').length, 2, '옛 로그 유지');
+  assert.match(st.get('logs:paper')[1].msg, /v2로 이전: 슬롯 1개, 보유 포지션 1개 유지/);
+  assert.match(st.get('logs:paper')[0].msg, /^전략 정리\(v2\.3\): KRW-BTC 슬롯의 이동평균 교차 전략을 조정 매수/);
+  assert.deepEqual(b.slots.s1.memo, {}, 'ma memo(lastT)는 버림');
+  assert.equal(st.get('logs:paper').length, 3, '옛 로그 유지');
   const before = JSON.stringify([st.get(SETTINGS_KEY), st.get(botKey('paper')), st.get(botKey('live'))]);
   assert.equal(migrateV1(st).migrated, false);
   loadSlotsSettings(st);
@@ -605,20 +603,20 @@ test('9.1-14 슬롯 규칙: 6번째 추가 거부, 중복 마켓 거부, 보유 
   assert.equal(canChangeMarket(s, 's2', 'KRW-ADA', states).ok, false);
   assert.equal(canChangeMarket(s, 's2', 'KRW-ADA', { live: { s2: { position: { qty: 1 } } } }).ok, false, '다른 모드 보유도 확인');
   assert.equal(canChangeMarket(s, 's3', 'KRW-ADA', states).ok, true);
+  assert.equal(removeSlot({ ...s, slots: [...s.slots] }, 's3', { paper: { s3: { running: true, position: null } }, live: {} }).ok, true, '실행 중이어도 대기(미보유)면 삭제 가능');
   const r = removeSlot(s, 's3', states);
   assert.equal(r.ok, true);
   const added = addSlot(s);
   assert.equal(added.slot.id, 's6', '삭제한 ID는 재사용하지 않음');
-  s.slots[0].strategyId = 'rsi';
-  s.slots[0].params.rsi.period = 9;
+  s.slots[0].params.dip.dropPct = 12.5;
   s.slots[0].invest = { type: 'ratio', amount: 1, ratio: 30 };
   copySlotSettings(s.slots[0], s.slots[1]);
   assert.equal(s.slots[1].market, 'KRW-ETH');
-  assert.equal(s.slots[1].strategyId, 'rsi');
-  assert.equal(s.slots[1].params.rsi.period, 9);
+  assert.equal(s.slots[1].strategyId, 'dip');
+  assert.equal(s.slots[1].params.dip.dropPct, 12.5);
   assert.equal(s.slots[1].invest.ratio, 30);
-  s.slots[1].params.rsi.period = 10;
-  assert.equal(s.slots[0].params.rsi.period, 9, '깊은 복사');
+  s.slots[1].params.dip.dropPct = 15;
+  assert.equal(s.slots[0].params.dip.dropPct, 12.5, '깊은 복사');
 });
 
 test('계좌 요약: 슬롯 마켓은 실시간 가격, 그 외 코인은 평균단가, 가격 없으면 "일부 가격 대기"', () => {

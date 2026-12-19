@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>업비트 자동매매 봇 (모의투자 · 여러 종목)</title>
-  <meta name="description" content="업비트 실시간 시세로 조정 매수·변동성 돌파·이동평균 교차·RSI 전략을 가상 잔고로 돌려 보는 자동매매 봇">
+  <meta name="description" content="업비트 실시간 시세로 조정 매수 전략을 가상 잔고로 돌려 보고 RSI 지수를 함께 보는 자동매매 봇">
   <script>
     // 블로그에 저장된 테마를 먼저 반영해 깜빡임을 줄인다
     try {
@@ -16,33 +16,35 @@
       // 저장소 접근 불가 시 시스템 설정만 따른다
     }
   </script>
-  <link rel="stylesheet" href="./style.css?v=2.2.0">
+  <link rel="stylesheet" href="./style.css?v=2.4.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=2.2.0",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.2.0",
-    "./lib/bot.js": "./lib/bot.js?v=2.2.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=2.2.0",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.2.0",
-    "./lib/candles.js": "./lib/candles.js?v=2.2.0",
-    "./lib/indicators.js": "./lib/indicators.js?v=2.2.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=2.2.0",
-    "./lib/slots.js": "./lib/slots.js?v=2.2.0",
-    "./lib/store.js": "./lib/store.js?v=2.2.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=2.2.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.2.0",
-    "./ui/board.js": "./ui/board.js?v=2.2.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=2.2.0",
-    "./ui/manual-buy.js": "./ui/manual-buy.js?v=2.2.0",
-    "./ui/points.js": "./ui/points.js?v=2.2.0",
-    "./ui/slots.js": "./ui/slots.js?v=2.2.0",
-    "./ui/views.js": "./ui/views.js?v=2.2.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=2.4.0",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.4.0",
+    "./lib/bot.js": "./lib/bot.js?v=2.4.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=2.4.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.4.0",
+    "./lib/candles.js": "./lib/candles.js?v=2.4.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=2.4.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=2.4.0",
+    "./lib/notify-format.js": "./lib/notify-format.js?v=2.4.0",
+    "./lib/slots.js": "./lib/slots.js?v=2.4.0",
+    "./lib/store.js": "./lib/store.js?v=2.4.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=2.4.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.4.0",
+    "./ui/board.js": "./ui/board.js?v=2.4.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=2.4.0",
+    "./ui/manual-buy.js": "./ui/manual-buy.js?v=2.4.0",
+    "./ui/notify.js": "./ui/notify.js?v=2.4.0",
+    "./ui/points.js": "./ui/points.js?v=2.4.0",
+    "./ui/slots.js": "./ui/slots.js?v=2.4.0",
+    "./ui/views.js": "./ui/views.js?v=2.4.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=2.2.0"></script>
+  <script type="module" src="./main.js?v=2.4.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -64,6 +66,13 @@
       <span class="chip warn" id="storage-chip" hidden>저장 안 됨</span>
     </p>
   </header>
+
+  <div id="strategy-banner" class="banner" role="status" hidden>
+    <span>전략 정리(v2.3): 더 이상 제공하지 않는 전략을 쓰던 종목을 <strong>조정 매수(정지 상태)</strong>로 바꿨습니다. 보유분은 그대로이며, 직접 시작해야 감시합니다: <span id="strategy-list"></span></span>
+    <span class="banner-actions">
+      <button type="button" class="btn small" id="strategy-dismiss">닫기</button>
+    </span>
+  </div>
 
   <div id="restore-banner" class="banner" hidden>
     <span>이전에 실행 중이던 슬롯을 <strong>정지 상태로</strong> 복원했습니다: <span id="restore-list"></span></span>
@@ -129,13 +138,7 @@
             <p class="error small" id="market-error" role="alert"></p>
           </div>
           <div class="field">
-            <span class="field-label" id="strategy-label">전략</span>
-            <div class="radio-row" role="radiogroup" aria-labelledby="strategy-label">
-              <label class="radio"><input type="radio" name="strategy" value="dip" checked> 조정 매수</label>
-              <label class="radio"><input type="radio" name="strategy" value="vb"> 변동성 돌파</label>
-              <label class="radio"><input type="radio" name="strategy" value="ma"> 이동평균</label>
-              <label class="radio"><input type="radio" name="strategy" value="rsi"> RSI</label>
-            </div>
+            <span class="field-label" id="strategy-label">전략 · 조정 매수</span>
             <p class="muted small" id="strategy-desc"></p>
           </div>
           <div class="params" id="params"></div>
@@ -194,7 +197,7 @@
         <p class="notice small" id="slot-server-note"></p>
 
         <div class="status-box">
-          <p><span class="muted">상태</span> <strong id="bot-status">정지</strong> <span class="muted small" id="next-eval"></span></p>
+          <p><span class="muted">상태</span> <strong id="bot-status">정지</strong> <span class="bot-rsi" id="bot-rsi" title="RSI(14, 일봉) 참고용 · 45 이하 과매도"><span class="rsi-num num">RSI —</span> <span class="rsi-badge" hidden>과매도</span></span> <span class="muted small" id="next-eval"></span></p>
           <p class="small" id="indicator-line">-</p>
           <p class="muted small" id="queue-wait"></p>
         </div>
@@ -202,7 +205,7 @@
         <h3 class="sub-title">이 종목 보유</h3>
         <div id="account"></div>
         <div class="bot-buttons">
-          <button type="button" class="btn small primary" id="buy-now-btn" disabled>지금 매수</button>
+          <button type="button" class="btn small primary" id="buy-now-btn" disabled>바로매수</button>
           <button type="button" class="btn small" id="sell-all-btn" disabled>보유분 시장가 매도</button>
         </div>
         <p class="muted small" id="buy-now-note"></p>
@@ -231,14 +234,7 @@
           <button type="button" class="btn small" id="csv-btn">CSV 내보내기</button>
         </div>
         <p class="muted small" id="log-empty">로그가 없습니다.</p>
-        <div class="table-wrap">
-          <table class="table cards log-table">
-            <thead>
-              <tr><th>시각</th><th>모드</th><th>구분</th><th>마켓</th><th>가격</th><th>수량</th><th>금액</th><th>수수료</th><th>손익</th><th>내용</th></tr>
-            </thead>
-            <tbody id="log-body"></tbody>
-          </table>
-        </div>
+        <ol class="log-list" id="log-body" aria-label="봇 로그(최신순)"></ol>
       </div>
 
       <div role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden>
@@ -278,9 +274,38 @@
         </div>
         <p class="small muted" id="server-detail"></p>
 
+        <h3 class="sub-title" id="notify-title">카카오톡 매매 알림</h3>
+        <div class="notify-box" id="notify-box" role="group" aria-labelledby="notify-title">
+          <p class="notify-status off" id="notify-status" role="status">○ 확인 중</p>
+          <p class="small muted" id="notify-hint"></p>
+          <div class="notify-ctl">
+            <fieldset class="notify-opts">
+              <legend class="sr-only">알림 설정</legend>
+              <label class="check"><input type="checkbox" id="notify-on"> 알림 켜기</label>
+              <label class="check sub"><input type="checkbox" id="notify-trades" checked disabled> 매수·매도 체결(항상)</label>
+              <label class="check sub"><input type="checkbox" id="notify-paper"> 모의투자도 보내기</label>
+              <label class="check sub"><input type="checkbox" id="notify-alerts"> 봇 오류·신규 매수 중단도 보내기</label>
+            </fieldset>
+            <div class="notify-token" id="notify-token-row" hidden>
+              <label class="sr-only" for="notify-token">로컬 토큰</label>
+              <input class="input" id="notify-token" type="password" placeholder="로컬 토큰(.env의 LOCAL_TOKEN)" autocomplete="off">
+              <button type="button" class="btn small" id="notify-token-btn">확인</button>
+            </div>
+            <div class="bot-buttons">
+              <button type="button" class="btn small" id="notify-connect-btn">카카오 계정 연결</button>
+              <button type="button" class="btn small" id="notify-test-btn">테스트 메시지 보내기</button>
+              <button type="button" class="btn small" id="notify-disconnect-btn">연결 해제</button>
+            </div>
+            <p class="small notify-msg" id="notify-msg" role="status"></p>
+            <p class="small muted notify-recent" id="notify-recent"></p>
+          </div>
+          <p class="small muted">ⓘ 카카오톡 "나와의 채팅"으로 옵니다. 카카오 정책상 소리·푸시 알림은 울리지 않아요.</p>
+          <p class="small muted">ⓘ 체결 내용(종목·가격·수량·금액·손익)이 카카오 서버를 거쳐 내 카톡에 저장됩니다. 설정 방법은 server 폴더 README의 ⑪을 보세요.</p>
+        </div>
+
         <h3 class="sub-title">데이터</h3>
         <p class="small muted">앱 버전 <span id="app-version-2"></span></p>
-        <p class="small muted">설정·모의 계좌·로그·봇 상태는 <strong>이 브라우저에만 저장됨</strong> — 서버나 다른 사람에게 전송되지 않으며, 다른 브라우저·기기와 공유되지 않습니다. API 키는 브라우저에 저장하지 않습니다.</p>
+        <p class="small muted">설정·모의 계좌·로그·봇 상태는 <strong>이 브라우저에만 저장됨</strong> — 서버나 다른 사람에게 전송되지 않으며(카톡 알림을 켜면 체결 내용만 내 PC의 로컬 서버를 거쳐 카카오로 전송), 다른 브라우저·기기와 공유되지 않습니다. API 키는 브라우저에 저장하지 않습니다.</p>
         <div class="bot-buttons">
           <button type="button" class="btn" id="reset-settings-btn">설정 초기화</button>
           <button type="button" class="btn danger" id="clear-data-btn">저장 데이터 전체 삭제</button>
@@ -321,7 +346,7 @@
   </dialog>
 
   <dialog id="buy-dialog" class="dialog buy-dialog" aria-labelledby="buy-title">
-    <h2 id="buy-title">지금 매수</h2>
+    <h2 id="buy-title">바로매수</h2>
     <p class="small" id="buy-price"></p>
     <label class="field" for="buy-krw">
       <span class="field-label">주문금액(원)</span>
