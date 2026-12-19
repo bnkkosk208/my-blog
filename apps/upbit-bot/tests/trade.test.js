@@ -132,6 +132,21 @@ test('6.1-3 startAfter: 매수 뒤 실행 중·보유, 감시 안 함 경고 없
   assert.ok(!f.logs.some((l) => /감시 안 함/.test(l.msg)));
 });
 
+test('Review: startAfter 매수는 체결 뒤·봇 시작 전에 onFilled를 한 번 부른다(화면 "봇 시작 중…" 표시용)', async () => {
+  const f = fixture();
+  const seen = [];
+  const r = await f.manager.manualBuy('s1', { krw: 100000, startAfter: true, onFilled: (x) => seen.push({ ok: x.ok, running: f.e().running, held: !!f.e().state.position }) });
+  assert.equal(r.started, true);
+  assert.deepEqual(seen, [{ ok: true, running: false, held: true }]);
+  const g = fixture();
+  let called = 0;
+  await g.manager.manualBuy('s1', { krw: 100000, onFilled: () => called++ });
+  assert.equal(called, 0, 'startAfter가 없으면 부르지 않음');
+  const h = fixture();
+  const r3 = await h.manager.manualBuy('s1', { krw: 100000, startAfter: true, onFilled: () => { throw new Error('ui'); } });
+  assert.equal(r3.started, true, '콜백 오류가 시작을 막지 않음');
+});
+
 // ---------- 4. 실행 중 슬롯: 같은 틱 자동 매수 신호와 겹침 ----------
 test('6.1-4 실행 중 dip 슬롯 수동 매수: 같은 틱의 자동 매수 신호는 주문하지 않음(매수 1건)', async () => {
   const f = fixture();

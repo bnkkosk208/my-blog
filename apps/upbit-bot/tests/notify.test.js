@@ -57,22 +57,41 @@ test('계좌 요약: 보유 0개면 totalPnlPct=null, 부분 매도 후 cost 비
   assert.equal(a.valueEstimated, false);
 });
 
-test('카드 보유 줄: 매입·평가·손익(− 부호), 가격 없으면 평가 -, DRY-RUN (가상), 1회는 회수 생략', () => {
+test('카드 보유 줄: 매입·평가·손익(− 부호), 평단, 가격 없으면 평가 -, DRY-RUN (가상), 1회는 회수 생략', () => {
   const pos = { market: 'KRW-BTC', qty: 0.000698, cost: 100050, avgPrice: 143250000, buys: 2 };
   const h = holdingView(pos, 143085000, 'KRW-BTC');
   assert.equal(h.costText, '매입 100,050');
   assert.equal(h.valueText, `평가 ${new Intl.NumberFormat('ko-KR').format(Math.round(0.000698 * 143085000))}`);
-  assert.match(h.pnlText, /^−[\d,]+원 −\d+\.\d\d%$/);
+  assert.match(h.pnlText, /^−[\d,]+원 \(−\d+\.\d\d%\)$/);
   assert.equal(h.pnlCls, 'down');
-  assert.equal(h.qtyText, '0.000698 BTC · 2회 매수');
-  assert.match(h.aria, /매입 100,050원, 평가 [\d,]+원, 평가손익 −/);
+  assert.equal(h.avgText, '평단 143,250,000');
+  assert.equal(h.qtyText, '평단 143,250,000 · 0.000698 BTC · 2회 매수');
+  assert.equal(h.realizedText, '');
+  assert.equal(h.empty, false);
+  assert.match(h.aria, /매입 100,050원, 평가 [\d,]+원, 평가손익 −[\d.]+%, 평단 143,250,000원$/);
   const noPrice = holdingView({ ...pos, buys: 1, dryRun: true }, undefined, 'KRW-BTC');
   assert.equal(noPrice.valueText, '평가 -');
   assert.equal(noPrice.pnlText, '-');
-  assert.equal(noPrice.qtyText, '0.000698 BTC (가상)');
+  assert.equal(noPrice.qtyText, '평단 143,250,000 · 0.000698 BTC (가상)');
+  assert.match(noPrice.aria, /평단 143,250,000원/);
   const up = holdingView({ ...pos, cost: 100000, qty: 1 }, 200000, 'KRW-BTC');
-  assert.equal(up.pnlText, '+100,000원 +100.00%');
+  assert.equal(up.pnlText, '+100,000원 (+100.00%)');
   assert.equal(holdingView(null, 1, 'KRW-BTC'), null);
+  assert.equal(holdingView(null, 1, 'KRW-BTC', 0.3), null, '반올림해 0원이면 실현 표시 안 함');
+});
+
+test('카드 보유 줄: 이 종목 실현손익 — 보유 중이면 2줄 끝, 보유 없으면 실현만 한 줄', () => {
+  const pos = { market: 'KRW-BTC', qty: 0.000698, cost: 100050, avgPrice: 143250000, buys: 1 };
+  const h = holdingView(pos, 143085000, 'KRW-BTC', 1234);
+  assert.equal(h.realizedText, '실현 +1,234원');
+  assert.equal(h.realizedCls, 'up');
+  assert.match(h.aria, /, 실현 \+1,234원$/);
+  const only = holdingView(null, 143085000, 'KRW-BTC', -560);
+  assert.equal(only.empty, true);
+  assert.equal(only.realizedText, '실현 −560원');
+  assert.equal(only.realizedCls, 'down');
+  assert.equal(only.costText, '');
+  assert.equal(only.aria, ', 이 종목 실현 −560원');
 });
 
 // ---------- 메시지 형식 ----------

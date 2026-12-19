@@ -10,13 +10,13 @@ import { PaperBroker, LiveBroker, coinOf } from './lib/brokers.js';
 import { BotManager } from './lib/bot-manager.js';
 import { createCandleCache } from './lib/candle-cache.js';
 import {
-  MAX_SLOTS, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
+  MAX_SLOTS_BROWSER, maxSlotsFor, canReturnToBrowser, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
   addSlot, removeSlot, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY, normalizeSettings2
 } from './lib/slots.js';
 import * as V from './ui/views.js';
 import { tradePoints, nearestPoint, cardPointLines, dipPrevClose, dipPriceFromDrop, dipPriceCheck, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
 import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, minPositive } from './ui/manual-buy.js';
-import { renderBoard, renderAccountSummary, renderSlotHolding, holdingView } from './ui/slots.js';
+import { renderBoard, renderAccountSummary, holdingView } from './ui/slots.js';
 import { planCandleLoads, previewBackoff } from './ui/board.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog, verifyToken, CONFIRM_PHRASE } from './ui/live-gate.js';
 import { RemoteManager, createEngineApi } from './ui/remote.js';
@@ -579,7 +579,7 @@ function slotRows() {
     if (app.mode === 'live' && slot.market && !serverAllows(slot)) badges.push({ text: '서버 미허용', cls: 'live' });
     if (info.warning) badges.push({ text: '유의', cls: 'warn' });
     const pos = e?.state.position;
-    const holding = holdingView(pos, t?.price, slot.market);
+    const holding = holdingView(pos, t?.price, slot.market, e?.state.realizedPnl || 0);
     const pnlText = holding?.aria || '';
     // 포인트 도달 알림은 슬롯마다 한 번만(가격이 오가도 반복하지 않음)
     if (pt.near?.hit) {
@@ -620,10 +620,15 @@ function slotRows() {
   });
 }
 
+/** 지금 실행 주체의 최대 종목 수(로컬 서버 실행 10개, 브라우저 실행 5개) */
+function maxSlots() {
+  return maxSlotsFor(app.remote ? 'server' : 'browser');
+}
+
 function renderRows() {
   renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, onBuy: openBuy, tail: addItem });
-  $('slot-count').textContent = `(${settings.slots.length}/${MAX_SLOTS})`;
-  $('add-slot-btn').disabled = !!lockReason() || settings.slots.length >= MAX_SLOTS;
+  $('slot-count').textContent = `(${settings.slots.length}/${maxSlots()})`;
+  $('add-slot-btn').disabled = !!lockReason() || settings.slots.length >= maxSlots();
 }
 
 // 슬롯 행 갱신은 묶어서 초당 최대 2회
@@ -667,7 +672,7 @@ async function toggleSlot(id) {
 }
 
 async function addSlotAction() {
-  const r = addSlot(settings);
+  const r = addSlot(settings, { max: maxSlots() });
   if (!r.ok) {
     await confirmDialog('종목 추가', [r.error], { cancel: false });
     return;
@@ -1094,7 +1099,7 @@ function updateButtons() {
   $('start-all-btn').disabled = locked || app.starting || !settings.slots.some((s) => !engineOf(s.id)?.running);
   $('stop-all-btn').disabled = locked || !anyRunning;
   $('liquidate-btn').disabled = locked || !settings.slots.some((s) => engineOf(s.id)?.state.position);
-  $('add-slot-btn').disabled = locked || settings.slots.length >= MAX_SLOTS;
+  $('add-slot-btn').disabled = locked || settings.slots.length >= maxSlots();
 }
 
 /** 조작을 잠글 이유(없으면 ''): 다른 탭이 실행 중, 서버 엔진에 연결 안 됨 등 */
@@ -1163,19 +1168,31 @@ async function refreshAccount(fetchLive = false) {
     note
   });
   renderHaltBand();
-  const slot = selected();
-  const e = selEngine();
-  const coin = slot.market ? coinOf(slot.market) : '';
-  renderSlotHolding($('account'), {
-    coin,
-    market: slot.market,
-    position: e?.state.position || null,
-    price: app.prices[slot.market],
-    realized: e?.state.realizedPnl || 0,
-    accountQty: balance ? balance.coins?.[coin]?.qty || 0 : null,
-    mode: app.mode
-  });
+  renderAccountDiff();
   updateButtons();
+}
+
+/**
+ * 실거래에서 계좌 실제 잔고와 이 슬롯(봇)이 산 수량이 다를 때만 상태 상자에 한 줄 안내(v2.5, 예전 "계좌 보유(전체)" 칸 대신)
+ * 봇은 슬롯이 산 수량만 매도하므로 원래 갖고 있던 코인이 있으면 알려 준다
+ */
+function renderAccountDiff() {
+  const box = $('acct-diff');
+  if (!box) return;
+  const slot = selected();
+  const bal = app.lastBalance;
+  let text = '';
+  if (app.mode === 'live' && bal && slot.market) {
+    const coin = coinOf(slot.market);
+    const acctQty = bal.coins?.[coin]?.qty || 0;
+    const pos = selEngine()?.state.position;
+    const botQty = pos && !pos.dryRun ? pos.qty : 0;
+    if (Math.abs(acctQty - botQty) > 1e-8) {
+      const q = (n) => new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 8 }).format(n);
+      text = `계좌 보유(전체) ${q(acctQty)} ${coin} · 봇 보유 ${q(botQty)} ${coin} — 봇은 자기가 산 수량만 매도합니다`;
+    }
+  }
+  box.textContent = text;
 }
 
 function renderHaltBand() {
@@ -1527,15 +1544,20 @@ async function openBuy(id) {
   });
 }
 
-async function submitBuy(slot, expectAdd, { krw, startAfter }) {
+async function submitBuy(slot, expectAdd, { krw, startAfter, progress = () => {} }) {
   app.buying = true;
   updateButtons();
   scheduleRows();
   try {
     if (!(await ensureArmed())) return { ok: false, error: '실거래 진입 확인을 취소했습니다' };
-    const r = await manager.manualBuy(slot.id, { krw, expectAdd, expectNew: !expectAdd, startAfter });
-    if (!r.ok) return r;
     const name = slotName(slot);
+    // (Review) 체결 뒤 봇 시작은 캔들 요청을 기다린다 — 브라우저 실행은 Origin 한도(10초 1회) 줄에서 10~20초 걸릴 수 있어 "주문 중…"에 멈춘 것처럼 보였다
+    const onFilled = () => {
+      progress('체결 · 봇 시작 중…');
+      $('start-progress').textContent = `${name} ${expectAdd ? '추가 매수' : '매수'} 체결 · 봇 시작 중(시세 요청 순서를 기다리는 중 — 브라우저 실행은 10~20초 걸릴 수 있어요)`;
+    };
+    const r = await manager.manualBuy(slot.id, { krw, expectAdd, expectNew: !expectAdd, startAfter, onFilled });
+    if (!r.ok) return r;
     const parts = [`${name} ${expectAdd ? '추가 매수' : '매수'} 체결`];
     if (r.started) parts.push('봇 시작');
     if (r.startError) parts.push(`봇 시작 실패(${r.startError}) — 보유 · 감시 안 함`);
@@ -2383,7 +2405,8 @@ function renderRunWhere() {
     const n = manager.runningCount;
     status.textContent = manager.down ? '⚠ 서버 응답 없음' : `● 이 PC 서버에서 실행 중 · ${n}종목 실행`;
     status.className = `run-where-status ${manager.down ? 'warn' : 'ok'}`;
-    V.setText($('run-where-note'), '탭·브라우저를 닫아도 계속돼요(PC가 켜져 있고 절전하지 않는 동안). 카톡 알림도 서버가 직접 보내요.');
+    const over = settings.slots.length > MAX_SLOTS_BROWSER;
+    V.setText($('run-where-note'), `탭·브라우저를 닫아도 계속돼요(PC가 켜져 있고 절전하지 않는 동안). 카톡 알림도 서버가 직접 보내요. 서버 실행은 종목 최대 10개, 브라우저 실행은 5개${over ? ` — 브라우저로 되돌리려면 종목을 ${MAX_SLOTS_BROWSER}개 이하로 줄이세요` : ''}.`);
     btn.textContent = '브라우저로 되돌리기';
     btn.className = 'btn';
     btn.disabled = !!lockReason();
@@ -2474,6 +2497,11 @@ async function moveToServer() {
 
 /** 서버 → 브라우저: 서버 엔진 전체 정지(매도 없음) → 서버 데이터를 이 브라우저에 저장 → 새로고침(정지 상태 + 재개 배너) */
 async function moveToBrowser() {
+  const can = canReturnToBrowser(settings);
+  if (!can.ok) {
+    await confirmDialog('브라우저로 되돌리기', [can.error], { cancel: false });
+    return;
+  }
   const ok = await confirmDialog('브라우저로 되돌리기', [
     '서버 실행을 멈추고 이 브라우저 탭에서 실행하도록 되돌립니다(매도하지 않음).',
     '실행 중이던 종목은 정지 상태로 돌아오고, [재개]를 눌러야 다시 시작해요. 이후에는 탭을 닫으면 멈춰요.'

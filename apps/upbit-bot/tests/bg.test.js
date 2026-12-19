@@ -9,7 +9,7 @@ import net from 'node:net';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { validateParams, evaluate, dipBuyLine, PARAM_SPECS } from '../lib/strategies.js';
-import { validateSlotDetailed, defaultSlot, defaultSettings2, safetyPctOk } from '../lib/slots.js';
+import { validateSlotDetailed, defaultSlot, defaultSettings2, safetyPctOk, addSlot, MAX_SLOTS_SERVER } from '../lib/slots.js';
 import { dipPriceCheck, dipPriceBounds, dipDropFromPrice, dipPriceFromDrop, feeWarning, smallDropNote, pctCommaError } from '../ui/points.js';
 import { notifyPlan } from '../ui/notify.js';
 import { notifyId } from '../lib/notify-format.js';
@@ -582,4 +582,48 @@ test('Review: 원격 보기 탭이 기억한 실거래 확인 문구는 서버�
   assert.equal(m.confirmPhrase, '실거래 시작');
   m.apply(st('b'));
   assert.equal(m.confirmPhrase, '');
+});
+
+test('서버 실행 종목 수: API로 10개까지 추가·11번째 거부, import·PUT 11개 거부, 10개 import 통과', async () => {
+  FakeWS.all = [];
+  const t = await bootServer();
+  try {
+    const imp = await t.call('POST', '/api/engine/import', { mode: 'paper', settings2: browserSettings() });
+    assert.equal(imp.status, 200);
+    for (let i = 2; i <= 10; i++) {
+      const a = await t.call('POST', '/api/engine/slots', {});
+      assert.equal(a.status, 200, `${i}번째 추가`);
+    }
+    const st = await t.call('GET', '/api/engine/state');
+    assert.equal(st.body.settings2.slots.length, 10);
+    const a11 = await t.call('POST', '/api/engine/slots', {});
+    assert.equal(a11.status, 400);
+    assert.match(a11.body.message || a11.body.error || JSON.stringify(a11.body), /최대 10개/);
+
+    const eleven = structuredClone(st.body.settings2);
+    eleven.slots.push(defaultSlot('s99', 'KRW-ETC'));
+    const put = await t.call('PUT', '/api/engine/settings', { settings2: eleven });
+    assert.equal(put.status, 400);
+    assert.match(JSON.stringify(put.body), /1~10개/);
+    const ok10 = await t.call('PUT', '/api/engine/settings', { settings2: st.body.settings2 });
+    assert.equal(ok10.status, 200);
+    assert.equal(ok10.body.settings2.slots.length, 10);
+
+    const imp11 = await t.call('POST', '/api/engine/import', { mode: 'paper', settings2: eleven, force: true });
+    assert.equal(imp11.status, 400);
+    const ten = defaultSettings2();
+    for (let i = 1; i < MAX_SLOTS_SERVER; i++) addSlot(ten, { max: MAX_SLOTS_SERVER });
+    const imp10 = await t.call('POST', '/api/engine/import', { mode: 'paper', settings2: ten, force: true });
+    assert.equal(imp10.status, 200);
+    assert.equal((await t.call('GET', '/api/engine/state')).body.settings2.slots.length, 10);
+
+    // Review: 6개 이상이면 서버도 브라우저로 되돌리기를 거부(엔진은 그대로 서버 실행)
+    const rel = await t.call('POST', '/api/engine/release');
+    assert.equal(rel.status, 409);
+    assert.equal(rel.body.code, 'too_many_slots');
+    assert.match(rel.body.message, /5개 이하로 줄인 뒤/);
+    assert.equal((await t.call('GET', '/api/engine/state')).body.owner, 'server');
+  } finally {
+    await t.close();
+  }
 });

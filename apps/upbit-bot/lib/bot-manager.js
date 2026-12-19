@@ -2,9 +2,8 @@
 import { BotEngine } from './bot.js';
 import { kstDateKey } from './candles.js';
 import { coinOf } from './brokers.js';
-import { MAX_SLOTS, slotConfig, freshSlotState, freshAccountState } from './slots.js';
+import { MAX_SLOTS_SERVER, slotConfig, freshSlotState, freshAccountState } from './slots.js';
 
-export { MAX_SLOTS };
 
 function makeEvent(type, detail) {
   const e = new Event(type);
@@ -202,7 +201,7 @@ export class BotManager extends EventTarget {
    * @param {(obj)=>void} o.save
    * @param {()=>object} o.getAccountSettings { dailyMaxOrders, dailyLossLimit }
    */
-  constructor({ mode = 'paper', broker, getCandles, getPrice, now = () => Date.now(), load = () => null, save = () => {}, getAccountSettings, maxSlots = MAX_SLOTS, saveDebounceMs = 250, allowPartial = false }) {
+  constructor({ mode = 'paper', broker, getCandles, getPrice, now = () => Date.now(), load = () => null, save = () => {}, getAccountSettings, maxSlots = MAX_SLOTS_SERVER, saveDebounceMs = 250, allowPartial = false }) {
     super();
     this.mode = mode;
     this.broker = broker;
@@ -420,9 +419,10 @@ export class BotManager extends EventTarget {
   /**
    * 지금 매수 / 추가 매수(v2.2, 수동). 정지 슬롯이면 최신 설정으로 엔진을 맞춘 뒤 현재가 시장가로 산다
    * startAfter: 정지 슬롯이면 매수 뒤 이 슬롯을 시작(익절·손절 감시). 시작에 실패해도 포지션은 그대로 둔다
+   * onFilled(Review v2.5): 체결 뒤 봇 시작(캔들 요청 — 브라우저는 Origin 한도로 10초 넘게 걸릴 수 있음) 전에 한 번 부른다(화면 진행 표시용)
    * @returns {Promise<{ok, error?, fill?, position?, started?, startError?}>}
    */
-  async manualBuy(id, { krw, expectAdd = false, expectNew = false, startAfter = false } = {}) {
+  async manualBuy(id, { krw, expectAdd = false, expectNew = false, startAfter = false, onFilled = null } = {}) {
     const slot = this.slotOf(id);
     const e = this.engines.get(id);
     if (!slot || !e) return { ok: false, error: '슬롯이 없습니다' };
@@ -430,6 +430,11 @@ export class BotManager extends EventTarget {
     const willStart = !!startAfter && !e.running;
     const r = await e.manualBuy({ krw, expectAdd, expectNew, willStart });
     if (r.ok && willStart && !e.running) {
+      try {
+        onFilled?.(r);
+      } catch (err) {
+        // 화면 표시용 콜백 오류는 시작을 막지 않는다
+      }
       try {
         await this.start(id);
         r.started = true;

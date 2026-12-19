@@ -11,7 +11,7 @@ import { createCandleCache } from '../lib/candle-cache.js';
 import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker, LiveBroker } from '../lib/brokers.js';
 import {
-  SETTINGS_KEY, MAX_SLOTS, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState
+  SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser
 } from '../lib/slots.js';
 import { kstStamp, clampText } from '../lib/notify-format.js';
 import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
@@ -103,6 +103,9 @@ export function createEngineHost({
   let liveBalanceBusy = false;
   let startedAt = null;
   let starting = false;
+  // 업비트가 Origin 한도(10초 1회)를 걸었는지, 종목이 많아 느려질 수 있다는 경고를 이미 남겼는지(서버 켜진 동안 한 번)
+  let originLimited = false;
+  let slowWarned = false;
 
   function loadSettings() {
     const s = normalizeSettings2(store.get(SETTINGS_KEY));
@@ -238,7 +241,11 @@ export function createEngineHost({
       fetchImpl,
       minIntervalMs: 0,
       originGuard: true,
-      onOriginLimit: () => log('경고: 업비트가 이 서버의 시세 요청에 Origin 한도(10초 1회)를 적용했습니다 — 요청 간격을 10.5초로 늘립니다')
+      onOriginLimit: () => {
+        log('경고: 업비트가 이 서버의 시세 요청에 Origin 한도(10초 1회)를 적용했습니다 — 요청 간격을 10.5초로 늘립니다');
+        originLimited = true;
+        warnSlowIfMany();
+      }
     });
     cache = createCandleCache({ fetchCandles: (unit, market, opts) => client.getCandles(unit, market, 200, undefined, opts), now });
     liveBalance = null;
@@ -396,7 +403,7 @@ export function createEngineHost({
     const mode = b.mode;
     if (!MODES.includes(mode)) return bad(400, 'validation_error', 'mode는 paper 또는 live');
     const raw = b.settings2;
-    if (!isObj(raw) || !Array.isArray(raw.slots) || raw.slots.length < 1 || raw.slots.length > MAX_SLOTS) return bad(400, 'validation_error', `종목은 1~${MAX_SLOTS}개여야 합니다`);
+    if (!isObj(raw) || !Array.isArray(raw.slots) || raw.slots.length < 1 || raw.slots.length > MAX_SLOTS_SERVER) return bad(400, 'validation_error', `종목은 1~${MAX_SLOTS_SERVER}개여야 합니다`);
     const s2 = normalizeSettings2(raw);
     if (!s2 || !s2.slots.length) return bad(400, 'validation_error', '설정 형식 오류');
     if (s2.slots.some((s) => !MARKET_RE.test(s.market))) return bad(400, 'validation_error', '마켓 형식 오류');
@@ -463,6 +470,9 @@ export function createEngineHost({
 
   async function doRelease() {
     if (meta.owner !== 'server' || !manager) return ok({ owner: 'none', data: exportData() });
+    // (Review) 브라우저 실행은 5개까지 — 화면에서 막지만 옛 탭·직접 호출로 6개 이상이 브라우저로 넘어가 한꺼번에 돌지 않게 서버도 거부
+    const can = canReturnToBrowser(settings);
+    if (!can.ok) return bad(409, 'too_many_slots', can.error);
     const running = settings.slots.filter((s) => manager.get(s.id)?.running).map((s) => s.id);
     manager.stopAll('서버 실행 종료 — 브라우저로 되돌림(보유분은 그대로)');
     manager.flush();
@@ -488,6 +498,15 @@ export function createEngineHost({
     return { [manager.mode]: manager.states(), [manager.mode === 'paper' ? 'live' : 'paper']: otherStates() };
   }
 
+  /** Origin 한도(10.5초 간격)에서 종목이 브라우저 한도(5개)보다 많으면 시세·캔들 갱신이 느려질 수 있다고 한 번 알린다 */
+  function warnSlowIfMany() {
+    if (!originLimited || slowWarned || !settings || settings.slots.length <= MAX_SLOTS_BROWSER) return;
+    slowWarned = true;
+    const msg = `업비트 Origin 한도(10초 1회)가 걸려 있어 종목 ${settings.slots.length}개면 시세·캔들 갱신이 느려질 수 있어요(5개 이하 권장)`;
+    log(`경고: ${msg}`);
+    addLog({ at: now(), mode: meta.mode, kind: 'warn', market: '', msg });
+  }
+
   function applySettings(next) {
     settings = next;
     settings.notify = normalizeNotifySettings(settings.notify);
@@ -495,6 +514,7 @@ export function createEngineHost({
     manager.sync(settings.slots);
     if (manager.broker.kind === 'paper' && settings.slippage >= 0 && settings.slippage <= 0.5) manager.broker.slippage = settings.slippage / 100;
     updateFeed();
+    warnSlowIfMany();
   }
 
   function forgetOther(id) {
@@ -508,7 +528,7 @@ export function createEngineHost({
 
   async function putSettings(b) {
     const raw = b?.settings2;
-    if (!isObj(raw) || !Array.isArray(raw.slots) || raw.slots.length < 1 || raw.slots.length > MAX_SLOTS) return bad(400, 'validation_error', `종목은 1~${MAX_SLOTS}개여야 합니다`);
+    if (!isObj(raw) || !Array.isArray(raw.slots) || raw.slots.length < 1 || raw.slots.length > MAX_SLOTS_SERVER) return bad(400, 'validation_error', `종목은 1~${MAX_SLOTS_SERVER}개여야 합니다`);
     const next = normalizeSettings2(raw);
     if (!next || !next.slots.length) return bad(400, 'validation_error', '설정 형식 오류');
     if (new Set(next.slots.map((s) => s.market).filter(Boolean)).size !== next.slots.filter((s) => s.market).length) return bad(400, 'validation_error', '같은 마켓을 두 슬롯에 쓸 수 없습니다');
@@ -530,7 +550,7 @@ export function createEngineHost({
 
   async function addSlotApi(b) {
     const next = structuredClone(settings);
-    const r = addSlot(next, { market: typeof b?.market === 'string' && MARKET_RE.test(b.market) ? b.market : undefined });
+    const r = addSlot(next, { market: typeof b?.market === 'string' && MARKET_RE.test(b.market) ? b.market : undefined, max: MAX_SLOTS_SERVER });
     if (!r.ok) return bad(400, 'validation_error', r.error);
     next.selectedSlotId = r.slot.id;
     applySettings(next);

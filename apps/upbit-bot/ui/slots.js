@@ -5,36 +5,47 @@ import { coinOf } from '../lib/brokers.js';
 const minus = (t) => String(t).replace(/^-/, '−');
 
 /**
- * 종목 카드 보유 줄 글자(v2.4). 매입 = pos.cost(매수 수수료 포함), 평가 = 수량 × 현재가(매도 수수료 차감 전)
+ * 종목 카드 보유 줄 글자(v2.5). 매입 = pos.cost(매수 수수료 포함), 평가 = 수량 × 현재가(매도 수수료 차감 전)
+ * 1줄: 매입·평가 + 오른쪽 손익, 2줄: 평단·수량·매수 횟수(+ 이 종목 실현손익이 0이 아니면 "실현 …")
+ * 보유가 없고 실현손익만 있으면 { empty: true, realizedText }만(카드에 한 줄). 둘 다 없으면 null
  * 현재가가 없으면 평가·손익은 '-'. aria는 카드 aria-label에 붙일 문구
  */
-export function holdingView(pos, price, market) {
-  if (!pos || !(pos.qty > 0)) return null;
+export function holdingView(pos, price, market, realized = 0) {
+  const r = Number.isFinite(realized) && Math.round(realized) !== 0 ? realized : 0;
+  const realizedText = r ? `실현 ${minus(fmtSignedKrw(r))}` : '';
+  const realizedCls = r ? trendClass(r) : '';
+  if (!pos || !(pos.qty > 0)) {
+    if (!r) return null;
+    return { empty: true, costText: '', valueText: '', pnlText: '', pnlCls: '', avgText: '', qtyText: '', realizedText, realizedCls, aria: `, 이 종목 ${realizedText}` };
+  }
   const coin = coinOf(pos.market || market);
   const buys = pos.buys || 1;
-  const qtyText = `${fmtQty(pos.qty)} ${coin}${buys >= 2 ? ` · ${buys}회 매수` : ''}${pos.dryRun ? ' (가상)' : ''}`;
+  const avgText = `평단 ${fmtPrice(pos.avgPrice)}`;
+  const qtyText = `${avgText} · ${fmtQty(pos.qty)} ${coin}${buys >= 2 ? ` · ${buys}회 매수` : ''}${pos.dryRun ? ' (가상)' : ''}`;
   const cost = pos.cost > 0 ? pos.cost : null;
   const costText = `매입 ${fmtKrw(cost, false)}`;
+  const avgAria = `, 평단 ${fmtPrice(pos.avgPrice)}원`;
+  const realAria = r ? `, ${realizedText}` : '';
+  const base = { empty: false, costText, avgText, qtyText, realizedText, realizedCls };
   if (!(price > 0) || cost == null) {
-    return { costText, valueText: '평가 -', pnlText: '-', pnlCls: '', qtyText, aria: `, 매입 ${fmtKrw(cost)}, 평가 -` };
+    return { ...base, valueText: '평가 -', pnlText: '-', pnlCls: '', aria: `, 매입 ${fmtKrw(cost)}, 평가 -${avgAria}${realAria}` };
   }
   const value = pos.qty * price;
   const pnl = value - cost;
   const pct = pnl / cost;
   return {
-    costText,
+    ...base,
     valueText: `평가 ${fmtKrw(value, false)}`,
-    pnlText: `${minus(fmtSignedKrw(pnl))} ${minus(fmtPct(pct))}`,
+    pnlText: `${minus(fmtSignedKrw(pnl))} (${minus(fmtPct(pct))})`,
     pnlCls: trendClass(pnl),
-    qtyText,
-    aria: `, 매입 ${fmtKrw(cost)}, 평가 ${fmtKrw(value)}, 평가손익 ${minus(fmtPct(pct))}`
+    aria: `, 매입 ${fmtKrw(cost)}, 평가 ${fmtKrw(value)}, 평가손익 ${minus(fmtPct(pct))}${avgAria}${realAria}`
   };
 }
 
 /**
  * 종목 보드. 같은 슬롯 구성이면 카드를 다시 만들지 않고 바뀐 글자만 바꾼다(포커스 유지, 초당 최대 2회 호출)
  * cards: [{ id, name, code, price, changeRate, volumeText, rsi:{text, oversold}, status, statusCls,
- *   point:{state, text, lines:[{kind,name,price,gapText,hit}]}, holding:{costText, valueText, pnlText, pnlCls, qtyText}|null,
+ *   point:{state, text, lines:[{kind,name,price,gapText,hit}]}, holding: holdingView() 결과|null,
  *   badges:[{text,cls}], running, toggleDisabled, toggleTitle, buyLabel, buyDisabled, buyTitle, selected, ariaLabel }]
  * tail: 보드 끝 칸(＋ 종목 추가). 카드를 다시 만들 때도 맨 끝에 둔다
  */
@@ -158,23 +169,28 @@ function updateCard(li, r) {
   const hold = li.querySelector('.card-hold');
   if (r.holding) {
     // (Review) 여기서 글자를 비우면 두 번째 갱신부터 수량·평가손익이 지워지므로 서명이 바뀔 때만 다시 만든다
-    // v2.4: 1줄째 "매입 … · 평가 …" + 오른쪽 손익, 2줄째 작게 수량·매수 횟수. 숫자 덩어리는 줄바꿈으로 쪼개지지 않는다
+    // v2.5: 1줄째 "매입 … · 평가 …" + 오른쪽 손익, 2줄째 작게 평단·수량·매수 횟수(+ 실현). 숫자 덩어리는 줄바꿈으로 쪼개지지 않는다
     const h = r.holding;
-    const sig = `${h.costText}|${h.valueText}|${h.pnlText}|${h.pnlCls}|${h.qtyText}`;
+    const sig = `${h.empty ? 'e' : ''}|${h.costText}|${h.valueText}|${h.pnlText}|${h.pnlCls}|${h.qtyText}|${h.realizedText}|${h.realizedCls}`;
     if (hold.dataset.s !== sig) {
       hold.dataset.s = sig;
       clear(hold);
-      hold.append(
-        el('span', { class: 'hold-main' }, [
-          el('span', { class: 'hold-amt' }, [
-            el('span', { class: 'hold-cost', text: h.costText }),
-            el('span', { class: 'hold-sep', text: '·', 'aria-hidden': 'true' }),
-            el('span', { class: 'hold-value', text: h.valueText })
+      const real = h.realizedText ? el('span', { class: `hold-real ${h.realizedCls || ''}`.trim(), text: h.realizedText }) : null;
+      if (h.empty) {
+        hold.append(el('span', { class: 'hold-sub' }, [real]));
+      } else {
+        hold.append(
+          el('span', { class: 'hold-main' }, [
+            el('span', { class: 'hold-amt' }, [
+              el('span', { class: 'hold-cost', text: h.costText }),
+              el('span', { class: 'hold-sep', text: '·', 'aria-hidden': 'true' }),
+              el('span', { class: 'hold-value', text: h.valueText })
+            ]),
+            el('span', { class: `hold-pnl ${h.pnlCls || ''}`.trim(), text: h.pnlText })
           ]),
-          el('span', { class: `hold-pnl ${h.pnlCls || ''}`.trim(), text: h.pnlText })
-        ]),
-        el('span', { class: 'hold-qty muted', text: h.qtyText })
-      );
+          el('span', { class: 'hold-sub' }, [el('span', { class: 'hold-qty muted', text: h.qtyText }), real].filter(Boolean))
+        );
+      }
     }
     hold.hidden = false;
   } else {
@@ -267,35 +283,4 @@ export function renderAccountSummary(container, s) {
     ])
   ]));
   if (s.note) container.append(el('p', { class: 'muted small acct-note', text: s.note }));
-}
-
-/**
- * 선택 슬롯의 보유·평가손익(봇 탭)
- * h: { coin, market, position, price, realized, accountQty, mode }
- */
-export function renderSlotHolding(container, h) {
-  clear(container);
-  const pos = h.position;
-  const row = (label, value, cls) => el('div', { class: 'stat' }, [el('dt', { text: label }), el('dd', { class: cls || '', text: value })]);
-  const value = pos && h.price > 0 ? pos.qty * h.price : null;
-  const pnl = value != null && pos.cost > 0 ? value - pos.cost : null;
-  container.append(el('dl', { class: 'stats' }, [
-    row('봇 보유 수량', pos ? `${fmtQtyShort(pos.qty)} ${h.coin}${pos.dryRun ? ' (DRY-RUN 가상)' : ''}` : `0 ${h.coin}`),
-    row('평균 매수가', pos ? fmtPrice(pos.avgPrice) : '-'),
-    row('매입금액(수수료 포함)', pos && pos.cost > 0 ? fmtKrw(pos.cost) : '-'),
-    row('평가금액', value != null ? fmtKrw(value) : '-'),
-    row('평가손익', pnl != null ? `${fmtSignedKrw(pnl)} (${fmtPct(pnl / pos.cost)})` : '-', pnl != null ? trendClass(pnl) : ''),
-    row('매수 횟수', pos ? `${pos.buys || 1}회` : '-'),
-    row('이 종목 실현손익', fmtSignedKrw(h.realized || 0), trendClass(h.realized || 0)),
-    row('계좌 보유(전체)', h.accountQty != null ? `${fmtQtyShort(h.accountQty)} ${h.coin}` : '-')
-  ]));
-  if (pos) container.append(el('p', { class: 'muted small', text: '매입금액은 수수료 포함 · 업비트 앱과 수수료만큼 다를 수 있어요' }));
-  if (h.mode === 'live') {
-    container.append(el('p', { class: 'muted small', text: '봇은 이 슬롯이 산 수량만 매도합니다. 원래 갖고 있던 코인은 "계좌 보유(전체)"에만 보입니다.' }));
-  }
-}
-
-function fmtQtyShort(q) {
-  if (!Number.isFinite(q)) return '-';
-  return new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 8 }).format(q);
 }

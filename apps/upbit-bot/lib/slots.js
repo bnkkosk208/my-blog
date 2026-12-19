@@ -2,14 +2,31 @@
 import { STRATEGIES, validateParams } from './strategies.js';
 import { MIN_ORDER_KRW } from './market-rules.js';
 
-export const MAX_SLOTS = 5;
+// 종목 수 한도: 브라우저 실행은 업비트 Origin 한도(10초 1회) 때문에 5개, 로컬 서버 실행은 10개
+export const MAX_SLOTS_BROWSER = 5;
+export const MAX_SLOTS_SERVER = 10;
+/** 실행 주체별 최대 종목 수. runner: 'server' | 'browser' */
+export function maxSlotsFor(runner) {
+  return runner === 'server' ? MAX_SLOTS_SERVER : MAX_SLOTS_BROWSER;
+}
+/** 서버 → 브라우저 되돌리기 가능 여부: 브라우저 한도(5개)를 넘으면 거부 */
+export function canReturnToBrowser(settings) {
+  const n = settings?.slots?.length || 0;
+  if (n > MAX_SLOTS_BROWSER) {
+    return {
+      ok: false,
+      error: `지금 종목이 ${n}개예요. 브라우저 실행은 최대 ${MAX_SLOTS_BROWSER}개까지라 되돌릴 수 없어요. 종목을 ${MAX_SLOTS_BROWSER}개 이하로 줄인 뒤 되돌리세요(보유 중인 종목은 먼저 매도해야 삭제할 수 있어요).`
+    };
+  }
+  return { ok: true };
+}
 export const SETTINGS_KEY = 'settings2';
 export const MIGRATED_KEY = 'migrated2';
 // v2.3 전략 정리 배너(닫을 때까지 유지)
 export const STRATEGY_NOTICE_KEY = 'notice:strategy23';
 export const botKey = (mode) => `bot2:${mode}`;
 // 슬롯 추가 때 아직 안 쓰인 첫 마켓을 고르는 순서
-export const DEFAULT_MARKETS = ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-DOGE', 'KRW-ADA'];
+export const DEFAULT_MARKETS = ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-DOGE', 'KRW-ADA', 'KRW-AVAX', 'KRW-LINK', 'KRW-DOT', 'KRW-TRX', 'KRW-BCH'];
 export const NEW_USER_DAILY_MAX = 20; // 결정 M4: 새 사용자 20회, 기존 사용자는 이전된 값
 export const V1_DAILY_MAX = 10;
 const MARKET_RE = /^KRW-[A-Z0-9]{1,15}$/;
@@ -81,7 +98,8 @@ export function normalizeSettings2(raw) {
   const slots = [];
   for (const s of Array.isArray(raw.slots) ? raw.slots : []) {
     const n = normalizeSlot(s);
-    if (seen.has(n.id) || slots.length >= MAX_SLOTS) continue;
+    // 저장값은 실행 주체와 상관없이 서버 한도(10개)까지 그대로 둔다(브라우저 한도는 추가·되돌리기에서 막는다)
+    if (seen.has(n.id) || slots.length >= MAX_SLOTS_SERVER) continue;
     seen.add(n.id);
     slots.push(n);
   }
@@ -154,9 +172,12 @@ export function firstFreeMarket(slots, candidates = DEFAULT_MARKETS) {
   return candidates.find((m) => !used.has(m)) || '';
 }
 
-/** 슬롯 추가(설정 객체를 바꾼다). 5개 이상이면 거부 */
-export function addSlot(settings, { market } = {}) {
-  if (settings.slots.length >= MAX_SLOTS) return { ok: false, error: `종목은 최대 ${MAX_SLOTS}개까지 추가할 수 있습니다` };
+/** 슬롯 추가(설정 객체를 바꾼다). max개(기본: 브라우저 5개, 서버 실행은 10개) 이상이면 거부 */
+export function addSlot(settings, { market, max = MAX_SLOTS_BROWSER } = {}) {
+  if (settings.slots.length >= max) {
+    const why = max < MAX_SLOTS_SERVER ? ` (브라우저 실행 기준 · 로컬 서버에서 실행하면 ${MAX_SLOTS_SERVER}개까지)` : '';
+    return { ok: false, error: `종목은 최대 ${max}개까지 추가할 수 있습니다${why}` };
+  }
   const m = market || firstFreeMarket(settings.slots);
   if (m && settings.slots.some((s) => s.market === m)) return { ok: false, error: `${m}은(는) 다른 슬롯에서 쓰고 있습니다` };
   const id = `s${settings.nextSlotNo}`;
@@ -317,7 +338,7 @@ export function planMigration({ oldSettings = null, oldBot = {}, existingUser } 
         if (pm !== s1.market) {
           // M1 수정 전 데이터: 다른 마켓 포지션은 그 마켓 슬롯으로 옮긴다(정지 상태)
           let slot = settings2.slots.find((s) => s.market === pm);
-          if (!slot && settings2.slots.length < MAX_SLOTS) {
+          if (!slot && settings2.slots.length < MAX_SLOTS_BROWSER) {
             slot = { ...structuredClone(s1), id: `s${settings2.nextSlotNo}`, market: pm };
             settings2.nextSlotNo += 1;
             settings2.slots.push(slot);
