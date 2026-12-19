@@ -815,6 +815,17 @@ function fillForm() {
   $('tp-on').checked = !!s.takeProfit.on;
   $('tp-pct').value = String(s.takeProfit.pct);
   validateForm();
+  renderSafetySum();
+}
+
+// 접힌 "이 종목 안전장치" 줄에 지금 켜진 값을 요약해 보여 준다(펼치지 않아도 알 수 있게)
+function renderSafetySum() {
+  const s = selected()?.safety;
+  if (!s) return;
+  const parts = [];
+  parts.push(s.stopLoss.on ? `손절 −${s.stopLoss.pct}%` : '손절 끔');
+  parts.push(s.takeProfit.on ? `익절 +${s.takeProfit.pct}%` : '익절 끔');
+  V.setText($('safety-sum'), parts.join(' · '));
 }
 
 const PARAM_SHORT = { dropPct: '매수 하락(%)', risePct: '익절(%)', stopPct: '손절(%)' };
@@ -939,6 +950,7 @@ function syncDipPriceField(force = false) {
 // 편집 값 저장 + 정지 엔진 설정 갱신(실행 중 슬롯은 폼이 잠겨 있다)
 function onSlotEdited() {
   saveSettings();
+  renderSafetySum();
   if (!selEngine()?.running) manager.sync(settings.slots);
   validateForm();
   scheduleRows();
