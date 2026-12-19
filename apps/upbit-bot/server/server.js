@@ -9,9 +9,11 @@ import { loadEnv, setEnvValue } from './env.js';
 import { buildQuery, makeJwt, decodeJwtUnsigned } from './upbit-auth.js';
 import { createLedger, toUnits, fromUnits } from './ledger.js';
 import { createKakao, sanitizeText, ID_RE as NOTIFY_ID_RE } from './kakao.js';
+import { createEngineHost } from './engine-host.js';
 
-export const VERSION = '1.1.0';
-export const FEATURES = ['notify'];
+export const VERSION = '1.2.0';
+// v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속)
+export const FEATURES = ['notify', 'engine'];
 // 공식 문서 확인 필요(spec 11장 5번): 미체결 조회 경로, 주문 엔드포인트
 const UPBIT_API = 'https://api.upbit.com';
 const OPEN_ORDERS_PATH = '/v1/orders/open';
@@ -20,6 +22,9 @@ const API_KEYS_PATH = '/v1/api_keys';
 const KEY_EXPIRE_WARN_DAYS = 14;
 const MIN_ORDER_KRW = 5000;
 const MAX_BODY = 4 * 1024;
+// v2.5 서버 실행으로 옮길 때 설정·봇 상태·모의 계좌·로그(최근 500건)를 한 번에 보낸다
+const ENGINE_MAX_BODY = 1024 * 1024;
+const REQUEST_ID_MS = 30 * 1000;
 const UPSTREAM_TIMEOUT_MS = 10000;
 const TOKEN_MAX_FAIL = 5;
 const TOKEN_LOCK_MS = 60 * 1000;
@@ -98,7 +103,14 @@ export function createApp(config, {
   now = () => Date.now(),
   pollMs = 1000,
   pollMax = 15,
-  sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  // v2.5 서버 엔진(기본: 장부와 같은 폴더의 engine.json)
+  engineFile = path.join(path.dirname(ledgerFile), 'engine.json'),
+  publicFetch = fetchImpl,
+  WebSocketImpl = globalThis.WebSocket || null,
+  engineTickMs = 1000,
+  enginePollMs,
+  kakaoImpl = null
 } = {}) {
   const hosts = new Set([`127.0.0.1:${config.port}`, `localhost:${config.port}`]);
   const sameOrigins = new Set([...hosts].map((h) => `http://${h}`));
@@ -119,6 +131,30 @@ export function createApp(config, {
     timeoutMs: UPSTREAM_TIMEOUT_MS,
     log
   });
+  const notifier = kakaoImpl || kakao;
+  // v2.5 서버 엔진. 루프백 주문은 X-Engine-Key(서버 시작 때 무작위, 메모리에만)로 서버 엔진 요청임을 알린다
+  const engineKey = crypto.randomBytes(24).toString('base64url');
+  const engineKeyDigest = digest(engineKey);
+  const engine = createEngineHost({
+    file: engineFile,
+    fetchImpl: publicFetch,
+    WebSocketImpl,
+    kakao: notifier,
+    getLiveBase: () => `http://127.0.0.1:${config.port}`,
+    localToken: config.localToken,
+    engineKey,
+    serverInfo: { keyConfigured: config.keyConfigured, allowedMarkets: config.allowedMarkets, dryRun: config.dryRun },
+    now,
+    log,
+    tickMs: engineTickMs,
+    ...(enginePollMs ? { pollMs: enginePollMs } : {}),
+    version: VERSION
+  });
+  const requestIds = new Map(); // requestId → { at, promise } (같은 조작 중복 클릭 30초)
+  const fromEngine = (req) => {
+    const k = req.headers['x-engine-key'];
+    return typeof k === 'string' && !!k && crypto.timingSafeEqual(digest(k), engineKeyDigest);
+  };
 
   function send(res, status, body, headers = {}) {
     const data = JSON.stringify(body);
@@ -162,14 +198,14 @@ export function createApp(config, {
     return 'bad';
   }
 
-  function readBody(req) {
+  function readBody(req, limit = MAX_BODY) {
     return new Promise((resolve, reject) => {
       let size = 0;
       let chunks = [];
       req.on('data', (c) => {
         if (!chunks) return; // 한도 초과 후에는 버리면서 끝까지 읽는다
         size += c.length;
-        if (size > MAX_BODY) {
+        if (size > limit) {
           chunks = null;
           reject(Object.assign(new Error('too_large'), { status: 413 }));
           return;
@@ -359,6 +395,8 @@ export function createApp(config, {
 
     const route = `${req.method} ${url.pathname}`;
     if (route === 'GET /api/session') return send(res, 200, { ok: true, dryRun: config.dryRun }, cors);
+    // v2.5 서버 엔진: 키가 없어도(모의) 쓸 수 있도록 키 검사보다 앞에서. 같은 출처(localhost 화면)에서만
+    if (url.pathname.startsWith('/api/engine/')) return handleEngine(req, res, url);
     // v2.4 카톡 알림: 업비트 키가 없어도(모의투자) 쓸 수 있도록 키 검사보다 앞에서 처리
     if (url.pathname.startsWith('/api/notify/')) return handleNotify(req, res, route, cors);
     if (!config.keyConfigured) return fail(res, 503, 'key_not_configured', '.env에 API 키가 설정되지 않았습니다', cors);
@@ -372,6 +410,7 @@ export function createApp(config, {
       if (!MARKET_RE.test(market || '')) return fail(res, 400, 'validation_error', 'market 형식 오류', cors);
       out = await upbit('GET', '/v1/orders/chance', { market });
     } else if (route === 'GET /api/order' || route === 'DELETE /api/order') {
+      if (req.method === 'DELETE' && engine.owner === 'server' && !fromEngine(req)) return fail(res, 409, 'engine_owner', '서버 엔진 실행 중 — 주문 취소는 서버 엔진만 합니다', cors);
       const uuid = q.get('uuid');
       if (!UUID_RE.test(uuid || '')) return fail(res, 400, 'validation_error', 'uuid 형식 오류', cors);
       out = await upbit(req.method, '/v1/order', { uuid }, { dry: req.method === 'DELETE' && config.dryRun });
@@ -383,6 +422,8 @@ export function createApp(config, {
     } else if (route === 'GET /api/positions') {
       return send(res, 200, { ok: true, dryRun: config.dryRun, ...ledger.snapshot() }, cors);
     } else if (route === 'POST /api/orders') {
+      // 이중 실행 방지: 서버 엔진이 실행 주체인 동안 브라우저(옛 화면 등)의 주문은 받지 않는다
+      if (engine.owner === 'server' && !fromEngine(req)) return fail(res, 409, 'engine_owner', '서버 엔진 실행 중 — 브라우저 주문은 받지 않습니다', cors);
       if (!String(req.headers['content-type'] || '').startsWith('application/json')) {
         return fail(res, 415, 'validation_error', 'Content-Type: application/json만 허용합니다', cors);
       }
@@ -417,6 +458,39 @@ export function createApp(config, {
       else fail(res, 400, 'validation_error', 'JSON 형식 오류', cors);
       return undefined;
     }
+  }
+
+  // v2.5 /api/engine/* — 토큰 검사 뒤. 블로그(Pages) 출처는 막고 같은 출처(localhost:포트)나 Origin 없는 요청만
+  async function handleEngine(req, res, url) {
+    const origin = req.headers.origin;
+    if (origin && !sameOrigins.has(origin)) return fail(res, 403, 'bad_origin', '서버 실행은 이 PC의 http://localhost 화면에서만 조작할 수 있습니다');
+    let body = null;
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const len = Number(req.headers['content-length'] || 0);
+      if (len === 0 && !req.headers['transfer-encoding']) {
+        body = {};
+      } else {
+        if (!String(req.headers['content-type'] || '').startsWith('application/json')) return fail(res, 415, 'validation_error', 'Content-Type: application/json만 허용합니다');
+        try {
+          body = JSON.parse(await readBody(req, ENGINE_MAX_BODY));
+        } catch (e) {
+          if (e.status === 413) return fail(res, 413, 'validation_error', '요청 바디가 너무 큽니다(1MB)');
+          return fail(res, 400, 'validation_error', 'JSON 형식 오류');
+        }
+      }
+    }
+    const rid = body && typeof body.requestId === 'string' && IDENT_RE.test(body.requestId) ? `${req.method} ${url.pathname} ${body.requestId}` : '';
+    const t = now();
+    for (const [k, v] of requestIds) if (t - v.at > REQUEST_ID_MS) requestIds.delete(k);
+    let p;
+    if (rid && requestIds.has(rid)) {
+      p = requestIds.get(rid).promise;
+    } else {
+      p = engine.handle(req.method, url.pathname, body, url.searchParams);
+      if (rid) requestIds.set(rid, { at: t, promise: p });
+    }
+    const out = await p;
+    return send(res, out.status, out.body);
   }
 
   // 결과 코드 → HTTP 상태. 카카오 쪽 실패도 브라우저 큐가 retryable로 판단하도록 본문에 담는다
@@ -526,7 +600,9 @@ export function createApp(config, {
           allowedMarkets: config.allowedMarkets,
           allowPagesOrigin: config.allowPagesOrigin,
           keyExpireAt: config.keyExpireAt || null,
-          features: FEATURES
+          features: FEATURES,
+          // v2.5 화면이 로그인(토큰) 전에 원격 보기 여부를 알도록 실행 주체만 알린다
+          engine: { owner: engine.owner, mode: engine.mode }
         }, cors);
       }
       if (url.pathname === '/kakao/callback') return await handleKakaoCallback(req, res, url);
@@ -538,6 +614,8 @@ export function createApp(config, {
       if (!res.headersSent) fail(res, 500, 'internal', '서버 내부 오류');
     }
   });
+  server.engine = engine;
+  server.on('close', () => engine.shutdown());
   return server;
 }
 
@@ -627,11 +705,30 @@ export function start() {
     if (config.pagesOrigin) console.log(`추가 허용 출처: ${config.pagesOrigin}`);
     if (config.kakaoRestKey && config.kakaoClientSecret) console.log(`카카오톡 알림: 키 설정됨 · 리다이렉트 ${config.kakaoRedirectUri} · 하루 최대 ${config.notifyDailyMax}건`);
     console.log('이 프로그램은 본인 계좌·본인 판단·본인 책임으로 사용하는 도구이며 수익을 보장하지 않습니다.');
+    if (!globalThis.WebSocket) console.log('참고: 이 Node에는 내장 WebSocket이 없어 서버 실행 시세를 2초 간격 폴링으로 받습니다(Node 22 이상 권장)');
+    console.log('서버에서 실행 중인 봇은 탭·브라우저를 닫아도 계속 돕니다. 단, PC가 절전에 들어가거나 이 창을 닫으면 멈춥니다.');
+    try {
+      const b = await server.engine.boot();
+      if (server.engine.owner === 'server') console.log(`서버 실행 이어서 시작(${server.engine.mode === 'live' ? '실거래 — 종목은 정지 상태, 앱에서 재개' : `모의 — ${b.resumed.length}종목 재개`})`);
+    } catch (e) {
+      console.log(`경고: 서버 실행 복원 실패(${e && e.name})`);
+    }
     if (!config.dryRun && config.keyConfigured) {
       const r = await checkKeyExpiry(config);
       console.log(`${r.level === 'ok' ? '' : '경고: '}${r.message}`);
     }
   });
+  // 종료 신호(Ctrl+C, 창 닫기)에서 엔진 상태를 바로 저장
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    try {
+      process.on(sig, () => {
+        server.engine.shutdown();
+        process.exit(0);
+      });
+    } catch (e) {
+      // 지원하지 않는 신호
+    }
+  }
   return server;
 }
 

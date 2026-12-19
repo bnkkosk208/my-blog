@@ -18,9 +18,10 @@ export const STRATEGIES = {
 // 숫자 파라미터 범위 (UI 입력과 검증에 같이 사용)
 export const PARAM_SPECS = {
   dip: [
-    { key: 'dropPct', label: '매수 하락폭(%)', min: 1, max: 50, step: 0.01, decimals: 2 },
-    { key: 'risePct', label: '익절 상승폭(%)', min: 1, max: 100, step: 0.5 },
-    { key: 'stopPct', label: '손절 하락폭(%)', min: 1, max: 50, step: 0.5 }
+    // v2.5: 세 값 모두 최소 0.1%, 소수 둘째 자리까지(0.5% 조정 매수 등)
+    { key: 'dropPct', label: '매수 하락폭(%)', min: 0.1, max: 50, step: 0.01, decimals: 2 },
+    { key: 'risePct', label: '익절 상승폭(%)', min: 0.1, max: 100, step: 0.01, decimals: 2 },
+    { key: 'stopPct', label: '손절 하락폭(%)', min: 0.1, max: 50, step: 0.01, decimals: 2 }
   ]
 };
 

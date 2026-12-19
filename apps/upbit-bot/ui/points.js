@@ -1,7 +1,7 @@
 // 매수·매도 포인트(v2): v1.2.2 main.js의 tradePoints·dipPrevClose·renderPoints 거리 계산을 순수 함수로 옮김
 // DOM·전역 상태·네트워크 없음 — 이미 받은 전략 캔들과 실시간 가격만으로 계산한다(업비트 요청을 만들지 않음)
 import { dipBuyLine, dipTakeProfit, dipStopLine, atOrAbove, atOrBelow, PARAM_SPECS } from '../lib/strategies.js';
-import { roundToTick } from '../lib/market-rules.js';
+import { roundToTick, FEE_RATE } from '../lib/market-rules.js';
 
 const DAY = 86400000;
 
@@ -216,4 +216,35 @@ export function startSellWarning({ position, price, params = {}, safety = {} }) 
   if (Number.isFinite(params.stopPct) && atOrBelow(price, dipStopLine(entry, params.stopPct))) why.push(`손절선 −${params.stopPct}% 이하`);
   if (!why.length) return '';
   return `⚠ 시작하면 바로 시장가 매도됩니다 — 현재가가 매수가 대비 ${fmtGapPct(change, 2)}로 이미 ${why[0]}입니다.`;
+}
+
+// ---------- v2.5 작은 익절·하락폭 안내(오류 아님 — 저장·시작은 된다) ----------
+const pctText = (v) => String(Math.round(v * 100) / 100);
+
+/**
+ * 익절폭이 왕복 수수료(매수·매도 각 feeRate)에 비해 너무 작으면 경고 문구, 아니면 ''
+ * 익절선은 수수료를 빼기 전 가격 기준이라 왕복 수수료(약 0.1%)만큼은 남지 않는다
+ * @param {number} risePct 익절 상승폭(%)
+ * @param {number} [feeRate=FEE_RATE] 한쪽 수수료율(0.0005 = 0.05%)
+ */
+export function feeWarning(risePct, feeRate = FEE_RATE) {
+  if (typeof risePct !== 'number' || !Number.isFinite(risePct) || !(risePct > 0)) return '';
+  const round = feeRate * 2 * 100; // 왕복 수수료(%)
+  const eps = 1e-9;
+  if (risePct <= round + eps) return `⚠ 익절 ${pctText(risePct)}%는 왕복 수수료(약 ${pctText(round)}%)와 같거나 작아 익절해도 손해예요.`;
+  if (risePct <= round * 2 + eps) {
+    return `⚠ 익절 ${pctText(risePct)}%는 왕복 수수료(약 ${pctText(round)}%)를 빼면 약 ${pctText(risePct - round)}%만 남아요. 슬리피지가 있으면 손해일 수 있어요.`;
+  }
+  return '';
+}
+
+/** 매수 하락폭이 1% 미만이면 안내 한 줄(거의 매일 매수할 수 있음), 아니면 '' */
+export function smallDropNote(dropPct) {
+  if (typeof dropPct !== 'number' || !Number.isFinite(dropPct) || !(dropPct > 0) || dropPct >= 1) return '';
+  return `하락폭 ${pctText(dropPct)}%는 작아서 거의 매일 매수할 수 있어요(하루 1회).`;
+}
+
+/** % 입력칸에 쉼표가 있으면 오류 문구(천 단위 쉼표로 읽혀 값이 크게 바뀌는 것을 막는다) */
+export function pctCommaError(raw) {
+  return String(raw ?? '').includes(',') ? '소수점은 . 으로 입력하세요(예: 0.5)' : '';
 }
