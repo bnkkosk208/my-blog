@@ -43,24 +43,65 @@ export function holdingView(pos, price, market, realized = 0) {
 }
 
 /**
+ * 카드 아래 버튼 줄(매도)·설정 창 삭제 버튼 상태(v2.6, 순수)
+ * @param {{pos:object|null, locked?:string|boolean, running?:boolean, slotCount:number}} o locked: 잠금 이유(lockReason)
+ * @returns {{sellVisible:boolean, sellDisabled:boolean, sellReason:string, deleteDisabled:boolean, deleteReason:string}}
+ */
+export function cardActionsView({ pos = null, locked = '', running = false, slotCount = 1 } = {}) {
+  const held = !!(pos && pos.qty > 0);
+  const lockText = locked ? (typeof locked === 'string' ? locked : '지금은 조작할 수 없어요') : '';
+  let deleteReason = '';
+  if (lockText) deleteReason = lockText;
+  else if (held) deleteReason = '보유 중엔 삭제할 수 없어요 — 먼저 매도하세요';
+  else if (slotCount <= 1) deleteReason = '종목이 하나뿐이라 삭제할 수 없어요';
+  void running; // 실행 중(미보유)이면 삭제할 때 먼저 정지한다(확인 창에서 안내)
+  return {
+    sellVisible: held,
+    sellDisabled: held && !!lockText,
+    sellReason: held ? lockText : '',
+    deleteDisabled: !!deleteReason,
+    deleteReason
+  };
+}
+
+/**
+ * 실거래에서 계좌 실제 보유와 이 종목 봇 보유가 다른지(v2.6, 순수). 카드 배지와 설정 창 문장이 같이 쓴다
+ * @param {{mode:string, acctQty:number|null, botQty:number, coin:string}} o acctQty: 잔고를 아직 못 받았으면 null
+ */
+export function acctDiffView({ mode, acctQty = null, botQty = 0, coin = '' } = {}) {
+  const none = { diff: false, text: '', badge: null };
+  if (mode !== 'live' || acctQty == null || !Number.isFinite(acctQty)) return none;
+  const bq = Number.isFinite(botQty) ? botQty : 0;
+  if (Math.abs(acctQty - bq) <= 1e-8) return none;
+  const q = (n) => new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 8 }).format(n);
+  return {
+    diff: true,
+    text: `계좌 보유(전체) ${q(acctQty)} ${coin} · 봇 보유 ${q(bq)} ${coin} — 봇은 자기가 산 수량만 매도합니다`,
+    badge: { text: '계좌≠봇', cls: 'warn', aria: '계좌 보유와 봇 보유가 다름' }
+  };
+}
+
+/**
  * 종목 보드. 같은 슬롯 구성이면 카드를 다시 만들지 않고 바뀐 글자만 바꾼다(포커스 유지, 초당 최대 2회 호출)
  * cards: [{ id, name, code, price, changeRate, volumeText, rsi:{text, oversold}, status, statusCls,
  *   point:{state, text, lines:[{kind,name,price,gapText,hit}]}, holding: holdingView() 결과|null,
- *   badges:[{text,cls}], running, toggleDisabled, toggleTitle, buyLabel, buyDisabled, buyTitle, selected, ariaLabel }]
+ *   badges:[{text,cls}], running, toggleDisabled, toggleTitle, buyLabel, buyDisabled, buyTitle, selected, ariaLabel,
+ *   sellVisible, sellDisabled, sellTitle }]
+ * 매수·매도 버튼은 꺼져도 disabled 대신 aria-disabled(터치로 눌러도 이유가 보이게 — 콜백이 이유 창을 띄운다)
  * tail: 보드 끝 칸(＋ 종목 추가). 카드를 다시 만들 때도 맨 끝에 둔다
  */
-export function renderBoard(ul, cards, { onSelect, onToggle, onBuy, tail = null } = {}) {
+export function renderBoard(ul, cards, { onSelect, onToggle, onBuy, onSettings, onSell, tail = null } = {}) {
   const ids = cards.map((r) => r.id).join(',');
   if (ul.dataset.ids !== ids) {
     clear(ul);
     ul.dataset.ids = ids;
-    for (const r of cards) ul.append(buildCard(r, { onSelect, onToggle, onBuy }));
+    for (const r of cards) ul.append(buildCard(r, { onSelect, onToggle, onBuy, onSettings, onSell }));
     if (tail) ul.append(tail);
   }
   cards.forEach((r, i) => updateCard(ul.children[i], r));
 }
 
-function buildCard(r, { onSelect, onToggle, onBuy }) {
+function buildCard(r, { onSelect, onToggle, onBuy, onSettings, onSell }) {
   const main = el('button', { type: 'button', class: 'card-main', dataset: { id: r.id } }, [
     // 윗부분(이름·가격·상태)은 오른쪽 버튼 2개(시작/정지, 매수/추가) 높이만큼 자리를 잡아 아래 포인트 줄과 겹치지 않게 한다
     el('span', { class: 'card-top' }, [
@@ -103,7 +144,13 @@ function buildCard(r, { onSelect, onToggle, onBuy }) {
   // v2.2 지금 매수 / 추가 매수(보유 중이면 "추가")
   const buy = el('button', { type: 'button', class: 'slot-buy' });
   buy.addEventListener('click', () => onBuy?.(r.id));
-  return el('li', { class: 'slot-card', dataset: { id: r.id } }, [main, toggle, buy]);
+  // v2.6 카드 아래 버튼 줄: ⚙ 설정(종목 설정 창), 매도(보유 중일 때만). 본문 버튼 밖에 둔다(버튼 안 버튼 금지)
+  const settingsBtn = el('button', { type: 'button', class: 'btn small card-settings', text: '⚙ 설정' });
+  settingsBtn.addEventListener('click', () => onSettings?.(r.id, settingsBtn));
+  const sell = el('button', { type: 'button', class: 'btn small card-sell', text: '매도', hidden: true });
+  sell.addEventListener('click', () => onSell?.(r.id, sell));
+  const actions = el('div', { class: 'card-actions' }, [settingsBtn, sell]);
+  return el('li', { class: 'slot-card', dataset: { id: r.id } }, [main, toggle, buy, actions]);
 }
 
 function setText(node, text) {
@@ -213,8 +260,29 @@ function updateCard(li, r) {
     const label = `${r.name || r.code} ${r.buyLabel === '추가매수' ? '추가매수' : '바로매수'}`;
     if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label);
     b.title = r.buyTitle || '';
-    b.disabled = !!r.buyDisabled;
+    // v2.6: disabled 대신 aria-disabled — 눌렀을 때 이유를 보여 준다(openBuy가 이유 창을 띄움)
+    if (b.disabled) b.disabled = false;
+    setAria(b, 'aria-disabled', r.buyDisabled ? 'true' : null);
     b.classList.toggle('add', r.buyLabel === '추가매수');
+  }
+
+  const who = r.name || r.code;
+  const gear = li.querySelector('.card-settings');
+  if (gear) setAria(gear, 'aria-label', `${who} 종목 설정 열기`);
+  const sell = li.querySelector('.card-sell');
+  if (sell) {
+    if (sell.hidden !== !r.sellVisible) sell.hidden = !r.sellVisible;
+    setAria(sell, 'aria-label', `${who} 보유분 시장가 매도`);
+    setAria(sell, 'aria-disabled', r.sellDisabled ? 'true' : null);
+    sell.title = r.sellTitle || '';
+  }
+}
+
+function setAria(node, name, value) {
+  if (value == null) {
+    if (node.hasAttribute(name)) node.removeAttribute(name);
+  } else if (node.getAttribute(name) !== value) {
+    node.setAttribute(name, value);
   }
 }
 

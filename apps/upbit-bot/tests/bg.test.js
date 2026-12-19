@@ -137,10 +137,10 @@ test('evaluate·백테스트: dropPct 0.5에서 매수선 = 전일 종가 × 99.
 });
 
 // ---------- 2. 화면 정적 검사 ----------
-test('탭 3개(봇·로그·설정), 백테스트는 설정 패널 맨 위 접기 절(처음 닫힘), 버튼 id 유지', () => {
+test('탭 2개(로그·설정, v2.6 봇 탭 제거), 백테스트는 설정 패널 맨 위 접기 절(처음 닫힘), 버튼 id 유지', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const tabs = [...html.matchAll(/role="tab" id="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(tabs, ['tab-bot', 'tab-log', 'tab-settings']);
+  assert.deepEqual(tabs, ['tab-log', 'tab-settings']);
   assert.ok(!html.includes('panel-backtest'));
   const settings = html.slice(html.indexOf('id="panel-settings"'));
   const firstChild = settings.slice(settings.indexOf('>') + 1).trim();

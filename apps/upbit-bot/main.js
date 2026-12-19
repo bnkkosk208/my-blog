@@ -16,13 +16,14 @@ import {
 import * as V from './ui/views.js';
 import { tradePoints, nearestPoint, cardPointLines, dipPrevClose, dipPriceFromDrop, dipPriceCheck, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
 import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, minPositive } from './ui/manual-buy.js';
-import { renderBoard, renderAccountSummary, holdingView } from './ui/slots.js';
+import { renderBoard, renderAccountSummary, holdingView, cardActionsView, acctDiffView } from './ui/slots.js';
+import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote } from './ui/slot-dialog.js';
 import { planCandleLoads, previewBackoff } from './ui/board.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog, verifyToken, CONFIRM_PHRASE } from './ui/live-gate.js';
 import { RemoteManager, createEngineApi } from './ui/remote.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.5.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.6.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -543,7 +544,8 @@ function slotStatus(slot) {
     if (e.state.exitOnly) return { text: '청산 전용', cls: 'warn' };
     return e.state.position ? { text: '보유', cls: 'up' } : { text: '대기', cls: '' };
   }
-  if (e.state.error) return { text: '오류', cls: 'down' };
+  // v2.6: 봇 탭이 없어져 카드에 짧은 이유까지(넘치면 말줄임, 전체 문장은 설정 창)
+  if (e.state.error) return { text: `오류 · ${e.state.error}`, cls: 'down' };
   // v2.2: 정지 + 보유(수동 매수 뒤 시작 안 함 등)는 익절·손절을 감시하지 않는다
   return e.state.position ? { text: '보유 · 감시 안 함', cls: 'warn' } : { text: '정지', cls: 'muted' };
 }
@@ -579,6 +581,13 @@ function slotRows() {
     if (app.mode === 'live' && slot.market && !serverAllows(slot)) badges.push({ text: '서버 미허용', cls: 'live' });
     if (info.warning) badges.push({ text: '유의', cls: 'warn' });
     const pos = e?.state.position;
+    const valid = slotValid(slot);
+    // v2.6: 설정 창을 값이 틀린 채로 닫으면 카드에 표시(마켓 없음은 이름 자리에 이미 보임)
+    if (slot.market && !valid) badges.push({ text: '설정 오류', cls: 'warn' });
+    const diff = slotAcctDiff(slot);
+    if (diff.badge) badges.push(diff.badge);
+    const lock = lockReason();
+    const acts = cardActionsView({ pos, locked: lock, running: !!e?.running, slotCount: settings.slots.length });
     const holding = holdingView(pos, t?.price, slot.market, e?.state.realizedPnl || 0);
     const pnlText = holding?.aria || '';
     // 포인트 도달 알림은 슬롯마다 한 번만(가격이 오가도 반복하지 않음)
@@ -590,7 +599,6 @@ function slotRows() {
         announce(`${slotName(slot)} ${pt.near.label} 도달`);
       }
     }
-    const valid = slotValid(slot);
     const allowed = serverAllows(slot);
     const priceText = t?.price > 0 ? `, ${V.fmtPrice(t.price)}원 ${V.fmtPct(t.changeRate)}` : '';
     const buyAv = buyAvailability(slot);
@@ -615,7 +623,10 @@ function slotRows() {
       buyLabel: pos ? '추가매수' : '바로매수',
       buyDisabled: !buyAv.ok,
       buyTitle: buyAv.ok ? '' : buyAv.reason,
-      ariaLabel: `${slotName(slot)}${priceText}, ${rsi.label}, ${st.text}${pnlText}, ${pt.point.text}${slot.id === sel.id ? ', 선택됨' : ''}`
+      sellVisible: acts.sellVisible,
+      sellDisabled: acts.sellDisabled,
+      sellTitle: acts.sellReason,
+      ariaLabel: `${slotName(slot)}${priceText}, ${rsi.label}, ${st.text}${pnlText}, ${pt.point.text}${diff.diff ? `, ${diff.badge.aria}` : ''}${slot.id === sel.id ? ', 선택됨' : ''}`
     };
   });
 }
@@ -626,7 +637,7 @@ function maxSlots() {
 }
 
 function renderRows() {
-  renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, onBuy: openBuy, tail: addItem });
+  renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, onBuy: openBuy, onSettings: openSettings, onSell: sellSlot, tail: addItem });
   $('slot-count').textContent = `(${settings.slots.length}/${maxSlots()})`;
   $('add-slot-btn').disabled = !!lockReason() || settings.slots.length >= maxSlots();
 }
@@ -685,8 +696,8 @@ async function addSlotAction() {
   selectSlot(r.slot.id);
   renderCopyOptions();
   renderRows();
-  // 새 슬롯 행으로 포커스
-  requestAnimationFrame(() => document.querySelector(`#slot-list li[data-id="${r.slot.id}"] .card-main`)?.focus());
+  // v2.6: 새 종목은 마켓부터 골라야 하므로 바로 설정 창을 연다(닫으면 새 카드 본문으로 포커스)
+  openSettings(r.slot.id, document.querySelector(`#slot-list li[data-id="${r.slot.id}"] .card-main`));
 }
 
 async function removeSlotAction() {
@@ -703,6 +714,8 @@ async function removeSlotAction() {
   if (engineOf(slot.id)?.running) manager.stop(slot.id, '종목 삭제로 정지');
   const r = removeSlot(settings, slot.id, allStates());
   if (!r.ok) return;
+  // 지운 종목의 설정 창은 닫고, 포커스는 아래에서 다음 카드 본문으로
+  closeSlotDialog({ skipFocus: true });
   manager.forget(slot.id);
   // 다른 모드의 저장 상태도 지운다(두 모드 모두 미보유일 때만 삭제됨)
   const other = app.mode === 'paper' ? 'live' : 'paper';
@@ -815,17 +828,6 @@ function fillForm() {
   $('tp-on').checked = !!s.takeProfit.on;
   $('tp-pct').value = String(s.takeProfit.pct);
   validateForm();
-  renderSafetySum();
-}
-
-// 접힌 "이 종목 안전장치" 줄에 지금 켜진 값을 요약해 보여 준다(펼치지 않아도 알 수 있게)
-function renderSafetySum() {
-  const s = selected()?.safety;
-  if (!s) return;
-  const parts = [];
-  parts.push(s.stopLoss.on ? `손절 −${s.stopLoss.pct}%` : '손절 끔');
-  parts.push(s.takeProfit.on ? `익절 +${s.takeProfit.pct}%` : '익절 끔');
-  V.setText($('safety-sum'), parts.join(' · '));
 }
 
 const PARAM_SHORT = { dropPct: '매수 하락(%)', risePct: '익절(%)', stopPct: '손절(%)' };
@@ -950,7 +952,6 @@ function syncDipPriceField(force = false) {
 // 편집 값 저장 + 정지 엔진 설정 갱신(실행 중 슬롯은 폼이 잠겨 있다)
 function onSlotEdited() {
   saveSettings();
-  renderSafetySum();
   if (!selEngine()?.running) manager.sync(settings.slots);
   validateForm();
   scheduleRows();
@@ -1094,19 +1095,18 @@ function updateButtons() {
   const anyRunning = manager.runningCount > 0;
   const locked = !!lockReason();
   $('bot-config').disabled = running || locked;
+  // v2.6 종목 설정 창 아래 줄: 시작/정지 중 하나만, 삭제 불가 이유 한 줄, 위쪽에 실행 중·잠금 안내
+  $('start-btn').hidden = running;
+  $('stop-btn').hidden = !running;
   $('start-btn').disabled = locked || running || app.starting || !formValid() || !serverAllows(slot);
   $('start-btn').title = locked ? lockReason() : '';
   $('stop-btn').disabled = locked || !running;
-  $('sell-all-btn').disabled = locked || !e?.state.position;
+  V.setText($('slot-lock-note'), slotLockNote({ running, lockReason: lockReason() }));
+  const acts = cardActionsView({ pos: e?.state.position, locked: lockReason(), running, slotCount: settings.slots.length });
+  $('remove-slot-btn').disabled = acts.deleteDisabled;
+  V.setText($('remove-note'), acts.deleteReason);
   $('halt-btn').disabled = locked;
   $('resume-btn').disabled = locked;
-  const buyBtn = $('buy-now-btn');
-  const av = buyAvailability(slot);
-  buyBtn.textContent = e?.state.position ? '추가매수' : '바로매수';
-  buyBtn.disabled = !av.ok;
-  buyBtn.title = av.ok ? '' : av.reason;
-  $('buy-now-note').textContent = av.ok || av.quiet ? '' : `매수 불가: ${av.reason}`;
-  $('remove-slot-btn').disabled = locked || !!e?.state.position || settings.slots.length <= 1;
   $('reset-paper-btn').disabled = locked || anyRunning;
   $('start-all-btn').disabled = locked || app.starting || !settings.slots.some((s) => !engineOf(s.id)?.running);
   $('stop-all-btn').disabled = locked || !anyRunning;
@@ -1191,20 +1191,21 @@ async function refreshAccount(fetchLive = false) {
 function renderAccountDiff() {
   const box = $('acct-diff');
   if (!box) return;
-  const slot = selected();
+  V.setText(box, slotAcctDiff(selected()).text);
+}
+
+/** 종목별 계좌≠봇 판정(v2.6: 카드 배지와 설정 창 문장이 같이 씀). 이미 받은 잔고만 쓴다(새 요청 없음) */
+function slotAcctDiff(slot) {
   const bal = app.lastBalance;
-  let text = '';
-  if (app.mode === 'live' && bal && slot.market) {
-    const coin = coinOf(slot.market);
-    const acctQty = bal.coins?.[coin]?.qty || 0;
-    const pos = selEngine()?.state.position;
-    const botQty = pos && !pos.dryRun ? pos.qty : 0;
-    if (Math.abs(acctQty - botQty) > 1e-8) {
-      const q = (n) => new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 8 }).format(n);
-      text = `계좌 보유(전체) ${q(acctQty)} ${coin} · 봇 보유 ${q(botQty)} ${coin} — 봇은 자기가 산 수량만 매도합니다`;
-    }
-  }
-  box.textContent = text;
+  if (app.mode !== 'live' || !bal || !slot?.market) return acctDiffView({ mode: app.mode });
+  const coin = coinOf(slot.market);
+  const pos = engineOf(slot.id)?.state.position;
+  return acctDiffView({
+    mode: app.mode,
+    acctQty: bal.coins?.[coin]?.qty || 0,
+    botQty: pos && !pos.dryRun ? pos.qty : 0,
+    coin
+  });
 }
 
 function renderHaltBand() {
@@ -1328,7 +1329,7 @@ function startWarning(slot) {
   return startSellWarning({ position: engineOf(slot.id)?.state.position || null, price: app.prices[slot.market], params: slot.params.dip, safety: slot.safety });
 }
 
-async function startSlot(id) {
+async function startSlot(id, { onConfirmed = null } = {}) {
   const slot = settings.slots.find((s) => s.id === id);
   if (!slot || app.starting) return;
   if (!validateForm() && id === selected().id) return;
@@ -1352,6 +1353,7 @@ async function startSlot(id) {
   if (app.mode === 'live') lines.push('실제 자산으로 주문이 나갈 수 있습니다. 시작할까요?');
   const ok = await confirmDialog(app.mode === 'live' ? '실거래 종목 시작' : '종목 시작', lines, { okLabel: '시작', danger: app.mode === 'live' });
   if (!ok) return;
+  onConfirmed?.();
   await runStarts([id]);
 }
 
@@ -1449,11 +1451,18 @@ async function resumeAction() {
   await runStarts(ids);
 }
 
-async function sellSelected() {
-  const slot = selected();
-  const e = selEngine();
+// v2.6: 카드의 "매도" 버튼(그 카드 종목을 매도하고 선택). 꺼져 있으면 이유만 보여 준다
+async function sellSlot(id) {
+  const slot = settings.slots.find((s) => s.id === id);
+  if (!slot) return;
+  if (id !== settings.selectedSlotId) selectSlot(id);
+  const e = engineOf(id);
   const pos = e?.state.position;
   if (!pos) return;
+  if (lockReason()) {
+    await confirmDialog('보유분 시장가 매도', [`지금은 매도할 수 없어요: ${lockReason()}`], { cancel: false });
+    return;
+  }
   const posMarket = pos.market || slot.market;
   const ok = await confirmDialog('보유분 시장가 매도', [
     `${posMarket} ${V.fmtQty(pos.qty)} ${coinOf(posMarket)}를 시장가로 매도합니다.`,
@@ -1467,6 +1476,38 @@ async function sellSelected() {
     $('start-progress').textContent = `매도 실패: ${err.message}`;
   }
   renderStatus();
+  renderRows();
+  // (Review) 매도 뒤 매도 버튼이 숨겨지면 포커스가 body로 떨어진다 → 같은 카드의 ⚙ 설정으로
+  sellFocusFallback(id);
+  refreshAccount(app.mode === 'live');
+}
+
+/** 포커스가 사라졌거나 숨은 버튼에 남아 있으면 그 카드의 ⚙ 설정(없으면 본문)으로 옮긴다 */
+function sellFocusFallback(id) {
+  const a = document.activeElement;
+  if (a && a !== document.body && a.isConnected && !a.hidden && !a.closest('[hidden]')) return;
+  if (document.querySelector('dialog[open]')) return;
+  const li = document.querySelector(`#slot-list li[data-id="${id}"]`);
+  (li?.querySelector('.card-settings') || li?.querySelector('.card-main'))?.focus();
+}
+
+// ---------- 종목 설정 창(v2.6) ----------
+function openSettings(id, returnFocus = null) {
+  const slot = settings.slots.find((s) => s.id === id);
+  if (!slot || isSlotDialogOpen()) return;
+  if (id !== settings.selectedSlotId) selectSlot(id);
+  // 창 안 내용은 선택 종목 기준으로 이미 그려져 있다(renderSelected). 새 요청 없음
+  updateButtons();
+  openSlotDialog($('slot-dialog'), {
+    slotId: id,
+    returnFocus,
+    fallbackFocus: (sid) => document.querySelector(`#slot-list li[data-id="${sid}"] .card-main`) || document.querySelector('#slot-list .card-main')
+  });
+}
+
+function initSlotDialog() {
+  $('slot-dialog-x').addEventListener('click', () => closeSlotDialog());
+  $('slot-dialog-close').addEventListener('click', () => closeSlotDialog());
 }
 
 // ---------- 지금 매수 / 추가 매수(v2.2) ----------
@@ -1612,8 +1653,17 @@ async function liquidateAction() {
 }
 
 function initBotButtons() {
-  $('start-btn').addEventListener('click', () => startSlot(selected().id));
-  $('stop-btn').addEventListener('click', () => manager.stop(selected().id, '사용자 정지'));
+  // 창 안 시작: 확인 창(설정 창 위에 뜸)에서 시작을 누르면 설정 창을 닫고 진행은 계좌 칸에 보인다
+  $('start-btn').addEventListener('click', () => startSlot(selected().id, { onConfirmed: () => closeSlotDialog() }));
+  $('stop-btn').addEventListener('click', async () => {
+    await manager.stop(selected().id, '사용자 정지');
+    // 정지 버튼이 숨겨지므로 포커스를 다시 켜진 폼(마켓)으로 옮긴다
+    renderStatus();
+    if (isSlotDialogOpen() && (document.activeElement === $('stop-btn') || document.activeElement === document.body)) {
+      const t = [$('market-select'), $('start-btn'), $('slot-dialog-close')].find((n) => !n.disabled && !n.hidden && !n.closest('fieldset:disabled'));
+      t?.focus();
+    }
+  });
   $('start-all-btn').addEventListener('click', startAllAction);
   $('stop-all-btn').addEventListener('click', () => manager.stopAll('전체 정지(보유 유지)'));
   $('halt-btn').addEventListener('click', async () => {
@@ -1630,8 +1680,6 @@ function initBotButtons() {
     app.restored = [];
     renderRestoreBanner();
   });
-  $('sell-all-btn').addEventListener('click', sellSelected);
-  $('buy-now-btn').addEventListener('click', () => openBuy(selected().id));
   $('refresh-balance-btn').addEventListener('click', () => refreshAccount(true));
   $('backtest-btn').addEventListener('click', runBt);
 
@@ -2638,6 +2686,7 @@ async function init() {
   initNotify();
   initModeSwitch();
   initBotButtons();
+  initSlotDialog();
   initRunWhere();
   $('engine-banner-btn').addEventListener('click', onEngineBannerBtn);
   $('engine-token').addEventListener('keydown', (e) => { if (e.key === 'Enter') onEngineBannerBtn(); });
