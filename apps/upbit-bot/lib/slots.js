@@ -104,6 +104,14 @@ export function normalizeSettings2(raw) {
   return out;
 }
 
+// v2.5 슬롯 안전장치 손절·익절(%): 0.1~50, 소수 둘째 자리까지(조정 매수 매개변수와 같은 규칙)
+export const SAFETY_PCT = { min: 0.1, max: 50, decimals: 2 };
+export function safetyPctOk(v) {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < SAFETY_PCT.min || v > SAFETY_PCT.max) return false;
+  const f = 10 ** SAFETY_PCT.decimals;
+  return Math.abs(v * f - Math.round(v * f)) <= 1e-6;
+}
+
 /** 슬롯 검증: 영역별 오류 { market, params, invest, safety } */
 export function validateSlotDetailed(slot, allSlots = []) {
   const out = { market: [], params: [], invest: [], safety: [] };
@@ -120,7 +128,7 @@ export function validateSlotDetailed(slot, allSlots = []) {
   if (!(s.maxOrderPaper >= 0)) out.safety.push('모의 1회 최대 주문금액은 0 이상');
   if (!(s.maxOrderLive >= MIN_ORDER_KRW)) out.safety.push(`실거래 1회 최대 주문금액은 ${MIN_ORDER_KRW}원 이상`);
   for (const [k, label] of [['stopLoss', '손절'], ['takeProfit', '익절']]) {
-    if (s[k]?.on && !(s[k].pct > 0 && s[k].pct <= 50)) out.safety.push(`${label} 기준은 0~50%`);
+    if (s[k]?.on && !safetyPctOk(s[k].pct)) out.safety.push(`${label} 기준은 ${SAFETY_PCT.min}~${SAFETY_PCT.max}%(소수 둘째 자리까지)`);
   }
   return out;
 }

@@ -11,17 +11,18 @@ import { BotManager } from './lib/bot-manager.js';
 import { createCandleCache } from './lib/candle-cache.js';
 import {
   MAX_SLOTS, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
-  addSlot, removeSlot, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY
+  addSlot, removeSlot, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY, normalizeSettings2
 } from './lib/slots.js';
 import * as V from './ui/views.js';
-import { tradePoints, nearestPoint, cardPointLines, dipPrevClose, dipPriceFromDrop, dipPriceCheck, rsiView, startSellWarning } from './ui/points.js';
+import { tradePoints, nearestPoint, cardPointLines, dipPrevClose, dipPriceFromDrop, dipPriceCheck, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
 import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, minPositive } from './ui/manual-buy.js';
 import { renderBoard, renderAccountSummary, renderSlotHolding, holdingView } from './ui/slots.js';
 import { planCandleLoads, previewBackoff } from './ui/board.js';
-import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog, verifyToken } from './ui/live-gate.js';
+import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog, verifyToken, CONFIRM_PHRASE } from './ui/live-gate.js';
+import { RemoteManager, createEngineApi } from './ui/remote.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.4.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.5.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -52,8 +53,17 @@ const store = createStore();
 // v1 저장값(settings·bot:*)이 있으면 처음 한 번 v2로 옮긴다(옛 키는 남겨 둠)
 const settings = loadSlotsSettings(store, { debug: DEBUG, maxLogs: MAX_LOGS });
 settings.notify = normalizeNotifySettings(settings.notify);
-const saveSettings = () => store.set(SETTINGS_KEY, settings);
-saveSettings();
+const saveLocalSettings = () => store.set(SETTINGS_KEY, settings);
+saveLocalSettings();
+
+// 설정 저장: 이 탭이 실행 주체면 브라우저 저장소, 서버 실행(원격 보기) 중이면 서버로(300ms 묶음)
+function saveSettings() {
+  if (app.remote) {
+    manager?.queueSettings?.(settings);
+    return;
+  }
+  if (canWrite()) saveLocalSettings();
+}
 
 // ---------- 상태 ----------
 const app = {
@@ -80,6 +90,20 @@ const app = {
   hitAnnounced: {},
   starting: false,
   buying: false,
+  // v2.5 % 칸에 쉼표를 넣은 항목(key) — 천 단위 쉼표로 읽혀 값이 바뀌지 않게 오류로 막는다
+  commaFields: new Set(),
+  // v2.5 (A) 브라우저가 탭을 정리(discard)했다가 다시 연 경우
+  discarded: false,
+  frozenAt: 0,
+  // v2.5 탭 하나만 실행: 'primary'(이 탭이 엔진) | 'secondary'(다른 탭이 실행 중 — 보기 전용)
+  tabRole: 'primary',
+  // v2.5 (B) 서버 실행 원격 보기
+  remote: false,
+  remoteSettingsJson: '',
+  engineUncertain: false,
+  engineReloading: false,
+  liveConfirmed: false,
+  restoredWhy: '',
   errors: { market: [], params: [], invest: [], safety: [], account: [] }
 };
 
@@ -114,6 +138,8 @@ function slotName(slot) {
 }
 
 function otherModeStates() {
+  // 원격 보기: 다른 모드 상태는 서버가 갖고 있고 삭제·마켓 변경 때 서버가 다시 검사한다
+  if (app.remote) return {};
   const other = app.mode === 'paper' ? 'live' : 'paper';
   return store.get(botKey(other))?.slots || {};
 }
@@ -171,14 +197,16 @@ function addLog(entry) {
   const list = app.logs[entry.mode] || app.logs[app.mode];
   list.unshift(entry);
   if (list.length > MAX_LOGS) list.length = MAX_LOGS;
-  store.set(`logs:${entry.mode}`, list);
+  // 원격 보기(서버가 저장)·보기 전용 탭은 브라우저 저장소에 쓰지 않는다
+  if (canWrite()) store.set(`logs:${entry.mode}`, list);
   if (entry.mode === 'live' && entry.kind === 'error' && entry.msg.includes('로컬 토큰')) {
     app.liveAuthFailed = true;
     renderServerChip();
   }
   if (entry.mode === app.mode) renderLogs();
   // v2.4 카톡 알림: 새로 생긴 로그만(큐에 넣고 바로 돌아옴, 예외 없음 — 매매에 영향 없음)
-  notifier?.onLog(entry);
+  // 서버 실행 중에는 서버가 직접 카톡을 보낸다(같은 체결을 두 번 보내지 않게 브라우저 큐는 끈다)
+  if (!app.remote && !entry.fromServer) notifier?.onLog(entry);
   const slot = settings.slots.find((s) => s.id === entry.slotId);
   if (entry.kind === 'buy' || entry.kind === 'sell') {
     renderRecentTrades();
@@ -233,9 +261,14 @@ function initTabs() {
   };
   tabs.forEach((t, i) => {
     t.addEventListener('click', () => select(t));
+    // 좌우 화살표 순환, Home/End(WAI-ARIA 탭 패턴)
     t.addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-      const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      let next = null;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      else if (e.key === 'Home') next = tabs[0];
+      else if (e.key === 'End') next = tabs[tabs.length - 1];
+      if (!next) return;
+      e.preventDefault();
       next.focus();
       select(next);
     });
@@ -376,7 +409,8 @@ function candlePlan() {
   return planCandleLoads({
     slots: settings.slots,
     selectedId: selected().id,
-    isRunning: (s) => !!engineOf(s.id)?.running,
+    // 원격 보기: 실행 중 종목의 캔들은 서버 엔진이 받으므로 화면용(포인트·RSI)은 브라우저가 P2로 받는다
+    isRunning: (s) => !app.remote && !!engineOf(s.id)?.running,
     isValid: (s) => validateParams(s.strategyId, s.params[s.strategyId]).ok,
     unitOf: slotUnit,
     // 받기에 실패한 캔들은 1분 동안 건너뛴다(한 종목 오류가 다른 카드를 막지 않게)
@@ -576,8 +610,8 @@ function slotRows() {
       badges,
       running: !!e?.running,
       selected: slot.id === sel.id,
-      toggleDisabled: !e?.running && (app.starting || !valid || !allowed),
-      toggleTitle: !allowed ? '서버 허용 마켓이 아닙니다' : !valid ? '설정 오류를 먼저 고치세요' : '',
+      toggleDisabled: !!lockReason() || (!e?.running && (app.starting || !valid || !allowed)),
+      toggleTitle: lockReason() || (!allowed ? '서버 허용 마켓이 아닙니다' : !valid ? '설정 오류를 먼저 고치세요' : ''),
       buyLabel: pos ? '추가매수' : '바로매수',
       buyDisabled: !buyAv.ok,
       buyTitle: buyAv.ok ? '' : buyAv.reason,
@@ -589,7 +623,7 @@ function slotRows() {
 function renderRows() {
   renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, onBuy: openBuy, tail: addItem });
   $('slot-count').textContent = `(${settings.slots.length}/${MAX_SLOTS})`;
-  $('add-slot-btn').disabled = settings.slots.length >= MAX_SLOTS;
+  $('add-slot-btn').disabled = !!lockReason() || settings.slots.length >= MAX_SLOTS;
 }
 
 // 슬롯 행 갱신은 묶어서 초당 최대 2회
@@ -667,7 +701,7 @@ async function removeSlotAction() {
   manager.forget(slot.id);
   // 다른 모드의 저장 상태도 지운다(두 모드 모두 미보유일 때만 삭제됨)
   const other = app.mode === 'paper' ? 'live' : 'paper';
-  const ob = store.get(botKey(other));
+  const ob = canWrite() ? store.get(botKey(other)) : null;
   if (ob?.slots?.[slot.id]) {
     delete ob.slots[slot.id];
     store.set(botKey(other), ob);
@@ -714,6 +748,29 @@ function parseNum(v) {
   return Number(s);
 }
 
+/** % 칸 값: 쉼표가 있으면 NaN + 쉼표 오류 표시(0,5가 5로 읽히지 않게), 아니면 숫자 */
+function pctValue(raw, key) {
+  if (pctCommaError(raw)) {
+    app.commaFields.add(key);
+    return NaN;
+  }
+  app.commaFields.delete(key);
+  return parseNum(raw);
+}
+
+// v2.5 작은 익절·하락폭 안내(오류 아님)
+function renderParamWarn() {
+  const slot = selected();
+  const p = slot.params.dip;
+  const okVal = (key) => validateParams('dip', { ...STRATEGIES.dip.defaults, [key]: p[key] }).ok;
+  const lines = [];
+  if (okVal('risePct')) lines.push(feeWarning(p.risePct));
+  if (okVal('dropPct')) lines.push(smallDropNote(p.dropPct));
+  V.setText($('param-warn'), lines.filter(Boolean).join(' '));
+  const tp = slot.safety.takeProfit;
+  V.setText($('tp-fee-warning'), tp?.on && tp.pct >= 0.1 ? feeWarning(tp.pct).replace('익절 ', '안전장치 익절 ') : '');
+}
+
 function renderSelectedHeader() {
   const slot = selected();
   const info = marketInfo(slot.market);
@@ -740,6 +797,7 @@ function renderSelected() {
 
 function fillForm() {
   const slot = selected();
+  app.commaFields.clear();
   const inv = slot.invest;
   document.querySelectorAll('input[name="invest-type"]').forEach((r) => { r.checked = r.value === inv.type; });
   $('invest-amount').value = String(inv.amount);
@@ -758,6 +816,7 @@ const PARAM_SHORT = { dropPct: '매수 하락(%)', risePct: '익절(%)', stopPct
 
 function renderStrategy() {
   const slot = selected();
+  for (const spec of PARAM_SPECS[slot.strategyId]) app.commaFields.delete(spec.key);
   const sid = slot.strategyId;
   // 한 줄 요약만 보이고, 자세한 설명은 마우스를 올리면 보인다
   $('strategy-desc').textContent = STRATEGIES[sid].summary;
@@ -769,7 +828,7 @@ function renderStrategy() {
     const id = `param-${spec.key}`;
     const input = V.el('input', { class: 'input', id, inputmode: 'decimal', value: String(p[spec.key]) });
     input.addEventListener('input', () => {
-      p[spec.key] = parseNum(input.value);
+      p[spec.key] = pctValue(input.value, spec.key);
       onSlotEdited();
       renderIndicators();
       if (spec.key === 'dropPct') syncDipPriceField();
@@ -896,6 +955,18 @@ function setErrors(el, errors) {
 function validateForm() {
   const slot = selected();
   const d = validateSlotDetailed(slot, settings.slots);
+  // 쉼표를 넣은 % 칸은 '값을 입력하세요' 대신 쉼표 안내
+  const comma = pctCommaError(',');
+  for (const spec of PARAM_SPECS[slot.strategyId]) {
+    if (!app.commaFields.has(spec.key)) continue;
+    d.params = d.params.filter((e) => !e.startsWith(spec.label));
+    d.params.push(`${spec.label}: ${comma}`);
+  }
+  for (const [key, label] of [['sl', '손절'], ['tp', '익절']]) {
+    if (!app.commaFields.has(key)) continue;
+    d.safety = d.safety.filter((e) => !e.startsWith(label));
+    d.safety.push(`${label} 기준: ${comma}`);
+  }
   app.errors.market = d.market;
   app.errors.params = d.params;
   app.errors.invest = d.invest;
@@ -910,6 +981,7 @@ function validateForm() {
   $('invest-amount').setAttribute('aria-invalid', String(slot.invest.type === 'fixed' && d.invest.length > 0));
   $('invest-ratio').setAttribute('aria-invalid', String(slot.invest.type === 'ratio' && d.invest.length > 0));
   setErrors($('safety-error'), d.safety);
+  renderParamWarn();
   app.errors.account = validateAccount(settings);
   setErrors($('account-error'), app.errors.account);
   renderServerNotes();
@@ -932,8 +1004,9 @@ function initForms() {
   const bindSlotNum = (id, set) => $(id).addEventListener('input', (e) => { set(selected().safety, parseNum(e.target.value)); onSlotEdited(); renderIndicators(); });
   bindSlotNum('max-order-paper', (s, v) => { s.maxOrderPaper = v; });
   bindSlotNum('max-order-live', (s, v) => { s.maxOrderLive = v; });
-  bindSlotNum('sl-pct', (s, v) => { s.stopLoss.pct = v; });
-  bindSlotNum('tp-pct', (s, v) => { s.takeProfit.pct = v; });
+  const bindSlotPct = (id, key, set) => $(id).addEventListener('input', (e) => { set(selected().safety, pctValue(e.target.value, key)); onSlotEdited(); renderIndicators(); });
+  bindSlotPct('sl-pct', 'sl', (s, v) => { s.stopLoss.pct = v; });
+  bindSlotPct('tp-pct', 'tp', (s, v) => { s.takeProfit.pct = v; });
   $('sl-on').addEventListener('change', (e) => { selected().safety.stopLoss.on = e.target.checked; onSlotEdited(); renderIndicators(); });
   $('tp-on').addEventListener('change', (e) => { selected().safety.takeProfit.on = e.target.checked; onSlotEdited(); renderIndicators(); });
 
@@ -1002,21 +1075,43 @@ function updateButtons() {
   const e = selEngine();
   const running = !!e?.running;
   const anyRunning = manager.runningCount > 0;
-  $('bot-config').disabled = running;
-  $('start-btn').disabled = running || app.starting || !formValid() || !serverAllows(slot);
-  $('stop-btn').disabled = !running;
-  $('sell-all-btn').disabled = !e?.state.position;
+  const locked = !!lockReason();
+  $('bot-config').disabled = running || locked;
+  $('start-btn').disabled = locked || running || app.starting || !formValid() || !serverAllows(slot);
+  $('start-btn').title = locked ? lockReason() : '';
+  $('stop-btn').disabled = locked || !running;
+  $('sell-all-btn').disabled = locked || !e?.state.position;
+  $('halt-btn').disabled = locked;
+  $('resume-btn').disabled = locked;
   const buyBtn = $('buy-now-btn');
   const av = buyAvailability(slot);
   buyBtn.textContent = e?.state.position ? '추가매수' : '바로매수';
   buyBtn.disabled = !av.ok;
   buyBtn.title = av.ok ? '' : av.reason;
   $('buy-now-note').textContent = av.ok || av.quiet ? '' : `매수 불가: ${av.reason}`;
-  $('remove-slot-btn').disabled = !!e?.state.position || settings.slots.length <= 1;
-  $('reset-paper-btn').disabled = anyRunning;
-  $('start-all-btn').disabled = app.starting || !settings.slots.some((s) => !engineOf(s.id)?.running);
-  $('stop-all-btn').disabled = !anyRunning;
-  $('liquidate-btn').disabled = !settings.slots.some((s) => engineOf(s.id)?.state.position);
+  $('remove-slot-btn').disabled = locked || !!e?.state.position || settings.slots.length <= 1;
+  $('reset-paper-btn').disabled = locked || anyRunning;
+  $('start-all-btn').disabled = locked || app.starting || !settings.slots.some((s) => !engineOf(s.id)?.running);
+  $('stop-all-btn').disabled = locked || !anyRunning;
+  $('liquidate-btn').disabled = locked || !settings.slots.some((s) => engineOf(s.id)?.state.position);
+  $('add-slot-btn').disabled = locked || settings.slots.length >= MAX_SLOTS;
+}
+
+/** 조작을 잠글 이유(없으면 ''): 다른 탭이 실행 중, 서버 엔진에 연결 안 됨 등 */
+function lockReason() {
+  if (app.remote) {
+    if (!app.liveToken) return '로컬 토큰 필요';
+    if (manager?.down) return '서버 응답 없음';
+    return '';
+  }
+  if (app.tabRole !== 'primary') return '다른 탭에서 실행 중';
+  if (app.engineUncertain) return '서버 상태 확인 불가';
+  return '';
+}
+
+/** 저장소에 써도 되는지: 원격 보기(서버가 실행 주체)나 보기 전용 탭은 쓰지 않는다 */
+function canWrite() {
+  return !app.remote && app.tabRole === 'primary';
 }
 
 function renderServerNotes() {
@@ -1095,7 +1190,7 @@ function makeBroker(mode) {
   if (mode === 'paper') {
     return new PaperBroker({
       load: () => store.get('paper'),
-      save: (acc) => store.set('paper', acc),
+      save: (acc) => { if (canWrite()) store.set('paper', acc); },
       getPrice: (m) => app.prices[m],
       slippage: (settings.slippage || 0) / 100,
       initialKrw: PAPER_INITIAL
@@ -1105,16 +1200,32 @@ function makeBroker(mode) {
 }
 
 function makeManager(mode) {
+  if (app.remote) {
+    // 서버 실행: 매니저는 하나(서버 상태를 보여 주는 원격 매니저). 모드는 서버가 정한다
+    app.restored = manager.restored.filter((id) => settings.slots.some((s) => s.id === id));
+    app.restoredWhy = manager.restoredWhy || '';
+    renderRestoreBanner();
+    return manager;
+  }
   const m = new BotManager({
     mode,
     broker: makeBroker(mode),
     getCandles: (unit, market, opts) => cache.get(unit, market, opts),
     getPrice: (mk) => app.prices[mk],
     load: () => store.get(botKey(mode)),
-    save: (d) => store.set(botKey(mode), d),
+    save: (d) => { if (canWrite()) store.set(botKey(mode), d); },
     getAccountSettings: () => settings.account,
     allowPartial: false // 결정 M2: 잔고가 설정 금액보다 적으면 사지 않음
   });
+  wireManager(m);
+  m.sync(settings.slots);
+  // 이전 실행 상태는 정지 상태로 복원하고, 사용자가 "재개"를 눌러야 다시 시작
+  app.restored = m.restored.filter((id) => settings.slots.some((s) => s.id === id));
+  renderRestoreBanner();
+  return m;
+}
+
+function wireManager(m) {
   m.addEventListener('log', (ev) => addLog(ev.detail));
   m.addEventListener('status', (ev) => {
     if (ev.detail.slotId === selected().id) {
@@ -1132,7 +1243,7 @@ function makeManager(mode) {
   });
   m.addEventListener('halt', (ev) => {
     renderHaltBand();
-    notifier?.onHalt({ mode, reason: ev.detail.reason });
+    if (!app.remote) notifier?.onHalt({ mode: app.mode, reason: ev.detail.reason });
     announce(`계좌 일일 한도 도달 — 신규 매수 중단: ${ev.detail.reason}`);
   });
   m.addEventListener('dataerror', (ev) => {
@@ -1140,11 +1251,6 @@ function makeManager(mode) {
     if (e?.status === 418) showDataNotice('업비트가 요청을 일시 차단했습니다');
     else if (e?.status === 429) showDataNotice('업비트 요청 한도(10초당 1회)에 걸림 · 잠시 후 다시 시도');
   });
-  m.sync(settings.slots);
-  // 이전 실행 상태는 정지 상태로 복원하고, 사용자가 "재개"를 눌러야 다시 시작
-  app.restored = m.restored.filter((id) => settings.slots.some((s) => s.id === id));
-  renderRestoreBanner();
-  return m;
 }
 
 // v2.3 전략 정리 배너: 더 이상 제공하지 않는 전략을 쓰던 슬롯을 조정 매수로 바꿨다는 알림(닫을 때까지 유지)
@@ -1158,9 +1264,15 @@ function renderStrategyBanner() {
   }).join(', ');
 }
 
+const DISCARD_WHY = '브라우저가 메모리를 아끼려고 이 탭을 정리해서 봇이 멈췄어요(그 사이 매매 없음). ';
+const DISCARD_TIP = " · 막으려면: 크롬/엣지 설정 > 성능 > '항상 활성 상태로 유지할 사이트'에 이 주소를 추가하거나 탭을 고정하세요.";
+
 function renderRestoreBanner() {
   const list = app.restored || [];
   $('restore-banner').hidden = !list.length;
+  // v2.5 (A) 탭 정리(discard) 뒤 다시 열린 경우 이유와 막는 방법을 함께 보여 준다
+  V.setText($('restore-why'), app.discarded ? DISCARD_WHY : app.restoredWhy || '');
+  V.setText($('restore-tip'), app.discarded ? DISCARD_TIP : '');
   $('restore-list').textContent = list.map((id) => {
     const s = settings.slots.find((x) => x.id === id);
     if (!s) return id;
@@ -1216,6 +1328,7 @@ async function startSlot(id) {
 
 // 여러 슬롯 시작(진행 표시). 캔들은 요청 줄에서 차례로 받는다
 async function runStarts(ids) {
+  if (!(await ensureArmed())) return;
   app.restored = (app.restored || []).filter((x) => !ids.includes(x));
   renderRestoreBanner();
   app.starting = true;
@@ -1319,7 +1432,11 @@ async function sellSelected() {
   ], { okLabel: '매도', danger: true });
   if (!ok) return;
   if (!e.running) manager.sync(settings.slots);
-  await e.sellPosition();
+  try {
+    await e.sellPosition();
+  } catch (err) {
+    $('start-progress').textContent = `매도 실패: ${err.message}`;
+  }
   renderStatus();
 }
 
@@ -1327,6 +1444,7 @@ async function sellSelected() {
 /** 매수 버튼을 켤 수 있는지. quiet: 안내 문구 없이 끄기만(마켓 없음) */
 function buyAvailability(slot) {
   if (!manager || !slot?.market) return { ok: false, reason: '마켓 없음', quiet: true };
+  if (lockReason()) return { ok: false, reason: lockReason() };
   if (!(app.prices[slot.market] > 0)) return { ok: false, reason: '현재가 대기' };
   const e = engineOf(slot.id);
   if (manager.limits.halted || (e?.running && e.state.exitOnly)) return { ok: false, reason: '오늘 계좌 한도로 신규 매수 중단' };
@@ -1414,6 +1532,7 @@ async function submitBuy(slot, expectAdd, { krw, startAfter }) {
   updateButtons();
   scheduleRows();
   try {
+    if (!(await ensureArmed())) return { ok: false, error: '실거래 진입 확인을 취소했습니다' };
     const r = await manager.manualBuy(slot.id, { krw, expectAdd, expectNew: !expectAdd, startAfter });
     if (!r.ok) return r;
     const name = slotName(slot);
@@ -1443,7 +1562,13 @@ async function liquidateAction() {
   if (app.mode === 'live') lines.push('⚠ 실거래 모드입니다. 실제 매도 주문이 나갑니다.');
   const ok = await confirmDialog('전 종목 청산', lines, { okLabel: '전 종목 매도', danger: true });
   if (!ok) return;
-  const results = await manager.liquidateAll();
+  let results;
+  try {
+    results = await manager.liquidateAll();
+  } catch (err) {
+    $('start-progress').textContent = `청산 실패: ${err.message}`;
+    return;
+  }
   const failed = results.filter((r) => !r.ok);
   $('start-progress').textContent = failed.length
     ? `청산 ${results.length - failed.length}/${results.length} 완료 · 실패: ${failed.map((r) => r.market).join(', ')}(로그 확인)`
@@ -1506,6 +1631,11 @@ function initBotButtons() {
     }
     const ok = await confirmDialog('모의 계좌 초기화', ['모의 잔고를 1,000,000원으로, 모든 종목의 모의 봇 포지션·실현손익과 계좌 하루 한도를 초기화합니다. 로그는 남습니다.'], { okLabel: '초기화', danger: true });
     if (!ok) return;
+    if (app.remote) {
+      const r = await manager.resetPaper();
+      if (!r.ok) await confirmDialog('모의 계좌 초기화', [r.message || r.code], { cancel: false });
+      return;
+    }
     const broker = manager.broker.kind === 'paper' ? manager.broker : makeBroker('paper');
     broker.reset(PAPER_INITIAL);
     if (app.mode === 'paper') manager.resetAll();
@@ -1517,6 +1647,10 @@ function initBotButtons() {
   });
 
   $('reset-settings-btn').addEventListener('click', async () => {
+    if (app.remote) {
+      await confirmDialog('설정 초기화', ['서버에서 실행 중이에요. 설정 탭의 "브라우저로 되돌리기" 뒤에 초기화할 수 있어요.'], { cancel: false });
+      return;
+    }
     if (manager.runningCount) {
       await confirmDialog('설정 초기화', ['실행 중인 종목을 모두 정지한 뒤에 초기화할 수 있습니다.'], { cancel: false });
       return;
@@ -1540,6 +1674,10 @@ function initBotButtons() {
   });
 
   $('clear-data-btn').addEventListener('click', async () => {
+    if (app.remote) {
+      await confirmDialog('저장 데이터 전체 삭제', ['서버에서 실행 중이에요. 설정 탭의 "브라우저로 되돌리기" 뒤에 지울 수 있어요.'], { cancel: false });
+      return;
+    }
     const ok = await confirmDialog('저장 데이터 전체 삭제', ['설정·모의 계좌·로그·봇 상태를 모두 지우고 새로고침합니다. (API 키는 원래 저장하지 않습니다)'], { okLabel: '삭제', danger: true });
     if (!ok) return;
     if (manager.runningCount) manager.stopAll('데이터 삭제');
@@ -1661,7 +1799,18 @@ async function requestMode(mode) {
     await confirmDialog('모드 전환', ['실행 중인 종목을 모두 정지한 뒤에 모드를 바꿀 수 있습니다.'], { cancel: false });
     return;
   }
+  if (lockReason()) {
+    await confirmDialog('모드 전환', [`지금은 바꿀 수 없어요: ${lockReason()}`], { cancel: false });
+    return;
+  }
   if (mode === 'paper') {
+    if (app.remote) {
+      const r = await manager.setMode('paper');
+      if (!r.ok) {
+        await confirmDialog('모드 전환', [r.message || r.code], { cancel: false });
+        return;
+      }
+    }
     setMode('paper');
     return;
   }
@@ -1676,7 +1825,17 @@ async function requestMode(mode) {
   app.liveToken = token;
   tokenStore.set(token);
   app.liveAuthFailed = false;
+  app.liveConfirmed = true;
   notifier?.resume();
+  if (app.remote) {
+    // 서버 실행: 서버 엔진을 실거래로(진입 확인 문구를 함께 보내 '무장')
+    manager.confirmPhrase = CONFIRM_PHRASE;
+    const r = await manager.setMode('live');
+    if (!r.ok) {
+      await confirmDialog('모드 전환', [r.message || r.code], { cancel: false });
+      return;
+    }
+  }
   setMode('live');
   refreshNotifyStatus();
 }
@@ -1694,12 +1853,16 @@ function initModeSwitch() {
 
   monitor = createServerMonitor({
     getBase: serverBase,
-    onChange: () => {
-      if (manager) renderServerChip();
+    onChange: (st) => {
+      if (manager) {
+        guardEngineOwner(st);
+        renderServerChip();
+        renderRunWhere();
+      }
       onNotifyServerChange();
     },
     onLost: () => {
-      if (app.mode === 'live' && manager.runningCount) manager.stopAll('로컬 서버 응답이 3회 연속 실패해 실거래 슬롯을 모두 정지했습니다', 'error');
+      if (!app.remote && app.mode === 'live' && manager?.runningCount) manager.stopAll('로컬 서버 응답이 3회 연속 실패해 실거래 슬롯을 모두 정지했습니다', 'error');
     }
   });
   const baseInput = $('server-base');
@@ -1716,7 +1879,9 @@ function initModeSwitch() {
     app.liveToken = '';
     notifyView.status = null;
     renderNotify();
-    if (app.mode === 'live' && !manager.runningCount) setMode('paper');
+    if (!app.remote && app.mode === 'live' && !manager.runningCount) setMode('paper');
+    renderEngineBanner();
+    updateButtons();
   });
   monitor.start();
 }
@@ -1925,34 +2090,495 @@ function tick() {
   }
 }
 
+// 화면 복귀·탭 정지(freeze) 해제 때: 시세 재연결 + 오래 멈췄던 실행 슬롯 강제 재조회
+function wakeUp() {
+  if (app.remote) {
+    manager.pollNow?.();
+    pumpCandleLoads();
+    return;
+  }
+  feed?.reconnectNow();
+  // 강제 재조회는 중단 구간(90초)을 넘긴 실행 슬롯 + 선택 슬롯만(전 슬롯을 한꺼번에 다시 받지 않음)
+  const now = Date.now();
+  const sel = selected().id;
+  for (const s of settings.slots) {
+    const e = engineOf(s.id);
+    if (!e?.running) continue;
+    if (s.id === sel || (e.state.lastBeat && now - e.state.lastBeat > GAP_MS)) e.heartbeat({ force: true }).catch(() => {});
+  }
+  // 정지 종목 캔들은 몰아서 받지 않고 기존 줄(P2, 한 건씩)에 맡긴다(선택 종목이 먼저)
+  pumpCandleLoads();
+}
+
+// 탭이 숨겨지거나 정지되기 직전: 정리(discard) 때는 beforeunload가 오지 않으므로 지금 저장한다
+function flushNow() {
+  try {
+    if (!app.remote) manager?.flush();
+  } catch (e) {
+    // 저장 실패는 무시(다음 저장 때 다시)
+  }
+}
+
 function initLifecycle() {
   window.addEventListener('beforeunload', (e) => {
-    if (manager.runningCount) {
+    if (!app.remote && manager.runningCount) {
       e.preventDefault();
       e.returnValue = '봇이 실행 중입니다. 닫으면 멈춥니다.';
     }
   });
   // 인터넷이 다시 연결되면 기다리지 않고 바로 재연결
-  window.addEventListener('online', () => feed.reconnectNow());
-  $('feed-chip').addEventListener('click', () => feed.reconnectNow());
+  window.addEventListener('online', () => feed?.reconnectNow());
+  $('feed-chip').addEventListener('click', () => feed?.reconnectNow());
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return;
-    feed.reconnectNow();
-    // 강제 재조회는 중단 구간(90초)을 넘긴 실행 슬롯 + 선택 슬롯만(전 슬롯을 한꺼번에 다시 받지 않음)
-    const now = Date.now();
-    const sel = selected().id;
-    for (const s of settings.slots) {
-      const e = engineOf(s.id);
-      if (!e?.running) continue;
-      if (s.id === sel || (e.state.lastBeat && now - e.state.lastBeat > GAP_MS)) e.heartbeat({ force: true }).catch(() => {});
+    if (document.visibilityState !== 'visible') {
+      flushNow();
+      return;
     }
-    // 정지 종목 캔들은 몰아서 받지 않고 기존 줄(P2, 한 건씩)에 맡긴다(선택 종목이 먼저)
-    pumpCandleLoads();
+    wakeUp();
+  });
+  // v2.5 (A) Page Lifecycle(크롬·엣지): 브라우저가 탭을 멈췄다(freeze) 깨우면(resume) 기록하고 바로 다시 판정
+  document.addEventListener('freeze', () => {
+    app.frozenAt = Date.now();
+    flushNow();
+  });
+  document.addEventListener('resume', () => {
+    const from = app.frozenAt;
+    app.frozenAt = 0;
+    if (from && !app.remote && manager?.runningCount) {
+      addLog({ at: Date.now(), mode: app.mode, kind: 'warn', market: '', msg: `브라우저가 탭을 멈췄다가 다시 깨움(${formatKst(from, 'hm')}~${formatKst(Date.now(), 'hm')}) — 그 사이 신호는 소급하지 않음` });
+    }
+    wakeUp();
   });
 }
 
+// ---------- v2.5 탭 하나만 실행 ----------
+// 같은 주소를 두 탭으로 열면 엔진이 둘 생겨 같은 잔고로 중복 매수할 수 있다. Web Locks(탭이 닫히면 자동 해제)를 쓰고,
+// 없으면 BroadcastChannel로 먼저 연 탭에 묻는다. 나중에 연 탭은 보기 전용(시작·매수 잠금)
+const TAB_LOCK = 'upbit-bot-engine';
+
+function acquireTabLock() {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
+  if (locks?.request) {
+    return new Promise((resolve) => {
+      let decided = false;
+      locks.request(TAB_LOCK, { ifAvailable: true }, (lock) => {
+        decided = true;
+        if (!lock) {
+          resolve('secondary');
+          // 먼저 연 탭이 닫히면 차례가 온다
+          locks.request(TAB_LOCK, () => {
+            onTabLockFreed();
+            return new Promise(() => {});
+          }).catch(() => {});
+          return undefined;
+        }
+        resolve('primary');
+        return new Promise(() => {}); // 이 탭이 닫힐 때까지 잡고 있는다
+      }).catch(() => { if (!decided) resolve('primary'); });
+    });
+  }
+  if (typeof BroadcastChannel === 'undefined') return Promise.resolve('primary');
+  return new Promise((resolve) => {
+    const ch = new BroadcastChannel(TAB_LOCK);
+    let role = null;
+    ch.onmessage = (ev) => {
+      if (ev.data === 'who' && role === 'primary') ch.postMessage('me');
+      else if (ev.data === 'me' && !role) {
+        role = 'secondary';
+        resolve(role);
+      } else if (ev.data === 'bye' && role === 'secondary') onTabLockFreed();
+    };
+    ch.postMessage('who');
+    setTimeout(() => {
+      if (role) return;
+      role = 'primary';
+      window.addEventListener('pagehide', () => ch.postMessage('bye'));
+      resolve(role);
+    }, 300);
+  });
+}
+
+function onTabLockFreed() {
+  if (app.tabRole !== 'secondary') return;
+  app.tabRole = 'freed';
+  renderEngineBanner();
+}
+
+
+
+// ---------- v2.5 (B) 서버 실행: 실행 주체 정하기 · 원격 보기 · 옮기기/되돌리기 ----------
+const ENGINE_OWNER_KEY = 'engineOwner';
+
+/** 이 화면을 로컬 서버가 직접 보여 주는지(서버 실행 기능은 http://localhost 화면에서만) */
+function servedByServer() {
+  return isServedLocally() && !settings.serverBase && isTopWindow();
+}
+
+function serverHasEngine() {
+  const s = monitor?.state;
+  return !!(s?.reachable && Array.isArray(s.features) && s.features.includes('engine'));
+}
+
+/**
+ * 시작할 때 한 번: 서버가 엔진을 돌리는 중이면 원격 보기(브라우저 엔진을 만들지 않음), 아니면 이 탭이 실행(탭 하나만)
+ * @returns {Promise<'paper'|'live'|null>} 원격 보기면 서버 모드
+ */
+async function decideEngine() {
+  if (servedByServer()) {
+    const h = await monitor.check();
+    if (h.reachable && h.engine?.owner === 'server') {
+      startRemote(h.engine.mode);
+      if (app.liveToken) await manager.load();
+      return manager.mode || h.engine.mode || 'paper';
+    }
+    if (!h.reachable) {
+      // 서버가 엔진을 돌리는지 알 수 없다 — 이 탭이 함부로 시작하지 않게 잠근다(모의는 확인 후 허용)
+      app.engineUncertain = true;
+    } else if (store.get(ENGINE_OWNER_KEY)) {
+      store.remove(ENGINE_OWNER_KEY);
+    }
+  }
+  app.tabRole = await acquireTabLock();
+  return null;
+}
+
+/**
+ * 이 탭이 브라우저 엔진(또는 보기 전용)인데 서버가 실행 주체가 됐으면(다른 브라우저·프로필에서 옮김, 서버 재시작 후 이어서 실행 등)
+ * 이 탭의 엔진을 멈추고(매도 없음) 새로고침해 원격 보기로 바꾼다 — 같은 잔고로 두 엔진이 돌지 않게.
+ * 서버가 다시 응답하고 실행 주체가 없으면 '서버 상태 확인 불가' 잠금을 푼다
+ */
+function guardEngineOwner(st) {
+  if (app.remote || app.engineReloading || !servedByServer() || !st?.reachable) return;
+  if (st.engine?.owner === 'server') {
+    app.engineReloading = true;
+    try {
+      if (manager.runningCount) manager.stopAll('서버에서 실행 중이라 이 탭의 실행을 멈춤(보유 유지)');
+      if (canWrite()) manager.flush();
+    } catch (e) {
+      // 새로고침으로 넘어간다
+    }
+    location.reload();
+    return;
+  }
+  if (app.engineUncertain) {
+    app.engineUncertain = false;
+    renderEngineBanner();
+    updateButtons();
+    scheduleRows();
+  }
+}
+
+function startRemote(mode) {
+  app.remote = true;
+  const call = createEngineApi({ base: serverBase() || '', getToken: () => app.liveToken });
+  const m = new RemoteManager({ call, getSettings: () => settings, onState: onRemoteState });
+  m.mode = mode || 'paper';
+  manager = m;
+  wireManager(m);
+  m.addEventListener('logs', (ev) => {
+    for (const mode2 of ['paper', 'live']) {
+      app.logs[mode2].length = 0;
+      app.logs[mode2].push(...(ev.detail.logs?.[mode2] || []).slice(0, MAX_LOGS));
+    }
+    renderLogs();
+    renderRecentTrades();
+  });
+  m.addEventListener('conn', () => {
+    if (m.down) onFeedStatus('offline', { reason: '서버 응답 없음' });
+    renderEngineBanner();
+    renderRunWhere();
+    updateButtons();
+    scheduleRows();
+  });
+  m.addEventListener('owner', () => {
+    // 다른 탭에서 되돌렸다 — 새로고침해서 이 탭이 실행 주체가 될지 다시 정한다.
+    // 되돌린 탭이 서버 데이터를 저장소에 다 쓴 뒤에 읽도록 잠깐 기다린다(먼저 새로고침하면 옮기기 전의 옛 값을 읽을 수 있음)
+    m.stopPolling();
+    setTimeout(() => location.reload(), 2000);
+  });
+  m.addEventListener('settings-error', (ev) => {
+    $('start-progress').textContent = `설정 저장 실패: ${ev.detail.message} — 서버 값으로 되돌립니다`;
+    app.remoteSettingsJson = '';
+    m.pollNow();
+  });
+  if (app.liveToken) m.schedule(0);
+}
+
+/** 폴링 결과 반영: 설정(바뀐 경우만), 시세, 모드, 계좌 */
+function onRemoteState(st) {
+  const json = JSON.stringify(st.settings2 || null);
+  if (st.settings2 && json !== app.remoteSettingsJson) {
+    app.remoteSettingsJson = json;
+    const mine = JSON.stringify(normalizeSettings2({ ...settings }));
+    if (!manager.hasPendingSettings && json !== mine) applyServerSettings(st.settings2);
+  }
+  if (st.mode && st.mode !== app.mode) {
+    app.mode = st.mode;
+    setMode(st.mode);
+  }
+  for (const t of Object.values(st.tickers || {})) {
+    const cur = app.tickers[t.market];
+    if (!cur || cur.price !== t.price || cur.ts !== t.ts) onTicker({ ...t, changePrice: 0 });
+  }
+  if (st.feed?.status) onFeedStatus(st.feed.status, { reason: st.feed.reason });
+  if (st.restored?.length && !(app.restored || []).length) {
+    app.restored = st.restored.filter((id) => settings.slots.some((s) => s.id === id));
+    app.restoredWhy = st.restoredWhy || '';
+    renderRestoreBanner();
+  }
+  renderHaltBand();
+  renderRunWhere();
+  renderEngineBanner();
+  refreshAccount();
+}
+
+function applyServerSettings(s2) {
+  const next = normalizeSettings2(structuredClone(s2));
+  if (!next || !next.slots.length) return;
+  for (const k of Object.keys(settings)) delete settings[k];
+  Object.assign(settings, next);
+  settings.notify = normalizeNotifySettings(settings.notify);
+  fillAccountForm();
+  renderSelected();
+  renderLogSlotOptions();
+  renderCopyOptions();
+  updateFeedMarkets();
+  renderNotify();
+  scheduleRows();
+}
+
+function fillAccountForm() {
+  const acc = settings.account;
+  $('daily-max').value = String(acc.dailyMaxOrders);
+  $('dl-pct').value = String(acc.dailyLossLimit.pct);
+  $('dl-on').checked = !!acc.dailyLossLimit.on;
+  $('slippage').value = String(settings.slippage);
+}
+
+/** 서버 실행 실거래: 서버를 다시 켰거나 처음이면 실거래 진입 확인(3단계)을 다시 거친다 */
+async function ensureArmed() {
+  if (!app.remote || app.mode !== 'live' || manager.armed || manager.confirmPhrase) return true;
+  const token = await openLiveDialog($('live-dialog'), { base: serverBase() || '', savedToken: app.liveToken });
+  if (!token) return false;
+  app.liveToken = token;
+  tokenStore.set(token);
+  manager.confirmPhrase = CONFIRM_PHRASE;
+  app.liveConfirmed = true;
+  return true;
+}
+
+function renderRunWhere() {
+  const box = $('run-where');
+  const show = servedByServer() && (app.remote || serverHasEngine());
+  box.hidden = !show;
+  if (!show) {
+    V.setText($('run-hint'), app.remote ? '서버에서 실행 중 · 탭을 닫아도 계속(PC 절전 X)' : '탭을 닫으면 멈춰요(다른 탭으로 가도 계속)');
+    return;
+  }
+  const status = $('run-where-status');
+  const btn = $('run-where-btn');
+  const needToken = !app.liveToken;
+  $('run-where-token-row').hidden = !needToken || app.remote;
+  if (app.remote) {
+    const n = manager.runningCount;
+    status.textContent = manager.down ? '⚠ 서버 응답 없음' : `● 이 PC 서버에서 실행 중 · ${n}종목 실행`;
+    status.className = `run-where-status ${manager.down ? 'warn' : 'ok'}`;
+    V.setText($('run-where-note'), '탭·브라우저를 닫아도 계속돼요(PC가 켜져 있고 절전하지 않는 동안). 카톡 알림도 서버가 직접 보내요.');
+    btn.textContent = '브라우저로 되돌리기';
+    btn.className = 'btn';
+    btn.disabled = !!lockReason();
+    V.setText($('run-hint'), '서버에서 실행 중 · 탭을 닫아도 계속(PC 절전 X)');
+  } else {
+    status.textContent = '지금: 이 브라우저 탭에서 실행';
+    status.className = 'run-where-status';
+    V.setText($('run-where-note'), '탭을 닫으면 봇도 멈춰요. 서버로 옮기면 탭·브라우저를 닫아도 계속 돌아요(PC가 켜져 있고 절전하지 않는 동안).');
+    btn.textContent = '서버에서 실행으로 옮기기';
+    btn.className = 'btn primary';
+    btn.disabled = !!lockReason() || app.starting || app.buying;
+    V.setText($('run-hint'), '탭을 닫으면 멈춰요(다른 탭으로 가도 계속)');
+  }
+}
+
+async function tokenForMove() {
+  if (app.liveToken) return app.liveToken;
+  const t = $('run-where-token').value.trim();
+  if (!t) {
+    V.setText($('run-where-msg'), '로컬 토큰(.env의 LOCAL_TOKEN)을 넣어 주세요');
+    $('run-where-token').focus();
+    return '';
+  }
+  const r = await verifyToken(serverBase() || '', t);
+  if (!r.ok) {
+    V.setText($('run-where-msg'), r.message);
+    return '';
+  }
+  $('run-where-token').value = '';
+  app.liveToken = t;
+  tokenStore.set(t);
+  app.liveAuthFailed = false;
+  notifier?.resume();
+  return t;
+}
+
+/** 브라우저 → 서버: 모두 정지(매도 없음) → 저장 → 서버로 보냄 → 서버가 기억한 종목을 시작 → 새로고침해 원격 보기 */
+async function moveToServer() {
+  V.setText($('run-where-msg'), '');
+  const token = await tokenForMove();
+  if (!token) return;
+  const live = app.mode === 'live';
+  const ids = settings.slots.filter((s) => engineOf(s.id)?.running).map((s) => s.id);
+  const lines = [
+    '봇을 이 PC의 서버로 옮깁니다. 탭·브라우저를 닫아도 계속 돌아요(PC가 켜져 있고 절전하지 않는 동안).',
+    ids.length ? `실행 중인 ${ids.length}종목은 잠깐 멈췄다가 서버에서 다시 시작합니다(매도하지 않음).` : '실행 중인 종목이 없어 정지 상태로 옮깁니다.',
+    '설정·모의 계좌·봇 상태·최근 로그가 이 PC의 server/data로 옮겨지고, 카톡 알림은 서버가 직접 보냅니다.'
+  ];
+  if (live) lines.push('⚠ 실거래 모드입니다. 서버에서도 실제 주문이 나갈 수 있습니다.');
+  const ok = await confirmDialog('서버에서 실행으로 옮기기', lines, { okLabel: '옮기기', danger: live });
+  if (!ok) return;
+  if (live && ids.length && !app.liveConfirmed) {
+    const t = await openLiveDialog($('live-dialog'), { base: serverBase() || '', savedToken: app.liveToken });
+    if (!t) return;
+    app.liveConfirmed = true;
+  }
+  const btn = $('run-where-btn');
+  btn.disabled = true;
+  V.setText($('run-where-msg'), '옮기는 중…');
+  if (manager.runningCount) manager.stopAll('서버로 옮기기 — 이 탭에서는 정지(보유 유지)');
+  // 진행 중인 주문이 끝날 때까지 기다린 뒤 저장
+  await manager.lock(() => null);
+  manager.flush();
+  const call = createEngineApi({ base: serverBase() || '', getToken: () => app.liveToken });
+  const r = await call('POST', '/api/engine/import', {
+    mode: app.mode,
+    settings2: settings,
+    bot2: { paper: store.get(botKey('paper')), live: store.get(botKey('live')) },
+    paper: store.get('paper'),
+    logs: { paper: app.logs.paper.slice(0, MAX_LOGS), live: app.logs.live.slice(0, MAX_LOGS) },
+    resume: ids,
+    ...(live && app.liveConfirmed ? { confirmPhrase: CONFIRM_PHRASE } : {})
+  });
+  if (!r.ok) {
+    // 실패하면 이 탭도 정지 상태로 남는다(돈이 움직이는 쪽보다 멈추는 쪽으로) — 재개 배너로 다시 시작할 수 있다
+    V.setText($('run-where-msg'), `옮기지 못했어요: ${r.message || r.code}. 이 탭의 종목은 정지 상태예요.`);
+    app.restored = ids;
+    renderRestoreBanner();
+    btn.disabled = false;
+    return;
+  }
+  // 브라우저 원본은 지우지 않고(되돌리기·서버 고장 대비) 표시만 남긴다
+  store.set(ENGINE_OWNER_KEY, { owner: 'server', at: Date.now() });
+  const fails = (r.results || []).filter((x) => !x.ok);
+  if (fails.length) store.set('engineMoveNote', fails.map((f) => `${f.id}: ${f.error}`).join(' / '));
+  location.reload();
+}
+
+/** 서버 → 브라우저: 서버 엔진 전체 정지(매도 없음) → 서버 데이터를 이 브라우저에 저장 → 새로고침(정지 상태 + 재개 배너) */
+async function moveToBrowser() {
+  const ok = await confirmDialog('브라우저로 되돌리기', [
+    '서버 실행을 멈추고 이 브라우저 탭에서 실행하도록 되돌립니다(매도하지 않음).',
+    '실행 중이던 종목은 정지 상태로 돌아오고, [재개]를 눌러야 다시 시작해요. 이후에는 탭을 닫으면 멈춰요.'
+  ], { okLabel: '되돌리기' });
+  if (!ok) return;
+  const r = await manager.release();
+  if (!r.ok || !r.data) {
+    V.setText($('run-where-msg'), `되돌리지 못했어요: ${r.message || r.code}`);
+    return;
+  }
+  const d = r.data;
+  if (d.settings2) store.set(SETTINGS_KEY, d.settings2);
+  for (const mode of ['paper', 'live']) {
+    if (d.bot2?.[mode]) store.set(botKey(mode), d.bot2[mode]);
+    if (Array.isArray(d.logs?.[mode])) store.set(`logs:${mode}`, d.logs[mode]);
+  }
+  if (d.paper) store.set('paper', d.paper);
+  store.remove(ENGINE_OWNER_KEY);
+  manager.stopPolling();
+  location.reload();
+}
+
+function initRunWhere() {
+  $('run-where-btn').addEventListener('click', () => (app.remote ? moveToBrowser() : moveToServer()));
+  $('run-where-token').addEventListener('keydown', (e) => { if (e.key === 'Enter') moveToServer(); });
+  const note = store.get('engineMoveNote');
+  if (note) {
+    store.remove('engineMoveNote');
+    setTimeout(() => { $('start-progress').textContent = `서버에서 시작하지 못한 종목: ${note}`; }, 0);
+  }
+}
+
+// ---------- v2.5 상단 실행 안내 띠(다른 탭 실행 중 · 서버 실행 토큰 · 서버 응답 없음 · 서버 확인 불가) ----------
+function renderEngineBanner() {
+  const band = $('engine-banner');
+  const text = $('engine-banner-text');
+  const input = $('engine-token');
+  const btn = $('engine-banner-btn');
+  let msg = '';
+  let showInput = false;
+  let btnText = '';
+  if (app.remote) {
+    if (!app.liveToken) {
+      msg = '이 PC 서버에서 봇이 실행 중이에요. 화면을 보고 조작하려면 로컬 토큰(.env의 LOCAL_TOKEN)을 넣어 주세요.';
+      showInput = true;
+      btnText = '확인';
+    } else if (manager?.authFailed) {
+      msg = '로컬 토큰 인증 실패 — 토큰을 다시 넣어 주세요.';
+      showInput = true;
+      btnText = '확인';
+    } else if (manager?.down) {
+      msg = '서버 응답 없음 — 서버가 꺼졌다면 봇도 멈춘 상태예요. 서버를 다시 켜면 이어서 보여요(이 탭이 대신 실행하지 않아요).';
+    }
+  } else if (app.tabRole === 'secondary') {
+    msg = '이 앱이 다른 탭에서 이미 실행 중이에요. 같은 잔고로 두 번 매매하지 않도록 이 탭은 보기 전용이에요.';
+  } else if (app.tabRole === 'freed') {
+    msg = '다른 탭이 닫혔어요. 새로고침하면 이 탭에서 실행할 수 있어요.';
+    btnText = '새로고침';
+  } else if (app.engineUncertain) {
+    msg = '서버 상태를 확인할 수 없어요(서버가 엔진을 돌리고 있을 수 있음). 그래서 시작·재개를 잠갔어요.';
+    btnText = '그래도 브라우저에서 실행(모의)';
+  }
+  band.hidden = !msg;
+  V.setText(text, msg);
+  input.hidden = !showInput;
+  btn.hidden = !btnText;
+  if (btnText) btn.textContent = btnText;
+}
+
+async function onEngineBannerBtn() {
+  if (app.tabRole === 'freed') {
+    location.reload();
+    return;
+  }
+  if (app.remote) {
+    const t = $('engine-token').value.trim();
+    if (!t) return;
+    const r = await verifyToken(serverBase() || '', t);
+    if (!r.ok) {
+      V.setText($('engine-banner-text'), r.message);
+      return;
+    }
+    $('engine-token').value = '';
+    app.liveToken = t;
+    tokenStore.set(t);
+    app.liveAuthFailed = false;
+    manager.authFailed = false;
+    renderEngineBanner();
+    manager.pollNow?.();
+    refreshNotifyStatus();
+    return;
+  }
+  if (app.engineUncertain) {
+    const ok = await confirmDialog('브라우저에서 실행', ['서버가 이미 봇을 실행 중이면 같은 모의 잔고로 두 번 매매할 수 있어요. 서버를 쓰지 않는 게 확실할 때만 계속하세요.'], { okLabel: '브라우저에서 실행' });
+    if (!ok) return;
+    app.engineUncertain = false;
+    renderEngineBanner();
+    renderRunWhere();
+    updateButtons();
+    scheduleRows();
+  }
+}
+
 // ---------- 시작 ----------
-function init() {
+async function init() {
   document.querySelectorAll('[data-risk-text], #risk-full').forEach((box) => {
     V.clear(box);
     RISK_TEXT.forEach((t) => box.append(V.el('p', { text: t })));
@@ -1963,19 +2589,34 @@ function init() {
   $('app-version').textContent = `v${APP_VERSION}`;
   $('app-version-2').textContent = `v${APP_VERSION}`;
 
+  // v2.5 (A) 브라우저가 이 탭을 정리(discard)했다가 다시 연 경우(크롬·엣지)
+  app.discarded = document.wasDiscarded === true;
+
   initTheme();
   initTabs();
   initForms();
   initNotify();
   initModeSwitch();
   initBotButtons();
-  setMode('paper');
+  initRunWhere();
+  $('engine-banner-btn').addEventListener('click', onEngineBannerBtn);
+  $('engine-token').addEventListener('keydown', (e) => { if (e.key === 'Enter') onEngineBannerBtn(); });
+
+  // 실행 주체 정하기: 로컬 서버가 엔진을 돌리는 중이면 원격 보기, 아니면 이 탭(다른 탭이 실행 중이면 보기 전용)
+  const remoteMode = await decideEngine();
+  setMode(remoteMode || 'paper');
   renderStrategyBanner();
   renderLogSlotOptions();
   renderSelected();
   renderRows();
+  renderEngineBanner();
+  renderRunWhere();
 
-  feed = createPriceFeed({ client, onTicker, onStatus: onFeedStatus, pollMs: ORIGIN_INTERVAL_MS });
+  if (!app.remote) {
+    feed = createPriceFeed({ client, onTicker, onStatus: onFeedStatus, pollMs: ORIGIN_INTERVAL_MS });
+  } else {
+    onFeedStatus('connecting');
+  }
   // 요청이 10.5초에 1번씩만 나가므로 선택 종목 캔들(P2, 먼저 넣어 바로 나감) → 실시간 연결(P0) → 마켓 목록(하루 캐시, P2)
   // → 나머지 정지 종목 캔들(P2, 한 건씩) 순으로 줄 세운다. 실행 중 종목의 판정(P1)은 언제나 P2보다 먼저 나간다
   pumpCandleLoads();

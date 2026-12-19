@@ -44,7 +44,11 @@ export const candleKey = (unit, market, count = 200) => requestKey(`/candles/${u
 
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = RATE_PER_SEC, minIntervalMs = 0, sleep = defaultSleep, now = () => Date.now() } = {}) {
+/**
+ * originGuard(v2.5, 로컬 서버 엔진용): Origin 없이 부르는 Node에서 minIntervalMs=0으로 시작하되,
+ * 응답의 Remaining-Req가 group=origin이면(Origin 한도가 걸린 것) 간격을 ORIGIN_INTERVAL_MS로 올린다. onOriginLimit()으로 한 번 알린다
+ */
+export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = RATE_PER_SEC, minIntervalMs = 0, sleep = defaultSleep, now = () => Date.now(), originGuard = false, onOriginLimit = () => {} } = {}) {
   const doFetch = fetchImpl || ((...a) => globalThis.fetch(...a));
   let tokens = ratePerSec;
   let lastRefill = now();
@@ -93,6 +97,10 @@ export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = 
       }
       const rr = parseRemainingReq(res.headers?.get?.('Remaining-Req'));
       if (rr && rr.sec <= 1) pauseUntil = Math.max(pauseUntil, now() + 1000);
+      if (originGuard && rr?.group === 'origin' && minIntervalMs < ORIGIN_INTERVAL_MS) {
+        minIntervalMs = ORIGIN_INTERVAL_MS;
+        try { onOriginLimit(); } catch (e) { /* 무시 */ }
+      }
       if (res.status === 429) {
         // 업비트 요청 제한: 이 요청만이 아니라 뒤에 줄 선 모든 요청을 함께 쉬게 한다(계속 두드리면 제한이 길어지거나 418 차단으로 바뀜)
         pauseUntil = Math.max(pauseUntil, now() + Math.max(minIntervalMs, 1000 * 2 ** Math.min(attempt + 1, 3)));
@@ -202,6 +210,7 @@ export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = 
     request,
     reserve,
     queueInfo,
+    get minIntervalMs() { return minIntervalMs; },
     getMarkets: (opts = {}) => request('/market/all', { isDetails: 'true' }, { priority: 2, ...opts }),
     getTickers: (markets, opts = {}) => request('/ticker', { markets: markets.join(',') }, { priority: 0, ...opts }),
     async getCandles(unit, market, count = 200, to, opts = {}) {

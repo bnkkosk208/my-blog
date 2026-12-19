@@ -21,6 +21,33 @@ export function normalizeNotifySettings(raw) {
 }
 
 /**
+ * 알림 보낼지·무엇을 보낼지(순수 함수, v2.5: 브라우저 큐와 서버 엔진이 함께 쓴다)
+ * @param {object} entry 로그 항목
+ * @param {{on,paper,alerts}} s 알림 설정
+ * @param {{ korean?:string, now?:number, alertSeen?:Map }} o alertSeen: 같은 오류 30분 1회 제한용(호출하는 쪽이 보관)
+ * @returns {{id:string, text:string}|null}
+ */
+export function notifyPlan(entry, s, { korean = '', now = Date.now(), alertSeen = new Map() } = {}) {
+  if (!s?.on || !entry) return null;
+  if (entry.mode === 'paper' && !s.paper) return null;
+  if (entry.kind === 'buy' || entry.kind === 'sell') return { id: notifyId(entry), text: formatTradeText(entry, { korean }) };
+  if (entry.kind === 'error' && s.alerts) {
+    const key = `${entry.mode}|${entry.slotId || entry.market}|${entry.msg}`;
+    if (now - (alertSeen.get(key) || -Infinity) < ALERT_THROTTLE_MS) return null;
+    alertSeen.set(key, now);
+    return { id: `${notifyId(entry)}:err`.slice(0, 100), text: formatAlertText(entry, { korean }) };
+  }
+  return null;
+}
+
+/** 계좌 한도로 신규 매수 중단 알림(설정에서 경고 알림을 켰을 때만) */
+export function haltPlan({ mode, reason, at = Date.now() }, s) {
+  if (!s?.on || !s.alerts) return null;
+  if (mode === 'paper' && !s.paper) return null;
+  return { id: `${mode}:halt:${Math.round(at)}`, text: formatAlertText({ mode, reason, at }, { kind: 'halt' }) };
+}
+
+/**
  * @param {object} o
  * @param {()=>string|null} o.getBase 로컬 서버 주소(''=현재 주소, null=로컬 서버 없음)
  * @param {()=>string} o.getToken 로컬 토큰(sessionStorage)
@@ -151,20 +178,11 @@ export function createNotifier({
       if (!s.on || !entry || !available()) return false;
       // (Review) 새 탭 등 로컬 토큰이 없으면 보내지 않는다 — 빈 토큰 요청은 서버 잠금 횟수만 쌓고 큐를 멈춘다
       if (!getToken()) return false;
-      if (entry.mode === 'paper' && !s.paper) return false;
       const korean = entry.market ? koreanOf(entry.market) || '' : '';
-      if (entry.kind === 'buy' || entry.kind === 'sell') {
-        enqueue(notifyId(entry), formatTradeText(entry, { korean }));
-        return true;
-      }
-      if (entry.kind === 'error' && s.alerts) {
-        const key = `${entry.mode}|${entry.slotId || entry.market}|${entry.msg}`;
-        const t = now();
-        if (t - (alertSeen.get(key) || -Infinity) < ALERT_THROTTLE_MS) return false;
-        alertSeen.set(key, t);
-        enqueue(`${notifyId(entry)}:err`.slice(0, 100), formatAlertText(entry, { korean }));
-        return true;
-      }
+      const plan = notifyPlan(entry, s, { korean, now: now(), alertSeen });
+      if (!plan) return false;
+      enqueue(plan.id, plan.text);
+      return true;
     } catch (e) {
       // 알림은 매매에 영향을 주지 않는다
     }
@@ -175,10 +193,10 @@ export function createNotifier({
   function onHalt({ mode, reason, at = now() }) {
     try {
       const s = getSettings() || DEFAULT_NOTIFY_SETTINGS;
-      if (!s.on || !s.alerts || !available() || !getToken()) return false;
-      if (mode === 'paper' && !s.paper) return false;
-      const id = `${mode}:halt:${Math.round(at)}`;
-      enqueue(id, formatAlertText({ mode, reason, at }, { kind: 'halt' }));
+      if (!available() || !getToken()) return false;
+      const plan = haltPlan({ mode, reason, at }, s);
+      if (!plan) return false;
+      enqueue(plan.id, plan.text);
       return true;
     } catch (e) {
       return false;

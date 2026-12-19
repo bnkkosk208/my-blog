@@ -1,5 +1,5 @@
 // 실거래 진입 관문: 로컬 서버 상태 칩, 토큰 확인, 3단계 진입 모달
-const CONFIRM_PHRASE = '실거래 시작';
+export const CONFIRM_PHRASE = '실거래 시작';
 
 export function isServedLocally(loc = window.location) {
   return loc.protocol === 'http:' && (loc.hostname === '127.0.0.1' || loc.hostname === 'localhost') && !!loc.port;

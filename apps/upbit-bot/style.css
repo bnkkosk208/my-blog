@@ -483,3 +483,18 @@ body:not(.is-live) #server-chip { display: none; }
 .notify-recent { margin: 0; overflow-wrap: anywhere; }
 .notify-recent:empty, .notify-msg:empty, #notify-hint:empty { display: none; }
 .notify-box[data-unavailable="true"] .notify-ctl { display: none; }
+
+/* ========== v2.5 백테스트(설정 탭 접기)·실행 위치·백그라운드 안내 ========== */
+.bt-section, .bg-help { margin: 0 0 10px; border: 1px solid var(--border); border-radius: var(--radius); padding: 0 10px; }
+.bt-section summary, .bg-help summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; font-size: 0.9rem; overflow-wrap: anywhere; }
+.bt-section[open], .bg-help[open] { padding-bottom: 8px; }
+.bg-help { margin: 8px 0 0; }
+.bg-help summary { font-weight: 400; color: var(--text-muted); font-size: 0.85rem; }
+.run-where { margin: 0 0 4px; }
+.run-where-status { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.run-where-status.ok { color: var(--ok, var(--accent)); }
+.run-where-status.warn { color: var(--warn); }
+#param-warn:empty, #tp-fee-warning:empty, #run-where-msg:empty, #run-where-note:empty { display: none; }
+#engine-banner .banner-actions { flex-wrap: wrap; }
+#engine-banner .input { flex: 1 1 140px; min-width: 0; min-height: 44px; }
+#engine-banner > span:first-child { overflow-wrap: anywhere; min-width: 0; }
