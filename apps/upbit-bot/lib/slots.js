@@ -2,14 +2,17 @@
 import { STRATEGIES, validateParams } from './strategies.js';
 import { MIN_ORDER_KRW } from './market-rules.js';
 
-// 종목 수 한도: 브라우저 실행은 업비트 Origin 한도(10초 1회) 때문에 5개, 로컬 서버 실행은 10개
-export const MAX_SLOTS_BROWSER = 5;
+// 종목 수 한도: v2.7부터 브라우저·로컬 서버 실행 모두 10개(오라버니 요청).
+// 브라우저는 업비트 Origin 한도(10초 1회) 때문에 일봉을 종목마다 차례로 받아, 시작·오전 9시 갱신 때 종목이 많으면 최대 약 2분 걸린다
+export const MAX_SLOTS_BROWSER = 10;
+/** 브라우저 실행에서 이 개수를 넘으면 "갱신이 느릴 수 있음" 안내를 보여 준다 */
+export const SLOW_SLOTS_BROWSER = 5;
 export const MAX_SLOTS_SERVER = 10;
 /** 실행 주체별 최대 종목 수. runner: 'server' | 'browser' */
 export function maxSlotsFor(runner) {
   return runner === 'server' ? MAX_SLOTS_SERVER : MAX_SLOTS_BROWSER;
 }
-/** 서버 → 브라우저 되돌리기 가능 여부: 브라우저 한도(5개)를 넘으면 거부 */
+/** 서버 → 브라우저 되돌리기 가능 여부: 브라우저 한도(MAX_SLOTS_BROWSER)를 넘으면 거부 */
 export function canReturnToBrowser(settings) {
   const n = settings?.slots?.length || 0;
   if (n > MAX_SLOTS_BROWSER) {
@@ -172,7 +175,7 @@ export function firstFreeMarket(slots, candidates = DEFAULT_MARKETS) {
   return candidates.find((m) => !used.has(m)) || '';
 }
 
-/** 슬롯 추가(설정 객체를 바꾼다). max개(기본: 브라우저 5개, 서버 실행은 10개) 이상이면 거부 */
+/** 슬롯 추가(설정 객체를 바꾼다). max개(기본: 브라우저 한도) 이상이면 거부 */
 export function addSlot(settings, { market, max = MAX_SLOTS_BROWSER } = {}) {
   if (settings.slots.length >= max) {
     const why = max < MAX_SLOTS_SERVER ? ` (브라우저 실행 기준 · 로컬 서버에서 실행하면 ${MAX_SLOTS_SERVER}개까지)` : '';

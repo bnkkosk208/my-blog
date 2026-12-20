@@ -681,3 +681,6 @@ body.is-live .risk-bar { border-top: 2px solid var(--live); }
 }
 .tabs .panel-toggle { position: relative; }
 .tabs .panel-toggle::after { content: ""; position: absolute; left: 0; top: 25%; bottom: 25%; width: 1px; background: var(--border); }
+
+#slots-slow-note:empty { display: none; }
+#slots-slow-note { margin: 6px 2px 0; }

@@ -11,7 +11,7 @@ import { createCandleCache } from '../lib/candle-cache.js';
 import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
 import {
-  SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser
+  SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser
 } from '../lib/slots.js';
 import { kstStamp, clampText } from '../lib/notify-format.js';
 import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
@@ -471,7 +471,7 @@ export function createEngineHost({
 
   async function doRelease() {
     if (meta.owner !== 'server' || !manager) return ok({ owner: 'none', data: exportData() });
-    // (Review) 브라우저 실행은 5개까지 — 화면에서 막지만 옛 탭·직접 호출로 6개 이상이 브라우저로 넘어가 한꺼번에 돌지 않게 서버도 거부
+    // (Review) 브라우저 실행 한도를 넘으면 — 화면에서 막지만 옛 탭·직접 호출로 6개 이상이 브라우저로 넘어가 한꺼번에 돌지 않게 서버도 거부
     const can = canReturnToBrowser(settings);
     if (!can.ok) return bad(409, 'too_many_slots', can.error);
     const running = settings.slots.filter((s) => manager.get(s.id)?.running).map((s) => s.id);
@@ -501,7 +501,7 @@ export function createEngineHost({
 
   /** Origin 한도(10.5초 간격)에서 종목이 브라우저 한도(5개)보다 많으면 시세·캔들 갱신이 느려질 수 있다고 한 번 알린다 */
   function warnSlowIfMany() {
-    if (!originLimited || slowWarned || !settings || settings.slots.length <= MAX_SLOTS_BROWSER) return;
+    if (!originLimited || slowWarned || !settings || settings.slots.length <= SLOW_SLOTS_BROWSER) return;
     slowWarned = true;
     const msg = `업비트 Origin 한도(10초 1회)가 걸려 있어 종목 ${settings.slots.length}개면 시세·캔들 갱신이 느려질 수 있어요(5개 이하 권장)`;
     log(`경고: ${msg}`);

@@ -136,13 +136,14 @@
 
     <section class="board-wrap" aria-labelledby="slots-title">
       <div class="board-head">
-        <h2 class="card-title" id="slots-title">종목 <span class="muted small" id="slot-count">(1/5)</span></h2>
+        <h2 class="card-title" id="slots-title">종목 <span class="muted small" id="slot-count">(1/10)</span></h2>
         <button type="button" class="chip chip-btn" id="feed-chip">○ 연결 중</button>
       </div>
       <p class="notice small" id="feed-reason" role="status"></p>
       <ul class="board" id="slot-list" role="list" aria-label="종목 카드 · 눌러서 로그·백테스트 대상 선택">
         <li class="add-card" id="add-slot-item"><button type="button" class="add-slot" id="add-slot-btn">+ 종목 추가</button></li>
       </ul>
+      <p class="muted small" id="slots-slow-note"></p>
       <p class="sr-only" id="slot-live" aria-live="polite"></p>
       <p class="sr-only" id="price-live" aria-live="polite"></p>
     </section>

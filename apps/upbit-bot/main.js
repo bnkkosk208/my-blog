@@ -10,7 +10,7 @@ import { PaperBroker, LiveBroker, coinOf, PAPER_INITIAL_KRW } from './lib/broker
 import { BotManager } from './lib/bot-manager.js';
 import { createCandleCache } from './lib/candle-cache.js';
 import {
-  MAX_SLOTS_BROWSER, maxSlotsFor, canReturnToBrowser, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
+  MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, maxSlotsFor, canReturnToBrowser, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
   addSlot, removeSlot, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY, normalizeSettings2
 } from './lib/slots.js';
 import * as V from './ui/views.js';
@@ -657,7 +657,7 @@ function slotRows() {
   });
 }
 
-/** 지금 실행 주체의 최대 종목 수(로컬 서버 실행 10개, 브라우저 실행 5개) */
+/** 지금 실행 주체의 최대 종목 수(v2.7: 둘 다 10개) */
 function maxSlots() {
   return maxSlotsFor(app.remote ? 'server' : 'browser');
 }
@@ -665,6 +665,10 @@ function maxSlots() {
 function renderRows() {
   renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, onBuy: openBuy, onSettings: openSettings, onSell: sellSlot, tail: addItem });
   $('slot-count').textContent = `(${settings.slots.length}/${maxSlots()})`;
+  // v2.7: 브라우저 실행에서 종목이 많으면 업비트 요청 한도(10초 1회) 때문에 일봉을 차례로 받는다는 안내
+  V.setText($('slots-slow-note'), !app.remote && settings.slots.length > SLOW_SLOTS_BROWSER
+    ? `ⓘ 종목이 ${settings.slots.length}개라 시작할 때와 오전 9시 일봉이 바뀔 때 차트를 차례로 받느라 최대 약 ${Math.ceil(settings.slots.length * 10.5 / 60)}분 걸릴 수 있어요. 시세는 실시간으로 계속 받아요.`
+    : '');
   $('add-slot-btn').disabled = !!lockReason() || settings.slots.length >= maxSlots();
 }
 
@@ -2554,7 +2558,7 @@ function renderRunWhere() {
     status.textContent = manager.down ? '⚠ 서버 응답 없음' : `● 이 PC 서버에서 실행 중 · ${n}종목 실행`;
     status.className = `run-where-status ${manager.down ? 'warn' : 'ok'}`;
     const over = settings.slots.length > MAX_SLOTS_BROWSER;
-    V.setText($('run-where-note'), `탭·브라우저를 닫아도 계속돼요(PC가 켜져 있고 절전하지 않는 동안). 카톡 알림도 서버가 직접 보내요. 서버 실행은 종목 최대 10개, 브라우저 실행은 5개${over ? ` — 브라우저로 되돌리려면 종목을 ${MAX_SLOTS_BROWSER}개 이하로 줄이세요` : ''}.`);
+    V.setText($('run-where-note'), `탭·브라우저를 닫아도 계속돼요(PC가 켜져 있고 절전하지 않는 동안). 카톡 알림도 서버가 직접 보내요. 종목은 최대 ${MAX_SLOTS_BROWSER}개${over ? ` — 브라우저로 되돌리려면 종목을 ${MAX_SLOTS_BROWSER}개 이하로 줄이세요` : ''}.`);
     btn.textContent = '브라우저로 되돌리기';
     btn.className = 'btn';
     btn.disabled = !!lockReason();

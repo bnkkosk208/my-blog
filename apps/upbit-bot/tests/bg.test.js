@@ -617,12 +617,9 @@ test('서버 실행 종목 수: API로 10개까지 추가·11번째 거부, impo
     assert.equal(imp10.status, 200);
     assert.equal((await t.call('GET', '/api/engine/state')).body.settings2.slots.length, 10);
 
-    // Review: 6개 이상이면 서버도 브라우저로 되돌리기를 거부(엔진은 그대로 서버 실행)
+    // v2.7: 브라우저도 10개까지라 10개면 브라우저로 되돌리기 허용
     const rel = await t.call('POST', '/api/engine/release');
-    assert.equal(rel.status, 409);
-    assert.equal(rel.body.code, 'too_many_slots');
-    assert.match(rel.body.message, /5개 이하로 줄인 뒤/);
-    assert.equal((await t.call('GET', '/api/engine/state')).body.owner, 'server');
+    assert.equal(rel.status, 200, JSON.stringify(rel.body));
   } finally {
     await t.close();
   }
