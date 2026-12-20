@@ -251,17 +251,27 @@ function initTheme() {
 
 // ---------- 탭 ----------
 function initTabs() {
+  // v2.6 로그·설정 패널은 처음엔 접혀 있다(롤업). 탭을 누르면 펼치고, 열린 탭을 다시 누르거나 ⌃를 누르면 접는다.
   const tabs = [...document.querySelectorAll('[role="tab"]')];
-  const select = (tab) => {
+  const toggle = $('panel-toggle');
+  const panel = toggle.closest('.panel');
+  let last = tabs[0];
+  const render = (tab) => {
     tabs.forEach((t) => {
       const on = t === tab;
       t.setAttribute('aria-selected', String(on));
-      t.tabIndex = on ? 0 : -1;
+      t.tabIndex = on || (!tab && t === last) ? 0 : -1;
       $(t.getAttribute('aria-controls')).hidden = !on;
     });
+    const open = !!tab;
+    panel.classList.toggle('rolled', !open);
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.setAttribute('aria-label', open ? '로그·설정 접기' : '로그·설정 펼치기');
   };
+  const current = () => tabs.find((t) => t.getAttribute('aria-selected') === 'true') || null;
+  const select = (tab) => { last = tab; render(tab); };
   tabs.forEach((t, i) => {
-    t.addEventListener('click', () => select(t));
+    t.addEventListener('click', () => (current() === t ? render(null) : select(t)));
     // 좌우 화살표 순환, Home/End(WAI-ARIA 탭 패턴)
     t.addEventListener('keydown', (e) => {
       let next = null;
@@ -274,6 +284,8 @@ function initTabs() {
       select(next);
     });
   });
+  toggle.addEventListener('click', () => (current() ? render(null) : select(last)));
+  render(null);
 }
 
 // ---------- 마켓 목록 ----------

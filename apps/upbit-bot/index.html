@@ -133,11 +133,12 @@
 
     <section class="card panel" aria-label="로그·설정 패널">
       <div class="tabs" role="tablist" aria-label="패널">
-        <button type="button" role="tab" id="tab-log" aria-controls="panel-log" aria-selected="true">로그</button>
+        <button type="button" role="tab" id="tab-log" aria-controls="panel-log" aria-selected="false">로그</button>
         <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">설정</button>
+        <button type="button" class="panel-toggle" id="panel-toggle" aria-expanded="false" aria-label="로그·설정 펼치기"></button>
       </div>
 
-      <div role="tabpanel" id="panel-log" aria-labelledby="tab-log">
+      <div role="tabpanel" id="panel-log" aria-labelledby="tab-log" hidden>
         <h3 class="sub-title recent-title">최근 매매 · <span id="recent-name">-</span></h3>
         <ul class="recent-trades" id="recent-trades" aria-label="선택 종목 최근 매매 3건"></ul>
         <p class="muted small" id="recent-empty">이 종목의 매매 기록이 없습니다.</p>
@@ -179,8 +180,10 @@
           <p class="small notify-msg" id="run-where-msg" role="status"></p>
         </section>
 
+        <details class="set-sec" id="sec-account">
+        <summary>계좌 한도 (전 종목 합산)</summary>
         <fieldset id="account-config" class="fieldset">
-          <legend class="sub-title">계좌 한도 (전 종목 합산)</legend>
+          <legend class="sr-only">계좌 한도 (전 종목 합산)</legend>
           <div class="grid2">
             <label class="field">
               <span class="field-label">하루 최대 주문 횟수(매수+매도, 전 종목 합산)</span>
@@ -199,11 +202,15 @@
           <p class="muted small" id="server-daily-note"></p>
           <p class="error small" id="account-error" role="alert"></p>
         </fieldset>
+        </details>
 
-        <h3 class="sub-title">모의 계좌</h3>
+        <details class="set-sec" id="sec-paper">
+        <summary>모의 계좌</summary>
         <button type="button" class="btn" id="reset-paper-btn">모의 계좌 초기화 (1,000,000원)</button>
+        </details>
 
-        <h3 class="sub-title">로컬 서버 연결 (실거래)</h3>
+        <details class="set-sec" id="sec-server">
+        <summary>로컬 서버 연결 (실거래)</summary>
         <p class="small">실거래는 각자 자기 PC에 <code>apps/upbit-bot</code> 폴더를 내려받아 <code>server</code>를 실행하고, <code>http://127.0.0.1:8787/</code>로 이 앱을 열었을 때만 쓸 수 있습니다. 본인 API 키는 본인 PC의 <code>server/.env</code>에만 넣습니다. 설치 방법은 server 폴더의 README를 보세요.</p>
         <label class="field">
           <span class="field-label">서버 주소 (비우면 현재 주소)</span>
@@ -214,8 +221,10 @@
           <button type="button" class="btn small" id="token-clear-btn">토큰 지우기</button>
         </div>
         <p class="small muted" id="server-detail"></p>
+        </details>
 
-        <h3 class="sub-title" id="notify-title">카카오톡 매매 알림</h3>
+        <details class="set-sec" id="sec-notify">
+        <summary><span id="notify-title">카카오톡 매매 알림</span></summary>
         <div class="notify-box" id="notify-box" role="group" aria-labelledby="notify-title">
           <p class="notify-status off" id="notify-status" role="status">○ 확인 중</p>
           <p class="small muted" id="notify-hint"></p>
@@ -243,17 +252,22 @@
           <p class="small muted">ⓘ 카카오톡 "나와의 채팅"으로 옵니다. 카카오 정책상 소리·푸시 알림은 울리지 않아요.</p>
           <p class="small muted">ⓘ 체결 내용(종목·가격·수량·금액·손익)이 카카오 서버를 거쳐 내 카톡에 저장됩니다. 설정 방법은 server 폴더 README의 ⑪을 보세요.</p>
         </div>
+        </details>
 
-        <h3 class="sub-title">데이터</h3>
+        <details class="set-sec" id="sec-data">
+        <summary>데이터</summary>
         <p class="small muted">앱 버전 <span id="app-version-2"></span></p>
         <p class="small muted">설정·모의 계좌·로그·봇 상태는 <strong>이 브라우저에만 저장됨</strong>(서버에서 실행으로 옮기면 내 PC의 <code>server/data</code>에 저장) — 외부 서버나 다른 사람에게 전송되지 않으며(카톡 알림을 켜면 체결 내용만 내 PC의 로컬 서버를 거쳐 카카오로 전송), 다른 브라우저·기기와 공유되지 않습니다. API 키는 브라우저에 저장하지 않습니다.</p>
         <div class="bot-buttons">
           <button type="button" class="btn" id="reset-settings-btn">설정 초기화</button>
           <button type="button" class="btn danger" id="clear-data-btn">저장 데이터 전체 삭제</button>
         </div>
+        </details>
 
-        <h3 class="sub-title">투자 위험 고지</h3>
+        <details class="set-sec" id="sec-risk">
+        <summary>투자 위험 고지</summary>
         <div class="risk-text" id="risk-full"></div>
+        </details>
       </div>
     </section>
   </main>

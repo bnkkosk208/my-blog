@@ -11,13 +11,17 @@ import { slotLockNote } from '../ui/slot-dialog.js';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 
-test('cards-1 봇 탭 없음, 탭 순서 로그·설정, 로그 탭이 처음 선택', () => {
+test('cards-1 봇 탭 없음, 탭 순서 로그·설정, 패널은 처음엔 접힘(롤업)', () => {
   for (const id of ['tab-bot', 'panel-bot', 'buy-now-btn', 'sell-all-btn', 'buy-now-note', 'safety-sum']) {
     assert.ok(!html.includes(`id="${id}"`), `${id} 남음`);
   }
   const tabs = [...html.matchAll(/role="tab" id="([^"]+)"[^>]*aria-selected="([^"]+)"/g)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(tabs, [['tab-log', 'true'], ['tab-settings', 'false']]);
-  assert.match(html, /<div role="tabpanel" id="panel-log" aria-labelledby="tab-log">/, '로그 패널은 처음부터 보임');
+  assert.deepEqual(tabs, [['tab-log', 'false'], ['tab-settings', 'false']]);
+  assert.match(html, /<div role="tabpanel" id="panel-log" aria-labelledby="tab-log" hidden>/, '로그 패널도 처음엔 접힘');
+  assert.match(html, /id="panel-toggle" aria-expanded="false"/);
+  for (const id of ['sec-account', 'sec-paper', 'sec-server', 'sec-notify', 'sec-data', 'sec-risk']) {
+    assert.match(html, new RegExp(`<details class="set-sec" id="${id}">`), `${id} 접기 칸(처음 닫힘)`);
+  }
   assert.match(html, /<div role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden>/);
 });
 

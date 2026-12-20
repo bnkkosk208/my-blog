@@ -540,3 +540,20 @@ body:not(.is-live) #server-chip { display: none; }
   .slot-dialog-actions { padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px)); }
   .slot-dialog-body { padding: 10px 12px; }
 }
+
+/* (v2.6) 로그·설정 패널 롤업: 처음엔 탭 줄만 보이고, 펼침 버튼(⌄/⌃)이 오른쪽에 */
+.panel .tabs { align-items: center; }
+.panel-toggle { margin-left: auto; min-width: 44px; min-height: 44px; border: 0; background: transparent; color: var(--text-muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.panel-toggle::before { content: ""; width: 9px; height: 9px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-2px) rotate(45deg); transition: transform .15s; }
+.panel-toggle[aria-expanded="true"]::before { transform: translateY(2px) rotate(-135deg); }
+.panel-toggle:hover { color: var(--accent); }
+.panel.rolled .tabs { border-bottom-color: transparent; margin-bottom: 0; }
+/* 설정 탭 안 구역도 접어 둔다(백테스트 칸과 같은 모양) */
+.set-sec { margin: 0 0 10px; border: 1px solid var(--border); border-radius: var(--radius); padding: 0 10px; }
+.set-sec > summary { min-height: 44px; display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; font-size: 0.9rem; list-style: none; overflow-wrap: anywhere; }
+.set-sec > summary::-webkit-details-marker { display: none; }
+.set-sec > summary::after { content: ""; flex: 0 0 auto; margin-left: auto; width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); transition: transform .15s; opacity: .7; }
+.set-sec[open] > summary::after { transform: rotate(-135deg); }
+.set-sec > summary:hover { color: var(--accent); }
+.set-sec[open] { padding-bottom: 10px; }
+.set-sec > .fieldset { border: 0; padding: 0; margin: 0; }
