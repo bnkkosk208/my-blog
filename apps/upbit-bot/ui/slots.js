@@ -308,10 +308,12 @@ function updatePoints(box, p) {
   if (pt.state === 'lines') {
     pt.lines.forEach((l, i) => {
       const line = box.children[i];
-      setClass(line, `cp-line ${l.kind}${l.hit ? ' hit' : ''}`);
+      setClass(line, `cp-line ${l.kind}${l.hit ? ' hit' : ''}${l.blocked ? ' blocked' : ''}`);
       setText(line.children[0], l.name);
       setText(line.children[1], fmtPrice(l.price));
       setText(line.children[2], l.gapText);
+      // v2.6: 사지 않는 이유(마우스를 올리면 전체 문장)
+      if ((line.title || '') !== (l.title || '')) line.title = l.title || '';
     });
   } else {
     setText(box.firstChild, pt.text);

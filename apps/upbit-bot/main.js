@@ -2,7 +2,7 @@
 import { createStore, tokenStore } from './lib/store.js';
 import { createPublicClient, createPriceFeed, normalizeMarkets, ORIGIN_INTERVAL_MS, candleKey } from './lib/upbit-public.js';
 import { STRATEGIES, PARAM_SPECS, STRATEGY_UNIT, evaluate, validateParams } from './lib/strategies.js';
-import { CANDLE_UNITS, closedOnly, formatKst } from './lib/candles.js';
+import { CANDLE_UNITS, closedOnly, formatKst, dayStartUtc } from './lib/candles.js';
 import { runBacktest } from './lib/backtest.js';
 import { liveRsi } from './lib/indicators.js';
 import { FEE_RATE } from './lib/market-rules.js';
@@ -14,7 +14,7 @@ import {
   addSlot, removeSlot, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY, normalizeSettings2
 } from './lib/slots.js';
 import * as V from './ui/views.js';
-import { tradePoints, nearestPoint, cardPointLines, dipPrevClose, dipPriceFromDrop, dipPriceCheck, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
+import { tradePoints, nearestPoint, cardPointLines, buyHitNote, dipPrevClose, dipPriceFromDrop, dipPriceCheck, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
 import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, minPositive } from './ui/manual-buy.js';
 import { renderBoard, renderAccountSummary, holdingView, cardActionsView, acctDiffView } from './ui/slots.js';
 import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote } from './ui/slot-dialog.js';
@@ -575,8 +575,22 @@ function cardPoint(slot) {
   // 정지 종목인데 아직 캔들이 없으면 로드 예약 중(spec-board: 카드에 "불러오는 중")
   const loading = !running && !hasCandles && !emptyLoaded && !!slot.market && validateParams(slot.strategyId, slot.params[slot.strategyId]).ok;
   const price = app.prices[slot.market];
+  const point = cardPointLines({ points, price, waiting, loading, empty: emptyLoaded, hasData });
+  // v2.6: 매수선에 닿았어도 사지 않는 경우(정지·오늘 이미 진입·한도)는 "도달" 대신 이유를 보여 준다
+  if (point.state === 'lines' && !e?.state.position) {
+    const note = buyHitNote({
+      running,
+      exitOnly: !!e?.state.exitOnly,
+      halted: !!manager.limits?.halted,
+      enteredToday: e?.state.memo?.enteredDay === dayStartUtc(Date.now())
+    });
+    if (note) {
+      point.lines = point.lines.map((l) => (l.kind === 'buy' && l.hit ? { ...l, gapText: note.text, title: note.title, blocked: true } : l));
+      if (point.lines.some((l) => l.blocked)) point.text = `매수선 도달 · ${note.text}`;
+    }
+  }
   return {
-    point: cardPointLines({ points, price, waiting, loading, empty: emptyLoaded, hasData }),
+    point,
     near: hasData ? nearestPoint(points, price) : null
   };
 }

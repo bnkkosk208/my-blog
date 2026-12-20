@@ -557,3 +557,7 @@ body:not(.is-live) #server-chip { display: none; }
 .set-sec > summary:hover { color: var(--accent); }
 .set-sec[open] { padding-bottom: 10px; }
 .set-sec > .fieldset { border: 0; padding: 0; margin: 0; }
+
+/* (v2.6) 매수선 도달인데 사지 않는 경우(정지·오늘 매수함·한도): 빨간 강조 대신 회색 */
+.cp-line.hit.blocked { box-shadow: none; border-style: dashed; }
+.cp-line.hit.blocked .cp-gap { background: var(--text-muted); }

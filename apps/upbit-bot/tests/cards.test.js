@@ -98,3 +98,13 @@ test('cards-7 (Review) 카드 매도 뒤 숨은 매도 버튼 대신 같은 카�
   assert.ok(fn.indexOf('sellFocusFallback(id)') > fn.indexOf('renderRows()'), '포커스 보정이 렌더 뒤에 있어야 함');
   assert.match(fn, /function sellFocusFallback\(id\)[\s\S]*\.card-settings[\s\S]*\.card-main/);
 });
+
+test('cards-8 매수선 도달인데 사지 않는 이유(buyHitNote)', async () => {
+  const { buyHitNote } = await import('../ui/points.js');
+  assert.equal(buyHitNote({ running: true }), null, '실행 중이고 막힌 게 없으면 그냥 도달');
+  assert.equal(buyHitNote({ running: false }).text, '정지 중');
+  assert.equal(buyHitNote({ running: true, enteredToday: true }).text, '오늘 매수함');
+  assert.equal(buyHitNote({ running: false, enteredToday: true }).text, '오늘 매수함', '정지여도 오늘 진입이 먼저');
+  assert.equal(buyHitNote({ running: true, exitOnly: true }).text, '한도로 중단');
+  assert.equal(buyHitNote({ running: true, halted: true }).text, '한도로 중단');
+});

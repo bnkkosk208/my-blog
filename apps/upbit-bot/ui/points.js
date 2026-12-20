@@ -248,3 +248,15 @@ export function smallDropNote(dropPct) {
 export function pctCommaError(raw) {
   return String(raw ?? '').includes(',') ? '소수점은 . 으로 입력하세요(예: 0.5)' : '';
 }
+
+/**
+ * (v2.6) 매수선에 닿았는데 봇이 사지 않는 이유를 카드 배지에 쓴다. 사는 상황이면 null(그냥 "도달")
+ * @param {{ running:boolean, exitOnly?:boolean, enteredToday?:boolean, halted?:boolean }} o
+ * @returns {{ text:string, title:string }|null}
+ */
+export function buyHitNote({ running, exitOnly = false, enteredToday = false, halted = false }) {
+  if (enteredToday) return { text: '오늘 매수함', title: '조정 매수는 하루 한 번만 들어가요. 내일 오전 9시(새 일봉)부터 다시 매수해요' };
+  if (!running) return { text: '정지 중', title: '봇이 정지 상태라 자동으로 사지 않아요. ▶로 시작하거나 바로매수를 누르세요' };
+  if (exitOnly || halted) return { text: '한도로 중단', title: '오늘 계좌 한도에 닿아 신규 매수를 멈췄어요(KST 자정에 풀림)' };
+  return null;
+}
