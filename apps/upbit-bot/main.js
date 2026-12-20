@@ -6,7 +6,7 @@ import { CANDLE_UNITS, closedOnly, formatKst, dayStartUtc } from './lib/candles.
 import { runBacktest } from './lib/backtest.js';
 import { liveRsi } from './lib/indicators.js';
 import { FEE_RATE } from './lib/market-rules.js';
-import { PaperBroker, LiveBroker, coinOf } from './lib/brokers.js';
+import { PaperBroker, LiveBroker, coinOf, PAPER_INITIAL_KRW } from './lib/brokers.js';
 import { BotManager } from './lib/bot-manager.js';
 import { createCandleCache } from './lib/candle-cache.js';
 import {
@@ -16,14 +16,14 @@ import {
 import * as V from './ui/views.js';
 import { tradePoints, nearestPoint, cardPointLines, buyHitNote, dipPrevClose, dipPriceFromDrop, dipPriceCheck, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
 import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, minPositive } from './ui/manual-buy.js';
-import { renderBoard, renderAccountSummary, holdingView, cardActionsView, acctDiffView } from './ui/slots.js';
-import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote } from './ui/slot-dialog.js';
+import { renderBoard, renderAccountSummary, holdingView, cardActionsView, acctDiffView, barRunView } from './ui/slots.js';
+import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote, initSheetKeyboard } from './ui/slot-dialog.js';
 import { planCandleLoads, previewBackoff } from './ui/board.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog, verifyToken, CONFIRM_PHRASE } from './ui/live-gate.js';
 import { RemoteManager, createEngineApi } from './ui/remote.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.6.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.7.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -37,7 +37,7 @@ const RISK_TEXT = [
 const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
 const MAX_LOGS = 500;
 const MARKET_CACHE_MS = 24 * 3600 * 1000;
-const PAPER_INITIAL = 1000000;
+const PAPER_INITIAL = PAPER_INITIAL_KRW; // v2.7: 10억 원
 const GAP_MS = 90 * 1000;
 const FEED_TEXT = {
   connecting: ['○ 시세 연결 중', ''],
@@ -870,7 +870,7 @@ function renderStrategy() {
   const p = slot.params[sid];
   for (const spec of PARAM_SPECS[sid]) {
     const id = `param-${spec.key}`;
-    const input = V.el('input', { class: 'input', id, inputmode: 'decimal', value: String(p[spec.key]) });
+    const input = V.el('input', { class: 'input', id, inputmode: 'decimal', enterkeyhint: 'done', autocomplete: 'off', value: String(p[spec.key]) });
     input.addEventListener('input', () => {
       p[spec.key] = pctValue(input.value, spec.key);
       onSlotEdited();
@@ -903,7 +903,7 @@ function dipBase(slot) {
 }
 
 function buildDipPriceField(p, dropInput) {
-  const input = V.el('input', { class: 'input', id: 'param-buyPrice', inputmode: 'decimal', autocomplete: 'off', 'aria-describedby': 'dip-price-hint dip-price-error' });
+  const input = V.el('input', { class: 'input', id: 'param-buyPrice', inputmode: 'decimal', enterkeyhint: 'done', autocomplete: 'off', 'aria-describedby': 'dip-price-hint dip-price-error' });
   input.addEventListener('input', () => {
     const err = $('dip-price-error');
     const slot = selected();
@@ -1138,6 +1138,28 @@ function updateButtons() {
   $('stop-all-btn').disabled = locked || !anyRunning;
   $('liquidate-btn').disabled = locked || !settings.slots.some((s) => engineOf(s.id)?.state.position);
   $('add-slot-btn').disabled = locked || settings.slots.length >= maxSlots();
+  renderBottomBar(anyRunning);
+}
+
+// v2.7 하단 바(599px 이하): 원래 버튼 상태를 그대로 따라가는 대리 버튼
+function renderBottomBar(anyRunning) {
+  const v = barRunView({
+    anyRunning,
+    running: manager.runningCount,
+    slotCount: settings.slots.length,
+    starting: app.starting,
+    startDisabled: $('start-all-btn').disabled,
+    stopDisabled: $('stop-all-btn').disabled
+  });
+  const btn = $('bar-run-btn');
+  V.setText(btn.querySelector('.bar-run-label'), v.label);
+  const sub = $('bar-run-sub');
+  V.setText(sub, v.sub);
+  sub.hidden = !v.sub;
+  btn.dataset.action = v.action;
+  btn.disabled = v.disabled;
+  btn.classList.toggle('primary', v.primary);
+  $('bar-halt-btn').disabled = $('halt-btn').disabled;
 }
 
 /** 조작을 잠글 이유(없으면 ''): 다른 탭이 실행 중, 서버 엔진에 연결 안 됨 등 */
@@ -1203,11 +1225,19 @@ async function refreshAccount(fetchLive = false) {
     dailyMax: settings.account.dailyMaxOrders,
     running: manager.runningCount,
     slotCount: settings.slots.length,
-    note
-  });
+    note,
+    warn: accountWarn(note)
+  }, { totalEl: $('acct-total'), subEl: $('acct-sub') });
   renderHaltBand();
   renderAccountDiff();
   updateButtons();
+}
+
+/** v2.7 접힌 요약 끝의 짧은 경고(자동으로 펼치지 않음): 실거래 잔고를 못 받았거나 계좌≠봇 차이가 있을 때 */
+function accountWarn(note) {
+  if (app.mode !== 'live') return '';
+  if (!app.liveBalance || note.startsWith('잔고 조회 실패')) return '잔고 확인';
+  return settings.slots.some((x) => slotAcctDiff(x).text) ? '잔고 확인' : '';
 }
 
 /**
@@ -1249,7 +1279,8 @@ function makeBroker(mode) {
       save: (acc) => { if (canWrite()) store.set('paper', acc); },
       getPrice: (m) => app.prices[m],
       slippage: (settings.slippage || 0) / 100,
-      initialKrw: PAPER_INITIAL
+      initialKrw: PAPER_INITIAL,
+      topUp: true
     });
   }
   return new LiveBroker({ baseUrl: serverBase() || '', getToken: () => app.liveToken, botId: 'upbitbot' });
@@ -1534,6 +1565,7 @@ function openSettings(id, returnFocus = null) {
 function initSlotDialog() {
   $('slot-dialog-x').addEventListener('click', () => closeSlotDialog());
   $('slot-dialog-close').addEventListener('click', () => closeSlotDialog());
+  initSheetKeyboard($('slot-dialog'));
 }
 
 // ---------- 지금 매수 / 추가 매수(v2.2) ----------
@@ -1697,6 +1729,18 @@ function initBotButtons() {
     renderStatus();
   });
   $('liquidate-btn').addEventListener('click', liquidateAction);
+  // v2.7 하단 바: 처리기는 하나로 — 원래 버튼을 대신 누른다(꺼져 있으면 click()이 아무 일도 하지 않음)
+  $('bar-run-btn').addEventListener('click', (e) => {
+    $(e.currentTarget.dataset.action === 'stop' ? 'stop-all-btn' : 'start-all-btn').click();
+  });
+  $('bar-halt-btn').addEventListener('click', () => $('halt-btn').click());
+  // v2.7 계좌 펼치기(기억하지 않음: 새로고침하면 다시 접힘)
+  $('acct-toggle').addEventListener('click', () => {
+    const open = $('acct-toggle').getAttribute('aria-expanded') !== 'true';
+    $('acct-toggle').setAttribute('aria-expanded', String(open));
+    $('acct-detail').hidden = !open;
+    $('account-card').classList.toggle('open', open);
+  });
   $('resume-btn').addEventListener('click', resumeAction);
   $('strategy-dismiss').addEventListener('click', () => {
     store.remove(STRATEGY_NOTICE_KEY);
@@ -1737,7 +1781,7 @@ function initBotButtons() {
       await confirmDialog('모의 계좌 초기화', ['실행 중인 종목을 모두 정지한 뒤에 초기화할 수 있습니다.'], { cancel: false });
       return;
     }
-    const ok = await confirmDialog('모의 계좌 초기화', ['모의 잔고를 1,000,000원으로, 모든 종목의 모의 봇 포지션·실현손익과 계좌 하루 한도를 초기화합니다. 로그는 남습니다.'], { okLabel: '초기화', danger: true });
+    const ok = await confirmDialog('모의 계좌 초기화', ['모의 잔고를 1,000,000,000원(10억)으로, 모든 종목의 모의 봇 포지션·실현손익과 계좌 하루 한도를 초기화합니다. 로그는 남습니다.'], { okLabel: '초기화', danger: true });
     if (!ok) return;
     if (app.remote) {
       const r = await manager.resetPaper();
@@ -1863,6 +1907,7 @@ function renderServerChip() {
   const elig = liveEligibility();
   $('mode-live').setAttribute('aria-disabled', String(!elig.ok && app.mode !== 'live'));
   renderLiveBanner();
+  syncChipsRow();
   const notAllowed = settings.slots.filter((x) => x.market && !(s.allowedMarkets || []).includes(x.market)).map((x) => x.market);
   $('server-detail').textContent = s.reachable
     ? `서버 v${s.version} · ${s.dryRun ? 'DRY-RUN(주문 미전송)' : '실주문'} · 키 ${s.keyConfigured ? '설정됨' : '없음'}${s.keyExpireAt ? `(만료 ${String(s.keyExpireAt).slice(0, 10)})` : ''} · 서버 1회 최대 ${V.fmtKrw(s.maxOrderKrw)} · 하루 ${s.dailyMaxOrders}회 · 허용 마켓 ${(s.allowedMarkets || []).join(', ')}${notAllowed.length ? ` · 미허용 슬롯 마켓: ${notAllowed.join(', ')}` : ''}`
@@ -1870,6 +1915,22 @@ function renderServerChip() {
   renderServerNotes();
   updateButtons();
   scheduleRows();
+}
+
+// v2.7 하단 바 고지 문구(모드별). 휴대폰은 두 줄, 넓은 화면은 " · "로 한 줄
+function renderRiskLine(live) {
+  const box = $('risk-line');
+  V.setText(box.querySelector('.rl-a'), live ? '실거래 · 실제 주문' : '모의투자 학습용');
+  V.setText(box.querySelector('.rl-b'), live ? '손실 책임 본인' : '수익 보장 없음');
+}
+
+// 보이는 칩이 하나도 없으면 칩 줄을 통째로 숨긴다(:has 미지원 브라우저 보조)
+function syncChipsRow() {
+  const row = document.querySelector('.top .chips');
+  if (!row) return;
+  row.hidden = false;
+  const any = [...row.children].some((c) => !c.hidden && getComputedStyle(c).display !== 'none');
+  row.hidden = !any;
 }
 
 // 실거래 띠: 서버가 DRY-RUN이면 주문이 업비트로 나가지 않으므로 문구와 색을 구분한다
@@ -1893,6 +1954,7 @@ function setMode(mode) {
   $('mode-chip').className = `chip ${live ? 'live' : ''}`;
   $('account-mode').textContent = live ? '(실거래 · 서버 잔고)' : '(모의)';
   $('refresh-balance-btn').hidden = !live;
+  renderRiskLine(live);
   renderServerChip();
   renderLogs();
   renderStatus();
@@ -2700,6 +2762,7 @@ async function init() {
   $('risk-more').addEventListener('click', () => $('risk-dialog').showModal());
   $('risk-close').addEventListener('click', () => $('risk-dialog').close());
   $('storage-chip').hidden = store.available;
+  syncChipsRow();
   $('app-version').textContent = `v${APP_VERSION}`;
   $('app-version-2').textContent = `v${APP_VERSION}`;
 

@@ -561,3 +561,123 @@ body:not(.is-live) #server-chip { display: none; }
 /* (v2.6) 매수선 도달인데 사지 않는 경우(정지·오늘 매수함·한도): 빨간 강조 대신 회색 */
 .cp-line.hit.blocked { box-shadow: none; border-style: dashed; }
 .cp-line.hit.blocked .cp-gap { background: var(--text-muted); }
+
+/* ========== v2.7 모바일 기준 레이아웃 ========== */
+/* 헤더: 빈 칩 줄은 숨김(모의 모드의 서버 칩은 display:none 규칙으로 숨겨지므로 따로 셈) */
+.chips:not(:has(> .chip:not([hidden]))) { display: none; }
+body:not(.is-live) .chips:not(:has(> .chip:not([hidden]):not(#server-chip))) { display: none; }
+
+/* 계좌: 두 줄 요약 버튼(누르면 펼침) */
+.account-card .card-title.acct-h { margin: 0; }
+.acct-toggle {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 2px 0;
+  border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.acct-toggle::after {
+  content: ""; flex: none; width: 9px; height: 9px; margin: 0 6px 0 auto;
+  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg); transition: transform .15s; opacity: .7;
+}
+.acct-toggle[aria-expanded="true"]::after { transform: translateY(2px) rotate(-135deg); }
+.acct-toggle:hover { color: var(--accent); }
+.acct-lines { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.acct-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; font-size: 1rem; font-weight: 700; }
+.acct-head #account-mode { font-weight: 400; }
+.acct-total { margin-left: auto; font-size: 1.05rem; font-weight: 800; white-space: nowrap; }
+.acct-sub { font-weight: 400; overflow-wrap: anywhere; }
+.acct-sub .acct-dot { color: var(--ok); }
+.acct-sub .acct-warn { color: var(--warn); font-weight: 600; }
+.acct-detail #account-summary { margin-top: 6px; }
+.acct-links { margin: 4px 0 0; }
+.acct-links .link-btn { padding: 0; display: inline-flex; align-items: center; }
+/* 버튼 묶음: 1줄 전체 시작·전체 정지, 2줄 모두 정지, 구분선 뒤 청산(오른쪽, 절반 폭) */
+.acct-buttons .bot-buttons.all-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 0; }
+.acct-buttons #halt-btn { grid-column: 1 / -1; }
+.liquidate-row { display: flex; justify-content: flex-end; margin: 12px 0 0; padding-top: 12px; border-top: 1px dashed var(--border); }
+.liquidate-row .btn { width: calc(50% - 4px); padding: 0 8px; }
+/* 959px 이하: 펼쳤을 때만 버튼이 보이고, 순서는 요약 → 시작 진행 → 상세 수치 → 버튼 → 안내 */
+@media (max-width: 959px) {
+  .account-card { display: flex; flex-direction: column; }
+  .account-card .acct-body { display: contents; }
+  .account-card:not(.open) .acct-buttons { display: none; }
+  .account-card .acct-detail:not([hidden]) { display: contents; }
+  .account-card .halt-band { order: 0; }
+  .account-card .acct-h { order: 1; }
+  .account-card #start-progress { order: 2; }
+  .account-card .acct-detail > * { order: 5; }
+  .account-card .acct-detail > #account-summary { order: 3; }
+  .account-card .acct-buttons { order: 4; }
+}
+/* 960px↑: 요약 줄 오른쪽에 버튼 4개(접혀 있어도 보임) */
+@media (min-width: 960px) {
+  .acct-body > .acct-h { flex: 1 1 auto; min-width: 0; }
+  .acct-buttons { flex: none; display: flex; align-items: center; gap: 8px; }
+  .acct-buttons .bot-buttons.all-buttons { grid-template-columns: repeat(3, auto); margin: 0; }
+  .acct-buttons #halt-btn { grid-column: auto; }
+  .liquidate-row { margin: 0; padding: 0; border: 0; }
+  .liquidate-row .btn { width: 100%; }
+  .acct-total { margin-left: 8px; }
+}
+
+/* 하단 바: 넓은 화면은 예전 한 줄 고지 띠 그대로, 599px 이하는 고지 + 전체 시작↔정지 + 모두 정지 */
+.risk-bar .risk-more { text-decoration: none; color: var(--text-muted); gap: 4px; }
+.risk-more .rl-br, .risk-more .risk-i { display: none; }
+.risk-more .risk-more-txt { color: var(--accent); text-decoration: underline; margin-left: 4px; }
+.bar-actions { display: none; }
+body.is-live .risk-bar { border-top: 2px solid var(--live); }
+@media (max-width: 599px) {
+  .wide-only { display: none !important; }
+  /* (Review) sticky는 내용이 짧으면(종목 1개·패널 접힘) 바가 화면 중간에 뜨고 아래가 비어서, 휴대폰은 화면 맨 아래에 고정.
+     가림 방지는 아래 .layout padding-bottom(72px + safe-area)이 맡는다. iframe 안에서는 iframe 바닥에 붙는다 */
+  .risk-bar {
+    position: fixed; left: 0; right: 0; bottom: 0; margin: 0;
+    flex-wrap: nowrap; justify-content: space-between; gap: 8px; text-align: left;
+    padding: 6px max(8px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  }
+  .risk-bar .risk-more { flex: 0 1 auto; min-width: 0; padding: 0 2px; font-size: 0.72rem; line-height: 1.25; text-align: left; }
+  .risk-more .rl-sep { display: none; }
+  /* (Review) "자세히"는 화면에서만 숨기고 화면 읽기에는 남긴다(버튼 이름 = 고지 문구 + 자세히) */
+  .risk-more .risk-more-txt { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .risk-more .rl-br { display: inline; }
+  .risk-more .risk-i { display: inline; font-size: 0.95rem; color: var(--accent); }
+  .bar-actions { display: flex; flex: 1 1 auto; justify-content: flex-end; gap: 8px; min-width: 0; }
+  .bar-run { flex: 1 1 auto; min-width: 0; max-width: 220px; padding: 0 8px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; }
+  .bar-run-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .bar-run-sub { font-size: 0.7rem; font-weight: 500; opacity: 0.85; }
+  .bar-halt { flex: none; padding: 0 10px; white-space: nowrap; }
+  /* 바 뒤에 마지막 패널·"+ 종목 추가"가 숨지 않게 */
+  .layout { gap: 8px; padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+
+  /* 헤더·종목 줄 여백 줄이기 */
+  .top { padding: 8px var(--gutter) 4px; }
+  .top-row { flex-wrap: nowrap; }
+  .title { font-size: 1.05rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .top-actions { flex: none; }
+  .board-head { margin: 0 2px 4px; }
+  #feed-chip { border-color: transparent; background: transparent; padding: 0 4px; }
+  .account-card { padding: 10px 12px; }
+}
+@media (max-width: 359px) {
+  .risk-more .rl-a, .risk-more .rl-br { display: none; }
+}
+
+/* 설정 시트: 좌우 safe-area, 키보드 높이 대응, 손잡이, 16px 입력(iOS 자동 확대 방지) */
+.slot-dialog .input { font-size: max(16px, 1rem); }
+.slot-dialog-head { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
+.slot-dialog-body { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+.sheet-grip { display: none; }
+.slot-dialog.kb-open .slot-dialog-actions { display: none; }
+@media (max-width: 479px) {
+  .dialog.slot-dialog { max-height: min(90dvh, calc(var(--vvh, 100dvh) - 8px)); }
+  .sheet-grip { display: block; flex: none; width: 36px; height: 4px; margin: 6px auto 0; border-radius: 2px; background: var(--border); }
+  .slot-dialog-head { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
+  .slot-dialog-body { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+}
+
+/* (v2.7) 로그·설정 탭 사이 세로 구분선(접혀 있어도 두 탭이 나뉘어 보이게) */
+.tabs [role="tab"] + [role="tab"] { position: relative; }
+.tabs [role="tab"] + [role="tab"]::before {
+  content: ""; position: absolute; left: 0; top: 25%; bottom: 25%; width: 1px; background: var(--border);
+}
+.tabs .panel-toggle { position: relative; }
+.tabs .panel-toggle::after { content: ""; position: absolute; left: 0; top: 25%; bottom: 25%; width: 1px; background: var(--border); }

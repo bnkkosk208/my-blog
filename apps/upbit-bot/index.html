@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>업비트 자동매매 봇 (모의투자 · 여러 종목)</title>
   <meta name="description" content="업비트 실시간 시세로 조정 매수 전략을 가상 잔고로 돌려 보고 RSI 지수를 함께 보는 자동매매 봇">
   <script>
@@ -16,37 +16,37 @@
       // 저장소 접근 불가 시 시스템 설정만 따른다
     }
   </script>
-  <link rel="stylesheet" href="./style.css?v=2.6.0">
+  <link rel="stylesheet" href="./style.css?v=2.7.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=2.6.0",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.6.0",
-    "./lib/bot.js": "./lib/bot.js?v=2.6.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=2.6.0",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.6.0",
-    "./lib/candles.js": "./lib/candles.js?v=2.6.0",
-    "./lib/indicators.js": "./lib/indicators.js?v=2.6.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=2.6.0",
-    "./lib/notify-format.js": "./lib/notify-format.js?v=2.6.0",
-    "./lib/slots.js": "./lib/slots.js?v=2.6.0",
-    "./lib/store.js": "./lib/store.js?v=2.6.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=2.6.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.6.0",
-    "./ui/board.js": "./ui/board.js?v=2.6.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=2.6.0",
-    "./ui/manual-buy.js": "./ui/manual-buy.js?v=2.6.0",
-    "./ui/notify.js": "./ui/notify.js?v=2.6.0",
-    "./ui/points.js": "./ui/points.js?v=2.6.0",
-    "./ui/remote.js": "./ui/remote.js?v=2.6.0",
-    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=2.6.0",
-    "./ui/slots.js": "./ui/slots.js?v=2.6.0",
-    "./ui/views.js": "./ui/views.js?v=2.6.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=2.7.0",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.7.0",
+    "./lib/bot.js": "./lib/bot.js?v=2.7.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=2.7.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.7.0",
+    "./lib/candles.js": "./lib/candles.js?v=2.7.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=2.7.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=2.7.0",
+    "./lib/notify-format.js": "./lib/notify-format.js?v=2.7.0",
+    "./lib/slots.js": "./lib/slots.js?v=2.7.0",
+    "./lib/store.js": "./lib/store.js?v=2.7.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=2.7.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.7.0",
+    "./ui/board.js": "./ui/board.js?v=2.7.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=2.7.0",
+    "./ui/manual-buy.js": "./ui/manual-buy.js?v=2.7.0",
+    "./ui/notify.js": "./ui/notify.js?v=2.7.0",
+    "./ui/points.js": "./ui/points.js?v=2.7.0",
+    "./ui/remote.js": "./ui/remote.js?v=2.7.0",
+    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=2.7.0",
+    "./ui/slots.js": "./ui/slots.js?v=2.7.0",
+    "./ui/views.js": "./ui/views.js?v=2.7.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=2.6.0"></script>
+  <script type="module" src="./main.js?v=2.7.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -94,28 +94,44 @@
   </div>
 
   <main class="layout">
-    <section class="card account-card" aria-labelledby="acct-title">
-      <h2 class="card-title" id="acct-title">계좌 <span class="muted small" id="account-mode">(모의)</span></h2>
+    <!-- v2.7 계좌: 처음엔 두 줄 요약만(누르면 펼침). 넓은 화면(960px↑)은 오른쪽 버튼이 늘 보임 -->
+    <section class="card account-card" id="account-card" aria-labelledby="acct-title">
       <p class="halt-band" id="halt-band" role="status" hidden></p>
       <div class="acct-body">
-        <div id="account-summary"></div>
-        <div class="bot-buttons all-buttons">
-          <button type="button" class="btn primary" id="start-all-btn">▶ 전체 시작</button>
-          <button type="button" class="btn" id="stop-all-btn" disabled>■ 전체 정지</button>
-          <button type="button" class="btn danger" id="halt-btn">모두 정지</button>
-          <button type="button" class="btn danger" id="liquidate-btn" disabled>전 종목 청산</button>
+        <h2 class="card-title acct-h" id="acct-title">
+          <button type="button" class="acct-toggle" id="acct-toggle" aria-expanded="false" aria-controls="acct-detail">
+            <span class="acct-lines">
+              <span class="acct-head">계좌 <span class="muted small" id="account-mode">(모의)</span> <span class="acct-total num" id="acct-total">-</span></span>
+              <span class="acct-sub small muted" id="acct-sub">-</span>
+            </span>
+          </button>
+        </h2>
+        <div class="acct-buttons" id="acct-buttons">
+          <div class="bot-buttons all-buttons">
+            <button type="button" class="btn primary" id="start-all-btn">▶ 전체 시작</button>
+            <button type="button" class="btn" id="stop-all-btn" disabled>■ 전체 정지</button>
+            <button type="button" class="btn danger" id="halt-btn">모두 정지</button>
+          </div>
+          <!-- 위험 동작(매도)은 시작 버튼 묶음과 떨어뜨린다 -->
+          <div class="bot-buttons liquidate-row">
+            <button type="button" class="btn danger" id="liquidate-btn" disabled>전 종목 청산</button>
+          </div>
         </div>
       </div>
       <p class="muted small" id="start-progress" role="status"></p>
-      <div class="bot-buttons" id="refresh-balance-row">
-        <button type="button" class="btn small" id="refresh-balance-btn" hidden>잔고 새로고침</button>
+      <div class="acct-detail" id="acct-detail" hidden>
+        <div id="account-summary"></div>
+        <div class="bot-buttons" id="refresh-balance-row">
+          <button type="button" class="btn small" id="refresh-balance-btn" hidden>잔고 새로고침</button>
+        </div>
+        <p class="muted small hint"><span id="run-hint">탭을 닫으면 멈춰요(다른 탭으로 가도 계속)</span> · "모두 정지"는 매도하지 않아요</p>
+        <details class="bg-help" id="bg-help">
+          <summary>백그라운드 실행 설명</summary>
+          <p class="small muted">브라우저는 오래 안 본 탭을 정리하거나 멈출 수 있어요. 막으려면 크롬·엣지 설정 &gt; 성능 &gt; <strong>"항상 활성 상태로 유지할 사이트"</strong>에 이 주소를 넣거나 탭을 고정하세요. PC가 절전에 들어가면 봇도 멈춰요.</p>
+          <p class="small muted">탭·브라우저를 닫아도 계속 돌리려면 PC에서 로컬 서버를 켜고 <code>http://localhost:8787/</code>로 연 뒤 설정 탭의 "서버에서 실행으로 옮기기"를 누르세요(server 폴더 README ⑫).</p>
+        </details>
+        <p class="small acct-links"><a class="link-btn" href="./quickstart.html" target="_blank" rel="noopener">실거래 빠른 시작</a></p>
       </div>
-      <p class="muted small hint"><span id="run-hint">탭을 닫으면 멈춰요(다른 탭으로 가도 계속)</span> · "모두 정지"는 매도하지 않아요</p>
-      <details class="bg-help" id="bg-help">
-        <summary>백그라운드 실행 설명</summary>
-        <p class="small muted">브라우저는 오래 안 본 탭을 정리하거나 멈출 수 있어요. 막으려면 크롬·엣지 설정 &gt; 성능 &gt; <strong>"항상 활성 상태로 유지할 사이트"</strong>에 이 주소를 넣거나 탭을 고정하세요. PC가 절전에 들어가면 봇도 멈춰요.</p>
-        <p class="small muted">탭·브라우저를 닫아도 계속 돌리려면 PC에서 로컬 서버를 켜고 <code>http://localhost:8787/</code>로 연 뒤 설정 탭의 "서버에서 실행으로 옮기기"를 누르세요(server 폴더 README ⑫).</p>
-      </details>
     </section>
 
     <section class="board-wrap" aria-labelledby="slots-title">
@@ -187,16 +203,16 @@
           <div class="grid2">
             <label class="field">
               <span class="field-label">하루 최대 주문 횟수(매수+매도, 전 종목 합산)</span>
-              <input class="input" id="daily-max" inputmode="decimal" value="20">
+              <input class="input" id="daily-max" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="20">
             </label>
             <label class="field">
               <span class="field-label">슬리피지(모의·백테스트, %, 0~0.5)</span>
-              <input class="input" id="slippage" inputmode="decimal" value="0">
+              <input class="input" id="slippage" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="0">
             </label>
           </div>
           <div class="toggle-row">
             <label class="check"><input type="checkbox" id="dl-on"> 하루 손실 한도</label>
-            <input class="input num-input short" id="dl-pct" inputmode="decimal" value="5" aria-label="하루 손실 한도(%)"><span class="unit">% 손실 시 신규 매수 중단</span>
+            <input class="input num-input short" id="dl-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="5" aria-label="하루 손실 한도(%)"><span class="unit">% 손실 시 신규 매수 중단</span>
           </div>
           <p class="muted small">한도에 닿으면 그날은 신규 매수를 멈추고, 보유 중인 종목은 매도·손절·익절만 계속한 뒤 정지해요(KST 자정에 풀림). 1회 최대 주문금액·손절·익절은 종목마다 종목 카드의 ⚙ 설정에서 정해요.</p>
           <p class="muted small" id="server-daily-note"></p>
@@ -206,11 +222,12 @@
 
         <details class="set-sec" id="sec-paper">
         <summary>모의 계좌</summary>
-        <button type="button" class="btn" id="reset-paper-btn">모의 계좌 초기화 (1,000,000원)</button>
+        <button type="button" class="btn" id="reset-paper-btn">모의 계좌 초기화 (10억 원)</button>
         </details>
 
         <details class="set-sec" id="sec-server">
         <summary>로컬 서버 연결 (실거래)</summary>
+        <p class="small"><a class="link-btn" href="./quickstart.html" target="_blank" rel="noopener">실거래 빠른 시작</a></p>
         <p class="small">실거래는 각자 자기 PC에 <code>apps/upbit-bot</code> 폴더를 내려받아 <code>server</code>를 실행하고, <code>http://127.0.0.1:8787/</code>로 이 앱을 열었을 때만 쓸 수 있습니다. 본인 API 키는 본인 PC의 <code>server/.env</code>에만 넣습니다. 설치 방법은 server 폴더의 README를 보세요.</p>
         <label class="field">
           <span class="field-label">서버 주소 (비우면 현재 주소)</span>
@@ -272,11 +289,19 @@
     </section>
   </main>
 
-  <footer class="risk-bar">
-    <span>모의투자 학습용 · 수익 보장 없음</span>
-    <button type="button" class="link-btn" id="risk-more">자세히</button>
-    <a class="link-btn" href="./quickstart.html" target="_blank" rel="noopener">실거래 빠른 시작</a>
-    <span class="version" id="app-version"></span>
+  <!-- v2.7 하단 고정 바: 위험 고지는 늘 보임. 599px 이하에서만 전체 시작↔정지·모두 정지(원래 버튼을 대신 누름). 청산은 넣지 않음 -->
+  <footer class="risk-bar" id="risk-bar">
+    <!-- (Review) aria-label을 두지 않음: 고지 문구 자체가 버튼 이름이 되어 화면 읽기에서도 들린다 -->
+    <button type="button" class="link-btn risk-more" id="risk-more">
+      <span class="risk-line" id="risk-line"><span class="rl-a">모의투자 학습용</span><span class="rl-sep"> · </span><br class="rl-br"><span class="rl-b">수익 보장 없음</span></span>
+      <span class="risk-i" aria-hidden="true">ⓘ</span><span class="risk-more-txt">자세히</span>
+    </button>
+    <span class="bar-actions">
+      <button type="button" class="btn primary bar-run" id="bar-run-btn"><span class="bar-run-label">▶ 전체 시작</span><span class="bar-run-sub" id="bar-run-sub" hidden></span></button>
+      <button type="button" class="btn danger bar-halt" id="bar-halt-btn" aria-label="모두 정지 (매도하지 않음)">모두 정지</button>
+    </span>
+    <a class="link-btn wide-only" href="./quickstart.html" target="_blank" rel="noopener">실거래 빠른 시작</a>
+    <span class="version wide-only" id="app-version"></span>
   </footer>
   <p class="file-hint small muted" id="file-hint" hidden>이 페이지는 <code>file://</code>로는 동작하지 않습니다. 로컬에서는 <code>python -m http.server</code> 또는 <code>node server/server.js</code>로 여세요.</p>
   <script>
@@ -285,8 +310,9 @@
   </script>
   <noscript><p class="file-hint">이 앱은 JavaScript가 필요합니다. 로컬에서는 <code>python -m http.server</code> 또는 <code>node server/server.js</code>로 여세요.</p></noscript>
 
-  <!-- v2.6 종목 설정 창: 카드의 ⚙ 설정으로 연다(넓은 화면은 가운데 창, 479px 이하는 아래에서 올라온 시트). 입력하면 바로 저장 -->
+  <!-- v2.6 종목 설정 창(v2.7: 시트 손잡이·키보드 대응): 카드의 ⚙ 설정으로 연다(넓은 화면은 가운데 창, 479px 이하는 아래에서 올라온 시트). 입력하면 바로 저장 -->
   <dialog id="slot-dialog" class="dialog slot-dialog" aria-labelledby="slot-dialog-title">
+    <span class="sheet-grip" aria-hidden="true"></span>
     <div class="slot-dialog-head">
       <h2 id="slot-dialog-title">종목 설정 · <span id="slot-edit-name">-</span></h2>
       <button type="button" class="icon-btn" id="slot-dialog-x" aria-label="종목 설정 닫기">✕</button>
@@ -324,10 +350,10 @@
           <span class="field-label" id="invest-label">투자</span>
           <div class="invest-row" role="radiogroup" aria-labelledby="invest-label">
             <label class="radio"><input type="radio" name="invest-type" value="fixed" checked> 고정</label>
-            <input class="input num-input" id="invest-amount" inputmode="decimal" aria-label="고정 금액(원)" value="100000">
+            <input class="input num-input" id="invest-amount" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="고정 금액(원)" value="100000">
             <span class="unit">원</span>
             <label class="radio"><input type="radio" name="invest-type" value="ratio"> 비중</label>
-            <input class="input num-input short" id="invest-ratio" inputmode="decimal" aria-label="KRW 잔고 비중(%)" value="50">
+            <input class="input num-input short" id="invest-ratio" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="KRW 잔고 비중(%)" value="50">
             <span class="unit">%</span>
           </div>
           <p class="muted small" id="invest-hint">잔고가 고정 금액보다 적으면 사지 않아요. 비중은 그때 남은 KRW 기준이라 먼저 산 종목이 더 많이 가져가요.</p>
@@ -339,20 +365,20 @@
           <div class="grid2">
             <label class="field">
               <span class="field-label">1회 최대 주문금액(모의, 원 · 0=제한 없음)</span>
-              <input class="input" id="max-order-paper" inputmode="decimal" value="0">
+              <input class="input" id="max-order-paper" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="0">
             </label>
             <label class="field">
               <span class="field-label">1회 최대 주문금액(실거래, 원)</span>
-              <input class="input" id="max-order-live" inputmode="decimal" value="50000">
+              <input class="input" id="max-order-live" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="50000">
             </label>
           </div>
           <div class="toggle-row">
             <label class="check"><input type="checkbox" id="sl-on"> 손절</label>
-            <input class="input num-input short" id="sl-pct" inputmode="decimal" value="3" aria-label="손절 기준(%)"><span class="unit">% 하락 시</span>
+            <input class="input num-input short" id="sl-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="3" aria-label="손절 기준(%)"><span class="unit">% 하락 시</span>
           </div>
           <div class="toggle-row">
             <label class="check"><input type="checkbox" id="tp-on"> 익절</label>
-            <input class="input num-input short" id="tp-pct" inputmode="decimal" value="5" aria-label="익절 기준(%)"><span class="unit">% 상승 시</span>
+            <input class="input num-input short" id="tp-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="5" aria-label="익절 기준(%)"><span class="unit">% 상승 시</span>
           </div>
           <p class="notice small" id="live-max-warning"></p>
           <p class="notice small" id="tp-fee-warning"></p>

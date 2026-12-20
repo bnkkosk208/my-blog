@@ -369,7 +369,7 @@ test('서버 엔진(모의): import → 실행 → 가격 틱으로 매수 → �
     assert.ok(st.body.logs.some((l) => l.kind === 'buy' && l.seq > seq0));
     assert.equal(st.body.logsAll, undefined);
     assert.equal(st.body.tickers['KRW-BTC'].price, 99400000);
-    assert.ok(st.body.balance.krw < 1000000);
+    assert.ok(st.body.balance.krw < 1000000000, "예전 100만 원 계좌는 10억으로 채워진 뒤 매수");
     assert.equal(st.body.slots.s1.state.position.buys, 1);
     // 계좌 요약에 쓰는 값(브라우저와 같은 계산) — 매입금액 = 원가
     assert.ok(st.body.account.dailyCount.count >= 1);
@@ -392,7 +392,7 @@ test('서버 엔진(모의): import → 실행 → 가격 틱으로 매수 → �
     assert.equal(d.settings2.version, 2);
     assert.equal(d.bot2.paper.version, 2);
     assert.ok(d.bot2.paper.slots.s1.position.qty > 0);
-    assert.ok(d.paper.krw < 1000000);
+    assert.ok(d.paper.krw < 1000000000);
     assert.ok(Array.isArray(d.logs.paper) && d.logs.paper[0].mode === 'paper');
 
     // 실행 중 다시 import → 409, 실행 중 슬롯 설정 변경 → 400, 정지 슬롯 추가는 OK
@@ -550,7 +550,7 @@ test('같은 가짜 시세면 브라우저 엔진과 서버 엔진의 주문 결
   const cache = createCandleCache({ fetchCandles: (unit, market, opts) => client.getCandles(unit, market, 200, undefined, opts) });
   const settings = browserSettings();
   const mem = {};
-  const broker = new PaperBroker({ load: () => null, save: (a) => { mem.paper = a; }, getPrice: (m) => prices[m], slippage: 0, initialKrw: 1000000 });
+  const broker = new PaperBroker({ load: () => null, save: (a) => { mem.paper = a; }, getPrice: (m) => prices[m], slippage: 0, initialKrw: 1000000000 });
   const bm = new BotManager({ mode: 'paper', broker, getCandles: (u, m, o) => cache.get(u, m, o), getPrice: (m) => prices[m], load: () => null, save: () => {}, getAccountSettings: () => settings.account, allowPartial: false });
   bm.sync(settings.slots);
   await bm.start('s1');

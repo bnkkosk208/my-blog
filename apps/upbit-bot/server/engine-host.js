@@ -9,7 +9,7 @@ import { createStore } from '../lib/store.js';
 import { createPublicClient, createPriceFeed, normalizeMarkets, POLL_MS } from '../lib/upbit-public.js';
 import { createCandleCache } from '../lib/candle-cache.js';
 import { BotManager } from '../lib/bot-manager.js';
-import { PaperBroker, LiveBroker } from '../lib/brokers.js';
+import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
 import {
   SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser
 } from '../lib/slots.js';
@@ -20,7 +20,7 @@ import { createFileStorage } from './file-storage.js';
 export const CONFIRM_PHRASE = '실거래 시작';
 export const META_KEY = 'engine';
 export const MAX_LOGS = 500;
-export const PAPER_INITIAL = 1000000;
+export const PAPER_INITIAL = PAPER_INITIAL_KRW; // v2.7: 10억 원
 const MARKET_RE = /^KRW-[A-Z0-9]{1,15}$/;
 const MODES = ['paper', 'live'];
 const RETRY_DELAYS_MS = [5000, 30000];
@@ -183,7 +183,8 @@ export function createEngineHost({
         getPrice: (m) => prices[m],
         slippage: (settings?.slippage || 0) / 100,
         initialKrw: PAPER_INITIAL,
-        now
+        now,
+        topUp: true
       });
     }
     // 실거래: 같은 서버의 /api/orders로(기존 검증 그대로). 서버 엔진 요청임을 X-Engine-Key로 알린다

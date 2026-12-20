@@ -322,13 +322,16 @@ function updatePoints(box, p) {
 
 /**
  * 계좌 요약 띠(v2.4): 모바일은 총자산 / 총매입·총평가·평가손익 / KRW·오늘·실현·실행 3줄, 넓은 화면은 가로 한 줄
- * s: computeAccountSummary 결과 + { dailyCount, dailyMax, running, slotCount, note }
+ * s: computeAccountSummary 결과 + { dailyCount, dailyMax, running, slotCount, note, warn }
+ * v2.7 compact { totalEl, subEl }: 접힌 요약 두 줄(총자산·수익률 / 실행·오늘·평가손익)을 채우고, 상세에서는 총자산 줄을 뺀다.
+ * compact가 없으면 예전과 같은 출력
  */
-export function renderAccountSummary(container, s) {
+export function renderAccountSummary(container, s, compact = null) {
   clear(container);
-  const totalText = s.total != null
-    ? `${fmtKrw(s.total)}${s.totalReturn != null ? ` (${fmtPct(s.totalReturn)})` : ''}${s.priceWaiting ? ' · 일부 가격 대기' : ''}`
+  const totalBase = s.total != null
+    ? `${fmtKrw(s.total)}${s.totalReturn != null ? ` (${fmtPct(s.totalReturn)})` : ''}`
     : '-';
+  const totalText = `${totalBase}${s.total != null && s.priceWaiting ? ' · 일부 가격 대기' : ''}`;
   const row = (label, value, cls, extra = '', title = '') => el('div', { class: `stat ${extra}`.trim() }, [
     el('dt', { text: label, title: title || null }),
     el('dd', { class: cls || '', text: value })
@@ -336,10 +339,13 @@ export function renderAccountSummary(container, s) {
   const cost = s.totalCost || 0;
   const held = (s.holdingCount || 0) > 0;
   const pnlText = held ? `${fmtSignedKrw(s.totalPnl)}${s.totalPnlPct != null ? ` (${fmtPct(s.totalPnlPct)})` : ''}` : '-';
-  container.append(el('div', { class: 'acct-stats' }, [
-    el('dl', { class: 'acct-line' }, [
+  const lines = [];
+  if (!compact) {
+    lines.push(el('dl', { class: 'acct-line' }, [
       row('총자산', totalText, s.totalReturn != null ? trendClass(s.totalReturn) : '', 'total', 'KRW + 보유 코인 평가')
-    ]),
+    ]));
+  }
+  lines.push(
     el('dl', { class: 'acct-line acct-hold' }, [
       row('총매입', fmtKrw(cost, false), '', 'cost', '봇이 산 코인에 쓴 원화 합(매수 수수료 포함)'),
       row('총평가', `${fmtKrw(held ? s.totalValue : 0, false)}${s.valueEstimated ? ' · 일부 가격 대기' : ''}`, '', 'value', '봇이 산 코인의 현재 가치 합'),
@@ -351,6 +357,43 @@ export function renderAccountSummary(container, s) {
       row('실현', fmtSignedKrw(s.realized || 0), trendClass(s.realized || 0)),
       row('실행', `${s.running}/${s.slotCount}`)
     ])
-  ]));
+  );
+  container.append(el('div', { class: 'acct-stats' }, lines));
   if (s.note) container.append(el('p', { class: 'muted small acct-note', text: s.note }));
+  if (compact) renderAccountCompact(compact, s, { totalBase, held, pnlText });
+}
+
+// 접힌 요약 두 줄. 값은 상세와 같은 계산을 쓴다
+function renderAccountCompact({ totalEl, subEl }, s, { totalBase, held, pnlText }) {
+  if (totalEl) {
+    totalEl.textContent = `${totalBase}${s.total != null && s.priceWaiting ? '*' : ''}`;
+    totalEl.className = `acct-total num ${s.totalReturn != null ? trendClass(s.totalReturn) : ''}`.trim();
+    totalEl.title = s.priceWaiting ? '* 일부 가격 대기' : '';
+  }
+  if (subEl) {
+    clear(subEl);
+    if (s.running > 0) subEl.append(el('span', { class: 'acct-dot', 'aria-hidden': 'true', text: '● ' }));
+    subEl.append(`실행 ${s.running}/${s.slotCount} · 오늘 ${s.dailyCount}/${s.dailyMax}회 · `);
+    if (held) subEl.append('평가손익 ', el('span', { class: trendClass(s.totalPnl), text: pnlText }));
+    else subEl.append('실현 ', el('span', { class: trendClass(s.realized || 0), text: fmtSignedKrw(s.realized || 0) }));
+    if (s.warn) subEl.append(el('span', { class: 'acct-warn', text: ` · ⚠ ${s.warn}` }));
+  }
+}
+
+/**
+ * 하단 바 시작↔정지 버튼 표시(v2.7, 순수). 원래 버튼(#start-all-btn·#stop-all-btn)의 disabled를 따라간다
+ * @returns {{label:string, sub:string, action:'start'|'stop', disabled:boolean, primary:boolean}}
+ */
+export function barRunView({ anyRunning = false, running = 0, slotCount = 0, starting = false, startDisabled = false, stopDisabled = false } = {}) {
+  if (starting) return { label: '시작 중…', sub: '', action: 'start', disabled: true, primary: true };
+  if (anyRunning) {
+    return {
+      label: '■ 전체 정지',
+      sub: running < slotCount ? `실행 ${running}/${slotCount}` : '',
+      action: 'stop',
+      disabled: !!stopDisabled,
+      primary: false
+    };
+  }
+  return { label: '▶ 전체 시작', sub: '', action: 'start', disabled: !!startDisabled, primary: true };
 }

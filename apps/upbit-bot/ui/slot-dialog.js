@@ -57,9 +57,52 @@ export function closeSlotDialog({ skipFocus = false } = {}) {
 }
 
 // 첫 입력(마켓 선택)에 포커스. 실행 중·잠금으로 폼이 꺼져 있으면 켜진 첫 버튼(정지·시작·닫기)
+// v2.7: 터치 기기(굵은 포인터)는 ✕에 포커스 — 마켓 칸에 파란 테두리가 생기거나 실수로 목록이 열리지 않게
 function focusFirst(dlg) {
+  const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
   // 삭제 버튼에는 처음 포커스를 주지 않는다(위험 동작)
-  const candidates = ['#market-select', '#stop-btn', '#start-btn', '#slot-dialog-close'].map((s) => dlg.querySelector(s));
+  const ids = coarse ? ['#slot-dialog-x'] : ['#market-select', '#stop-btn', '#start-btn', '#slot-dialog-close'];
+  const candidates = ids.map((s) => dlg.querySelector(s));
   const t = candidates.find((n) => n && !n.disabled && !n.hidden && !n.closest('fieldset:disabled'));
   t?.focus();
+}
+
+/** 키보드가 열렸다고 볼지(순수): 보이는 높이가 창 높이의 75% 미만이고 포커스가 입력 칸 */
+export function keyboardLikelyOpen(vvHeight, innerHeight, focusedIsInput) {
+  return !!focusedIsInput && vvHeight > 0 && innerHeight > 0 && vvHeight < innerHeight * 0.75;
+}
+
+const isTextInput = (n) => !!n && (n.tagName === 'TEXTAREA' || (n.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit'].includes(n.type)));
+
+/** .kb-open 붙이기/떼기(키보드가 열리면 아래 버튼 줄을 숨겨 입력 공간 확보. 헤더 ✕는 남음) */
+export function setSheetKeyboard(dlg, open) {
+  dlg.classList.toggle('kb-open', !!open);
+}
+
+/**
+ * v2.7 시트 입력 편의: 포커스한 칸을 가운데로, 보이는 높이(--vvh)에 맞춰 시트 높이 제한, 엔터(완료)는 키보드 닫기
+ * 업비트 요청 없음
+ */
+export function initSheetKeyboard(dlg) {
+  const body = dlg.querySelector('.slot-dialog-body');
+  const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+  const reduce = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const sync = () => {
+    if (!vv) return;
+    dlg.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    setSheetKeyboard(dlg, dlg.open && keyboardLikelyOpen(vv.height, window.innerHeight, dlg.contains(document.activeElement) && isTextInput(document.activeElement)));
+  };
+  body?.addEventListener('focusin', (e) => {
+    if (!isTextInput(e.target)) return;
+    requestAnimationFrame(() => {
+      e.target.scrollIntoView?.({ block: 'center', behavior: reduce() ? 'auto' : 'smooth' });
+      sync();
+    });
+  });
+  body?.addEventListener('focusout', () => setTimeout(sync, 50));
+  body?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && isTextInput(e.target) && e.target.type !== 'search' && !e.isComposing) e.target.blur();
+  });
+  vv?.addEventListener('resize', sync);
+  dlg.addEventListener('close', () => setSheetKeyboard(dlg, false));
 }
