@@ -20,10 +20,11 @@ import { renderBoard, renderAccountSummary, holdingView, cardActionsView, acctDi
 import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote, initSheetKeyboard } from './ui/slot-dialog.js';
 import { planCandleLoads, previewBackoff } from './ui/board.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog, verifyToken, CONFIRM_PHRASE } from './ui/live-gate.js';
-import { RemoteManager, createEngineApi } from './ui/remote.js';
+import { RemoteManager, createEngineApi, REMOTE_HEADERS } from './ui/remote.js';
+import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remoteChipText, remoteFetch } from './ui/remote-access.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.7.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.8.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -105,6 +106,9 @@ const app = {
   engineReloading: false,
   liveConfirmed: false,
   restoredWhy: '',
+  // v2.8 휴대폰 원격 화면(https://<내pc>.ts.net): { paired } — 이때 인증은 기기 쿠키(LOCAL_TOKEN 없음)
+  remoteAccess: null,
+  remoteDevice: null,
   errors: { market: [], params: [], invest: [], safety: [], account: [] }
 };
 
@@ -1168,6 +1172,10 @@ function renderBottomBar(anyRunning) {
 
 /** 조작을 잠글 이유(없으면 ''): 다른 탭이 실행 중, 서버 엔진에 연결 안 됨 등 */
 function lockReason() {
+  if (app.remoteAccess) {
+    if (!app.remoteAccess.paired) return '기기 등록 필요';
+    if (manager?.owner && manager.owner !== 'server') return 'PC에서 서버 실행 필요';
+  }
   if (app.remote) {
     if (!app.liveToken) return '로컬 토큰 필요';
     if (manager?.down) return '서버 응답 없음';
@@ -1729,6 +1737,8 @@ function initBotButtons() {
   $('start-all-btn').addEventListener('click', startAllAction);
   $('stop-all-btn').addEventListener('click', () => manager.stopAll('전체 정지(보유 유지)'));
   $('halt-btn').addEventListener('click', async () => {
+    // v2.8 휴대폰: PIN 없이, 실수로 누르지 않게 한 번만 확인
+    if (app.remoteAccess && !(await confirmDialog('모두 정지', ['모든 종목을 정지해요(매도하지 않음). PIN은 필요 없어요.'], { okLabel: '모두 정지', danger: true }))) return;
     await manager.emergencyStop();
     renderStatus();
   });
@@ -1885,6 +1895,8 @@ async function runBt() {
 
 // ---------- 모드·로컬 서버 ----------
 function serverBase() {
+  // v2.8 휴대폰 원격 화면은 같은 출처(PC 서버가 tailscale serve로 보여 줌)
+  if (app.remoteAccess) return '';
   const typed = (settings.serverBase || '').trim().replace(/\/$/, '');
   if (typed) return typed;
   return isServedLocally() ? '' : null;
@@ -1893,7 +1905,7 @@ function serverBase() {
 function liveEligibility() {
   if (!isTopWindow()) return { ok: false, reason: '블로그에 삽입된 화면에서는 실거래를 쓸 수 없습니다. PC에서 로컬 서버를 실행하고 http://127.0.0.1:8787/ 을 새 창으로 여세요.' };
   const s = monitor.state;
-  const local = isServedLocally() && !settings.serverBase;
+  const local = (isServedLocally() && !settings.serverBase) || !!app.remoteAccess;
   if (!local && !(s.reachable && s.allowPagesOrigin)) {
     return { ok: false, reason: '실거래는 PC에서 로컬 서버(apps/upbit-bot/server)를 실행한 뒤, 서버가 알려 주는 http://127.0.0.1:8787/ 주소에서 이 앱을 열어야 사용할 수 있습니다. API 키는 PC의 server/.env에만 둡니다.' };
   }
@@ -1904,7 +1916,7 @@ function liveEligibility() {
 
 function renderServerChip() {
   const s = monitor.state;
-  const { text, cls } = chipText(s, app.liveAuthFailed);
+  const { text, cls } = app.remoteAccess ? remoteChipText(app.remoteDevice, s, app.mode, manager?.owner) : chipText(s, app.liveAuthFailed);
   const chip = $('server-chip');
   chip.textContent = text;
   chip.className = `chip ${cls}`;
@@ -1994,17 +2006,21 @@ async function requestMode(mode) {
     await confirmDialog('실거래 모드 안내', [elig.reason], { cancel: false });
     return;
   }
-  const token = await openLiveDialog($('live-dialog'), { base: serverBase() || '', savedToken: app.liveToken });
+  const token = await openLiveDialog($('live-dialog'), { base: serverBase() || '', savedToken: app.liveToken, pinMode: !!app.remoteAccess });
   if (!token) return;
-  app.liveToken = token;
-  tokenStore.set(token);
+  // v2.8 휴대폰: 받은 값은 PIN(이번 요청에만 쓰고 저장하지 않음)
+  const pin = app.remoteAccess ? token : '';
+  if (!app.remoteAccess) {
+    app.liveToken = token;
+    tokenStore.set(token);
+  }
   app.liveAuthFailed = false;
   app.liveConfirmed = true;
   notifier?.resume();
   if (app.remote) {
     // 서버 실행: 서버 엔진을 실거래로(진입 확인 문구를 함께 보내 '무장')
     manager.confirmPhrase = CONFIRM_PHRASE;
-    const r = await manager.setMode('live');
+    const r = await manager.setMode('live', pin ? { pin } : {});
     if (!r.ok) {
       await confirmDialog('모드 전환', [r.message || r.code], { cancel: false });
       return;
@@ -2033,6 +2049,7 @@ function initModeSwitch() {
         renderServerChip();
         renderRunWhere();
       }
+      if (remotePanel) renderRemoteSection();
       onNotifyServerChange();
     },
     onLost: () => {
@@ -2095,7 +2112,7 @@ function renderNotify() {
   const st = $('notify-status');
   st.textContent = text;
   st.className = `notify-status ${cls}`;
-  $('notify-hint').textContent = avail ? '' : '카톡 알림은 내 PC에서 로컬 서버를 실행하고 http://localhost:8787/ 로 이 앱을 열어야 쓸 수 있어요(설치: server 폴더 README).';
+  $('notify-hint').textContent = avail ? (app.remoteAccess ? '휴대폰에서는 알림 켜기·테스트만 돼요. 카카오 연결·해제는 PC에서 해 주세요.' : '') : '카톡 알림은 내 PC에서 로컬 서버를 실행하고 http://localhost:8787/ 로 이 앱을 열어야 쓸 수 있어요(설치: server 폴더 README).';
   const ready = avail && serverHasNotify() && !!app.liveToken;
   const connected = ready && !!notifyView.status?.connected;
   const configured = ready && !!notifyView.status?.configured;
@@ -2105,10 +2122,11 @@ function renderNotify() {
   $('notify-paper').checked = n.paper;
   $('notify-alerts').checked = n.alerts;
   $('notify-token-row').hidden = !(avail && serverHasNotify() && !app.liveToken) && !notifier.paused;
-  $('notify-connect-btn').disabled = !configured || notifyView.busy;
+  // v2.8 카카오 연결·해제는 PC에서만(휴대폰 원격 화면은 비활성 + 안내)
+  $('notify-connect-btn').disabled = !configured || notifyView.busy || !!app.remoteAccess;
   $('notify-connect-btn').textContent = notifyView.status?.needsReconnect ? '카카오 다시 연결' : '카카오 계정 연결';
   $('notify-test-btn').disabled = !connected || notifyView.busy;
-  $('notify-disconnect-btn').disabled = !ready || !(notifyView.status?.connected || notifyView.status?.needsReconnect) || notifyView.busy;
+  $('notify-disconnect-btn').disabled = !ready || !(notifyView.status?.connected || notifyView.status?.needsReconnect) || notifyView.busy || !!app.remoteAccess;
   $('notify-msg').textContent = notifyView.msg;
   $('notify-recent').textContent = notifier.recent.length
     ? `최근: ${notifier.recent.slice(0, 3).map((r) => `${formatKst(r.at, 'hm')} ${r.ok ? r.text : `실패(${r.text}${r.retries ? `, 재시도 ${r.retries}회` : ''})`}`).join(' · ')}`
@@ -2175,6 +2193,7 @@ function initNotify() {
   notifier = createNotifier({
     getBase: serverBase,
     getToken: () => app.liveToken,
+    getHeaders: app.remoteAccess ? () => REMOTE_HEADERS : null,
     getSettings: () => settings.notify,
     koreanOf: (m) => marketInfo(m).korean,
     onResult: () => {
@@ -2385,6 +2404,7 @@ const ENGINE_OWNER_KEY = 'engineOwner';
 
 /** 이 화면을 로컬 서버가 직접 보여 주는지(서버 실행 기능은 http://localhost 화면에서만) */
 function servedByServer() {
+  if (app.remoteAccess) return isTopWindow();
   return isServedLocally() && !settings.serverBase && isTopWindow();
 }
 
@@ -2398,6 +2418,13 @@ function serverHasEngine() {
  * @returns {Promise<'paper'|'live'|null>} 원격 보기면 서버 모드
  */
 async function decideEngine() {
+  // v2.8 휴대폰 원격 화면: 휴대폰 브라우저는 절대 엔진을 돌리지 않는다 — 늘 서버 상태 보기·조작(서버 실행이 아니면 잠금)
+  if (app.remoteAccess) {
+    const h = await monitor.check();
+    startRemote(h.engine?.mode || 'paper');
+    if (app.remoteAccess.paired) await manager.load();
+    return manager.mode || h.engine?.mode || 'paper';
+  }
   if (servedByServer()) {
     const h = await monitor.check();
     if (h.reachable && h.engine?.owner === 'server') {
@@ -2444,9 +2471,12 @@ function guardEngineOwner(st) {
 
 function startRemote(mode) {
   app.remote = true;
-  const call = createEngineApi({ base: serverBase() || '', getToken: () => app.liveToken });
+  const call = app.remoteAccess
+    ? createEngineApi({ base: '', auth: 'device', onDeviceAuth: onDeviceAuthLost })
+    : createEngineApi({ base: serverBase() || '', getToken: () => app.liveToken });
   const m = new RemoteManager({ call, getSettings: () => settings, onState: onRemoteState });
   m.mode = mode || 'paper';
+  if (app.remoteAccess) m.askAuth = askRemoteAuth;
   manager = m;
   wireManager(m);
   m.addEventListener('logs', (ev) => {
@@ -2464,7 +2494,16 @@ function startRemote(mode) {
     updateButtons();
     scheduleRows();
   });
-  m.addEventListener('owner', () => {
+  m.addEventListener('owner', (ev) => {
+    if (app.remoteAccess) {
+      // 휴대폰: 서버 실행이 끝나면 잠그고 기다리고, 다시 서버 실행이 되면 처음부터 다시 읽는다
+      if (ev.detail.owner === 'server') location.reload();
+      renderEngineBanner();
+      renderServerChip();
+      updateButtons();
+      scheduleRows();
+      return;
+    }
     // 다른 탭에서 되돌렸다 — 새로고침해서 이 탭이 실행 주체가 될지 다시 정한다.
     // 되돌린 탭이 서버 데이터를 저장소에 다 쓴 뒤에 읽도록 잠깐 기다린다(먼저 새로고침하면 옮기기 전의 옛 값을 읽을 수 있음)
     m.stopPolling();
@@ -2476,6 +2515,79 @@ function startRemote(mode) {
     m.pollNow();
   });
   if (app.liveToken) m.schedule(0);
+}
+
+// ---------- v2.8 휴대폰 원격 화면 ----------
+const REMOTE_AUTH = '(device)'; // 원격 화면에서 "인증됨" 표시용 값(서버로 보내지 않음)
+
+function onDeviceAuthLost() {
+  if (!app.remoteAccess) return;
+  app.remoteAccess.paired = false;
+  app.remoteDevice = null;
+  app.liveToken = '';
+  renderEngineBanner();
+  renderServerChip();
+  updateButtons();
+}
+
+/** 서버가 PIN·확인 문구를 요구할 때(pin_required·pin_wrong) */
+function askRemoteAuth({ need, message, code, path }) {
+  const what = {
+    '/api/engine/start': '실거래 시작',
+    '/api/engine/mode': '실거래 모드로 전환',
+    '/api/engine/buy': '실거래 수동 매수',
+    '/api/engine/liquidate': '전 종목 매도',
+    '/api/engine/paper/reset': '모의 계좌 초기화',
+    '/api/engine/settings': '실거래 금액·한도 늘리기'
+  }[path] || '위험 동작';
+  const lines = [`휴대폰(원격)에서 ${what}을(를) 하려면 한 번 더 확인해요.`];
+  if (need.pin) lines.push('PIN은 서버 .env의 REMOTE_PIN으로 정한 숫자예요. 저장하지 않아요.');
+  return openAuthDialog($('auth-dialog'), { title: what, lines, need, message: code === 'pin_wrong' ? message : '', okLabel: '확인', danger: path !== '/api/engine/paper/reset' });
+}
+
+async function openPair() {
+  const dev = await openPairDialog($('pair-dialog'));
+  if (dev) location.reload();
+}
+
+async function loadRemoteDevice() {
+  if (!app.remoteAccess?.paired) return;
+  const r = await remoteFetch('GET', '/api/remote/me');
+  if (r.ok) app.remoteDevice = r.device || null;
+  else if (r.code === 'device_auth') onDeviceAuthLost();
+  renderServerChip();
+}
+
+let remotePanel = null;
+function initRemotePanel() {
+  const phone = !!app.remoteAccess;
+  const call = phone ? (m, p, b) => remoteFetch(m, p, b) : createEngineApi({ base: '', getToken: () => app.liveToken });
+  remotePanel = createRemotePanel({ $, call, phone, confirm: confirmDialog, onLoggedOut: () => location.reload() });
+  $('sec-remote').addEventListener('toggle', () => { if ($('sec-remote').open) refreshRemotePanel(); });
+  $('tab-settings').addEventListener('click', () => refreshRemotePanel());
+}
+
+function serverHasRemote() {
+  const s = monitor?.state;
+  return !!(s?.reachable && Array.isArray(s.features) && s.features.includes('remote'));
+}
+
+/** 원격 접속 구역: 휴대폰 원격 화면이거나, PC의 localhost 화면(서버 1.3.0 이상)일 때만 */
+function renderRemoteSection() {
+  const show = !!app.remoteAccess || (isServedLocally() && !settings.serverBase && isTopWindow() && serverHasRemote());
+  $('sec-remote').hidden = !show;
+}
+
+function refreshRemotePanel() {
+  renderRemoteSection();
+  if (!remotePanel || $('sec-remote').hidden) return;
+  if (!app.remoteAccess && !app.liveToken) {
+    $('remote-status').textContent = '로컬 토큰(.env의 LOCAL_TOKEN)을 넣으면 휴대폰 등록·기기 관리를 할 수 있어요(실행 위치·알림 칸에서 입력).';
+    $('remote-status').className = 'run-where-status';
+    return;
+  }
+  if (app.remoteAccess && !app.remoteAccess.paired) return;
+  remotePanel.refresh();
 }
 
 /** 폴링 결과 반영: 설정(바뀐 경우만), 시세, 모드, 계좌 */
@@ -2532,10 +2644,15 @@ function fillAccountForm() {
 /** 서버 실행 실거래: 서버를 다시 켰거나 처음이면 실거래 진입 확인(3단계)을 다시 거친다 */
 async function ensureArmed() {
   if (!app.remote || app.mode !== 'live' || manager.armed || manager.confirmPhrase) return true;
-  const token = await openLiveDialog($('live-dialog'), { base: serverBase() || '', savedToken: app.liveToken });
+  const token = await openLiveDialog($('live-dialog'), { base: serverBase() || '', savedToken: app.liveToken, pinMode: !!app.remoteAccess });
   if (!token) return false;
-  app.liveToken = token;
-  tokenStore.set(token);
+  if (app.remoteAccess) {
+    // 휴대폰: 다음 요청 한 번에만 PIN을 붙인다(저장하지 않음)
+    manager.oncePin = token;
+  } else {
+    app.liveToken = token;
+    tokenStore.set(token);
+  }
   manager.confirmPhrase = CONFIRM_PHRASE;
   app.liveConfirmed = true;
   return true;
@@ -2562,6 +2679,13 @@ function renderRunWhere() {
     btn.textContent = '브라우저로 되돌리기';
     btn.className = 'btn';
     btn.disabled = !!lockReason();
+    if (app.remoteAccess) {
+      if (manager.owner !== 'server') {
+        status.textContent = '○ 서버에서 실행 중이 아니에요';
+        status.className = 'run-where-status warn';
+      }
+      V.setText($('run-where-note'), '휴대폰은 PC 서버에서 도는 봇을 보고 조작해요. 실행 위치 옮기기·되돌리기는 PC 화면(http://localhost:8787)에서만 할 수 있어요.');
+    }
     V.setText($('run-hint'), '서버에서 실행 중 · 탭을 닫아도 계속(PC 절전 X)');
   } else {
     status.textContent = '지금: 이 브라우저 탭에서 실행';
@@ -2695,7 +2819,16 @@ function renderEngineBanner() {
   let msg = '';
   let showInput = false;
   let btnText = '';
-  if (app.remote) {
+  if (app.remoteAccess) {
+    if (!app.remoteAccess.paired) {
+      msg = '이 휴대폰은 아직 등록되지 않았어요. PC 화면 설정 › 원격 접속 › [휴대폰 등록]을 누르고 코드를 입력하세요.';
+      btnText = '이 기기 등록';
+    } else if (manager?.owner && manager.owner !== 'server') {
+      msg = 'PC에서 봇이 서버 실행 중이 아니에요. PC 화면(http://localhost:8787)의 설정 › 실행 위치에서 [서버에서 실행으로 옮기기]를 먼저 하세요. 휴대폰은 서버 실행만 조작할 수 있어요.';
+    } else if (manager?.down) {
+      msg = 'PC 서버 응답 없음 — PC가 꺼졌거나 절전 중이거나, 휴대폰 Tailscale이 꺼져 있을 수 있어요.';
+    }
+  } else if (app.remote) {
     if (!app.liveToken) {
       msg = '이 PC 서버에서 봇이 실행 중이에요. 화면을 보고 조작하려면 로컬 토큰(.env의 LOCAL_TOKEN)을 넣어 주세요.';
       showInput = true;
@@ -2724,6 +2857,10 @@ function renderEngineBanner() {
 }
 
 async function onEngineBannerBtn() {
+  if (app.remoteAccess) {
+    if (!app.remoteAccess.paired) openPair();
+    return;
+  }
   if (app.tabRole === 'freed') {
     location.reload();
     return;
@@ -2773,6 +2910,13 @@ async function init() {
   // v2.5 (A) 브라우저가 이 탭을 정리(discard)했다가 다시 연 경우(크롬·엣지)
   app.discarded = document.wasDiscarded === true;
 
+  // v2.8 휴대폰 원격 화면인지(https + 서버 /health가 원격 채널이라고 알려 줌). 원격이면 LOCAL_TOKEN을 쓰지 않는다
+  if (isTopWindow()) app.remoteAccess = await detectRemote();
+  if (app.remoteAccess) {
+    document.body.classList.add('is-remote');
+    app.liveToken = app.remoteAccess.paired ? REMOTE_AUTH : '';
+  }
+
   initTheme();
   initTabs();
   initForms();
@@ -2781,6 +2925,7 @@ async function init() {
   initBotButtons();
   initSlotDialog();
   initRunWhere();
+  initRemotePanel();
   $('engine-banner-btn').addEventListener('click', onEngineBannerBtn);
   $('engine-token').addEventListener('keydown', (e) => { if (e.key === 'Enter') onEngineBannerBtn(); });
 
@@ -2793,6 +2938,11 @@ async function init() {
   renderRows();
   renderEngineBanner();
   renderRunWhere();
+  renderRemoteSection();
+  if (app.remoteAccess) {
+    loadRemoteDevice();
+    if (!app.remoteAccess.paired) setTimeout(openPair, 0);
+  }
 
   if (!app.remote) {
     feed = createPriceFeed({ client, onTicker, onStatus: onFeedStatus, pollMs: ORIGIN_INTERVAL_MS });

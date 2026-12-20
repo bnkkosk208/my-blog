@@ -20,15 +20,25 @@ function makeEvent(type, detail) {
 let reqSeq = 0;
 const requestId = () => `r-${Date.now().toString(36)}-${(reqSeq += 1)}-${Math.random().toString(36).slice(2, 6)}`;
 
-/** 서버 엔진 API 호출: 실패해도 throw하지 않고 { ok:false, code, message } */
-export function createEngineApi({ base = '', getToken, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+/** v2.8 원격(휴대폰) 화면의 인증 헤더: 기기 쿠키(브라우저가 자동으로 붙임) + CSRF 전용 헤더. LOCAL_TOKEN은 보내지 않는다 */
+export const REMOTE_HEADERS = Object.freeze({ 'X-Requested-With': 'upbit-bot' });
+
+/**
+ * 서버 엔진 API 호출: 실패해도 throw하지 않고 { ok:false, code, message }
+ * @param {object} o
+ * @param {'token'|'device'} [o.auth] token: X-Local-Token(PC 화면) · device: 기기 쿠키(휴대폰 원격 화면)
+ * @param {Function} [o.onDeviceAuth] 기기 인증이 풀렸을 때(401 device_auth)
+ */
+export function createEngineApi({ base = '', getToken = () => '', fetchImpl = (...a) => globalThis.fetch(...a), auth = 'token', onDeviceAuth = () => {} }) {
   return async function call(method, path, body) {
     let res;
+    const authHeaders = auth === 'device' ? REMOTE_HEADERS : { 'X-Local-Token': getToken() || '' };
     try {
       res = await fetchImpl(`${base}${path}`, {
         method,
         cache: 'no-store',
-        headers: { 'X-Local-Token': getToken() || '', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+        credentials: 'same-origin',
+        headers: { ...authHeaders, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : undefined
       });
@@ -37,6 +47,9 @@ export function createEngineApi({ base = '', getToken, fetchImpl = (...a) => glo
     }
     let d = null;
     try { d = await res.json(); } catch (e) { d = null; }
+    if (auth === 'device' && res.status === 401 && d?.code === 'device_auth') {
+      try { onDeviceAuth(d); } catch (e) { /* 화면 오류는 무시 */ }
+    }
     if (d && typeof d === 'object') return res.ok ? { ok: true, ...d } : { ...d, ok: false, status: res.status };
     return { ok: false, status: res.status, code: `http_${res.status}`, message: `로컬 서버 응답 오류(${res.status})` };
   };
@@ -100,6 +113,9 @@ export class RemoteManager extends EventTarget {
     this.bootId = '';
     this.owner = 'server';
     this.confirmPhrase = '';
+    // v2.8 원격(휴대폰): 다음 요청 한 번에만 붙일 PIN(저장하지 않음), PIN·확인 문구를 묻는 함수(서버가 pin_required로 답할 때)
+    this.oncePin = '';
+    this.askAuth = null;
     this.timer = null;
     this.polling = false;
     this.stopped = false;
@@ -217,9 +233,14 @@ export class RemoteManager extends EventTarget {
 
   apply(st) {
     if (st.owner !== 'server') {
+      const prev = this.owner;
       this.owner = st.owner;
-      this.emit('owner', { owner: st.owner });
+      if (prev !== st.owner) this.emit('owner', { owner: st.owner });
       return;
+    }
+    if (this.owner !== 'server') {
+      this.owner = 'server';
+      this.emit('owner', { owner: 'server' });
     }
     const full = this.seq == null || st.bootId !== this.bootId;
     // 서버가 다시 켜졌으면 이 탭이 기억한 실거래 진입 확인도 버린다(서버 armed와 같이 다시 확인 — 재시작 후 자동 무장 방지)
@@ -294,8 +315,25 @@ export class RemoteManager extends EventTarget {
     return run.finally(() => this.pollNow());
   }
 
-  send(method, path, body = {}) {
-    return this.call(method, path, { ...body, requestId: requestId(), ...(this.confirmPhrase ? { confirmPhrase: this.confirmPhrase } : {}) });
+  /**
+   * 조작 요청. v2.8 원격(휴대폰)에서 서버가 PIN·확인 문구를 요구하면(pin_required·pin_wrong) askAuth로 물어 다시 보낸다(최대 3번)
+   * PIN은 이 요청에만 쓰고 기억하지 않는다
+   */
+  async send(method, path, body = {}) {
+    let extra = {};
+    if (this.oncePin) {
+      extra.pin = this.oncePin;
+      this.oncePin = '';
+    }
+    let r;
+    for (let i = 0; i < 4; i++) {
+      r = await this.call(method, path, { ...body, ...(this.confirmPhrase ? { confirmPhrase: this.confirmPhrase } : {}), ...extra, requestId: requestId() });
+      if (r.ok || !this.askAuth || (r.code !== 'pin_required' && r.code !== 'pin_wrong') || i === 3) return r;
+      const ans = await this.askAuth({ need: r.need || { pin: true, phrase: null }, message: r.message || '', code: r.code, path });
+      if (!ans) return { ...r, code: 'cancelled', message: '확인을 취소했어요' };
+      extra = { ...(ans.pin ? { pin: ans.pin } : {}), ...(ans.phrase ? { confirmPhrase: ans.phrase } : {}) };
+    }
+    return r;
   }
 
   /** 설정 저장(입력 300ms 디바운스). 서버가 거부하면 lastSettingsError + 'settings-error' 이벤트 */
@@ -374,8 +412,8 @@ export class RemoteManager extends EventTarget {
     return this.op(() => this.send('POST', '/api/engine/paper/reset'));
   }
 
-  setMode(mode) {
-    return this.op(() => this.send('POST', '/api/engine/mode', { mode }));
+  setMode(mode, extra = {}) {
+    return this.op(() => this.send('POST', '/api/engine/mode', { mode, ...extra }));
   }
 
   /** 서버 실행 끝내기: 서버가 전체 정지 후 저장 데이터를 돌려준다(브라우저 저장소에 넣고 새로고침) */

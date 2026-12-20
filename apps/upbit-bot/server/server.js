@@ -5,15 +5,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadEnv, setEnvValue } from './env.js';
+import { loadEnv, setEnvValue, removeEnvKey } from './env.js';
 import { buildQuery, makeJwt, decodeJwtUnsigned } from './upbit-auth.js';
 import { createLedger, toUnits, fromUnits } from './ledger.js';
 import { createKakao, sanitizeText, ID_RE as NOTIFY_ID_RE } from './kakao.js';
 import { createEngineHost } from './engine-host.js';
+import { createRemoteAuth, hashPin, weakPin, PIN_RE, deviceCookie, clearDeviceCookie, cleanDeviceName } from './devices.js';
 
-export const VERSION = '1.2.0';
-// v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속)
-export const FEATURES = ['notify', 'engine'];
+export const VERSION = '1.3.0';
+// v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속) · v2.8 remote: 휴대폰·외부에서 접속(Tailscale serve)
+export const FEATURES = ['notify', 'engine', 'remote'];
 // 공식 문서 확인 필요(spec 11장 5번): 미체결 조회 경로, 주문 엔드포인트
 const UPBIT_API = 'https://api.upbit.com';
 const OPEN_ORDERS_PATH = '/v1/orders/open';
@@ -53,9 +54,104 @@ export function parsePagesOrigin(v) {
   return ORIGIN_RE.test(o) ? o : '';
 }
 
+// v2.8 원격 접속 주소(Host): 포트 없는 이름 또는 이름:포트. 소문자로 비교
+const REMOTE_HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:\d{1,5})?$/;
+
+const clampInt = (v, min, max, d) => {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n >= min && n <= max ? n : d;
+};
+
+/** v2.8 원격 접속 설정. REMOTE_ENABLED=false(기본)면 enabled=false — 지금과 같게 동작 */
+export function loadRemoteConfig(env) {
+  const warnings = [];
+  const hosts = new Set();
+  for (const raw of String(env.REMOTE_HOSTS || '').split(',')) {
+    const h = raw.trim().toLowerCase().replace(/^https:\/\//, '').replace(/\/$/, '');
+    if (!h) continue;
+    if (!REMOTE_HOST_RE.test(h)) {
+      warnings.push(`REMOTE_HOSTS의 "${h}"는 주소 형식이 아니라 무시합니다`);
+      continue;
+    }
+    if (!/\.ts\.net(:\d+)?$/.test(h)) warnings.push(`REMOTE_HOSTS의 "${h}"는 Tailscale(.ts.net) 주소가 아닙니다 — 인터넷에 공개된 주소라면 위험해요`);
+    hosts.add(h);
+  }
+  const flag = String(env.REMOTE_ENABLED || '').trim().toLowerCase() === 'true';
+  if (flag && !hosts.size) warnings.push('REMOTE_ENABLED=true지만 REMOTE_HOSTS가 비어 있어 원격 접속을 끕니다');
+  const pinRaw = String(env.REMOTE_PIN || '').trim();
+  let pinHash = String(env.REMOTE_PIN_HASH || '').trim();
+  if (!pinHash && pinRaw) {
+    if (!PIN_RE.test(pinRaw)) warnings.push('REMOTE_PIN은 6~12자리 숫자여야 해요 — PIN 없이 시작합니다(원격 실거래 동작은 막힘)');
+    else if (weakPin(pinRaw)) warnings.push('REMOTE_PIN에 같은 숫자 반복·연속 숫자는 쓸 수 없어요 — PIN 없이 시작합니다');
+    else pinHash = hashPin(pinRaw);
+  }
+  return {
+    enabled: flag && hosts.size > 0,
+    hosts,
+    requireIdentity: String(env.REMOTE_REQUIRE_TS_IDENTITY ?? 'true').trim().toLowerCase() !== 'false',
+    allowedLogins: new Set(String(env.REMOTE_ALLOWED_LOGINS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)),
+    pinHash,
+    deviceDays: clampInt(env.REMOTE_DEVICE_DAYS, 1, 90, 30),
+    idleDays: clampInt(env.REMOTE_IDLE_DAYS, 1, 90, 7),
+    warnings
+  };
+}
+
+/** 허용 Host 집합(포트 없는 이름이면 이름:443도)과 같은 출처(https://이름) 집합 */
+export function remoteHostSets(remote) {
+  const hosts = new Set();
+  const origins = new Set();
+  for (const h of remote.hosts) {
+    hosts.add(h);
+    const bare = h.replace(/:443$/, '');
+    if (!/:\d+$/.test(bare)) hosts.add(`${bare}:443`);
+    hosts.add(bare);
+    origins.add(`https://${bare}`);
+  }
+  return { hosts, origins };
+}
+
+/** .env의 REMOTE_PIN(평문)을 scrypt 해시(REMOTE_PIN_HASH)로 바꾸고 평문 줄을 지운다 */
+export function migrateRemotePin(envFile, env) {
+  const raw = String(env.REMOTE_PIN || '').trim();
+  if (!raw) return { changed: false };
+  if (!PIN_RE.test(raw) || weakPin(raw)) return { changed: false };
+  const h = hashPin(raw);
+  setEnvValue(envFile, 'REMOTE_PIN_HASH', h);
+  removeEnvKey(envFile, 'REMOTE_PIN');
+  env.REMOTE_PIN_HASH = h;
+  delete env.REMOTE_PIN;
+  return { changed: true };
+}
+
+// v2.8 원격 화면 CSP: HTML 안 인라인 스크립트(테마·file:// 안내·importmap)와 인라인 이벤트 속성은 해시로만 허용
+const cspCache = new Map();
+export function htmlCsp(html) {
+  const text = String(html);
+  const hit = cspCache.get(text);
+  if (hit) return hit;
+  const b64 = (s) => `'sha256-${crypto.createHash('sha256').update(s, 'utf8').digest('base64')}'`;
+  const scripts = [];
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = re.exec(text))) {
+    if (/\bsrc\s*=/.test(m[1])) continue;
+    scripts.push(b64(m[2]));
+  }
+  const handlers = [];
+  const ar = /\son[a-z]+="([^"]*)"/gi;
+  while ((m = ar.exec(text))) handlers.push(b64(m[1]));
+  const scriptSrc = ["'self'", ...new Set(scripts), ...(handlers.length ? ["'unsafe-hashes'", ...new Set(handlers)] : [])].join(' ');
+  const csp = `default-src 'self'; connect-src 'self' https://api.upbit.com wss://api.upbit.com; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
+  if (cspCache.size > 20) cspCache.clear();
+  cspCache.set(text, csp);
+  return csp;
+}
+
 export function loadConfig(env) {
   const port = Number(env.PORT) || 8787;
   return {
+    remote: loadRemoteConfig(env),
     port,
     dryRun: String(env.DRY_RUN ?? 'true').toLowerCase() !== 'false',
     accessKey: env.UPBIT_ACCESS_KEY || '',
@@ -110,10 +206,16 @@ export function createApp(config, {
   WebSocketImpl = globalThis.WebSocket || null,
   engineTickMs = 1000,
   enginePollMs,
-  kakaoImpl = null
+  kakaoImpl = null,
+  // v2.8 원격 접속(기본: 장부와 같은 폴더)
+  devicesFile = path.join(path.dirname(ledgerFile), 'devices.json'),
+  auditFile = path.join(path.dirname(ledgerFile), 'remote-audit.log')
 } = {}) {
   const hosts = new Set([`127.0.0.1:${config.port}`, `localhost:${config.port}`]);
   const sameOrigins = new Set([...hosts].map((h) => `http://${h}`));
+  const remoteCfg = config.remote || loadRemoteConfig({});
+  const { hosts: remoteHosts, origins: remoteOrigins } = remoteHostSets(remoteCfg);
+  const remoteAuth = createRemoteAuth({ devicesFile, auditFile, pinHash: remoteCfg.pinHash, deviceDays: remoteCfg.deviceDays, idleDays: remoteCfg.idleDays, now, log });
   const tokenDigest = digest(config.localToken);
   const auth = { fails: 0, lockedUntil: 0 };
   const daily = { date: kstDateKey(), count: 0 };
@@ -395,6 +497,8 @@ export function createApp(config, {
 
     const route = `${req.method} ${url.pathname}`;
     if (route === 'GET /api/session') return send(res, 200, { ok: true, dryRun: config.dryRun }, cors);
+    // v2.8 원격 접속 관리(PC 화면 전용 — 블로그 출처 CORS는 받지 않음)
+    if (url.pathname.startsWith('/api/remote/')) return handleRemoteLocal(req, res, url);
     // v2.5 서버 엔진: 키가 없어도(모의) 쓸 수 있도록 키 검사보다 앞에서. 같은 출처(localhost 화면)에서만
     if (url.pathname.startsWith('/api/engine/')) return handleEngine(req, res, url);
     // v2.4 카톡 알림: 업비트 키가 없어도(모의투자) 쓸 수 있도록 키 검사보다 앞에서 처리
@@ -461,9 +565,10 @@ export function createApp(config, {
   }
 
   // v2.5 /api/engine/* — 토큰 검사 뒤. 블로그(Pages) 출처는 막고 같은 출처(localhost:포트)나 Origin 없는 요청만
-  async function handleEngine(req, res, url) {
+  async function handleEngine(req, res, url, ctx = { channel: 'local' }) {
     const origin = req.headers.origin;
-    if (origin && !sameOrigins.has(origin)) return fail(res, 403, 'bad_origin', '서버 실행은 이 PC의 http://localhost 화면에서만 조작할 수 있습니다');
+    // 원격 채널은 최상위에서 원격 출처(https://<REMOTE_HOST>)만 통과시켰다. 로컬 채널은 지금처럼 localhost 화면만
+    if (ctx.channel !== 'remote' && origin && !sameOrigins.has(origin)) return fail(res, 403, 'bad_origin', '서버 실행은 이 PC의 http://localhost 화면에서만 조작할 수 있습니다');
     let body = null;
     if (req.method === 'POST' || req.method === 'PUT') {
       const len = Number(req.headers['content-length'] || 0);
@@ -479,18 +584,240 @@ export function createApp(config, {
         }
       }
     }
-    const rid = body && typeof body.requestId === 'string' && IDENT_RE.test(body.requestId) ? `${req.method} ${url.pathname} ${body.requestId}` : '';
+    const who = ctx.channel === 'remote' ? `remote:${ctx.device?.id || ''}` : 'local';
+    const rid = body && typeof body.requestId === 'string' && IDENT_RE.test(body.requestId) ? `${who} ${req.method} ${url.pathname} ${body.requestId}` : '';
     const t = now();
     for (const [k, v] of requestIds) if (t - v.at > REQUEST_ID_MS) requestIds.delete(k);
     let p;
     if (rid && requestIds.has(rid)) {
       p = requestIds.get(rid).promise;
     } else {
-      p = engine.handle(req.method, url.pathname, body, url.searchParams);
+      p = engine.handle(req.method, url.pathname, body, url.searchParams, ctx);
+      // 같은 requestId라도 채널·기기별로 따로 묶는다(다른 기기 응답을 재사용하지 않게)
       if (rid) requestIds.set(rid, { at: t, promise: p });
     }
     const out = await p;
+    if (ctx.channel === 'remote') afterRemoteEngine(req, url, body, out, ctx);
     return send(res, out.status, out.body);
+  }
+
+  // ---------- v2.8 원격 접속 ----------
+  function afterRemoteEngine(req, url, body, out, ctx) {
+    const route = `${req.method} ${url.pathname}`;
+    if (req.method === 'GET') return;
+    remoteAuth.audit({ device: ctx.device?.name, login: ctx.login, action: route, result: out.body?.ok ? 'ok' : out.body?.code || String(out.status) });
+    if (!out.body?.ok) return;
+    const name = ctx.device?.name || '휴대폰';
+    const mode = engine.mode;
+    if (route === 'POST /api/engine/start' && mode === 'live') engine.notifyText(`remote:start:${now()}`, `[실거래] 📱 원격(${name})에서 실거래 시작`);
+    if (route === 'POST /api/engine/mode' && body?.mode === 'live') engine.notifyText(`remote:mode:${now()}`, `[실거래] 📱 원격(${name})에서 실거래 모드로 전환`);
+    if (route === 'POST /api/engine/liquidate') engine.notifyText(`remote:liq:${now()}`, `[${mode === 'live' ? '실거래' : '모의'}] 📱 원격(${name})에서 전량 매도`);
+  }
+
+  /**
+   * 요청 채널 정하기. Host(그리고 프록시가 붙였으면 X-Forwarded-Host)로만 판단한다
+   * - 'local': Host가 127.0.0.1/localhost:포트이고 프록시 헤더가 없음(지금과 같음)
+   * - 'remote': 원격 켜짐 + Host 또는 X-Forwarded-Host가 REMOTE_HOSTS
+   * - null: 거부(bad_host). 로컬 Host에 Tailscale 신원·X-Forwarded-Host가 붙은 애매한 요청도 거부
+   */
+  function channelOf(req) {
+    const host = String(req.headers.host || '').toLowerCase();
+    const xfh = req.headers['x-forwarded-host'];
+    const proxied = xfh !== undefined || req.headers['tailscale-user-login'] !== undefined;
+    if (hosts.has(host) && !proxied) return 'local';
+    if (!remoteCfg.enabled) return null;
+    if (xfh !== undefined) {
+      const x = String(xfh).trim().toLowerCase();
+      if (x.includes(',') || !remoteHosts.has(x)) return null;
+      if (!hosts.has(host) && !remoteHosts.has(host)) return null;
+      return 'remote';
+    }
+    return remoteHosts.has(host) ? 'remote' : null;
+  }
+
+  function setRemoteHeaders(res) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  }
+
+  /** 원격 채널 공통 검사(신원·https·출처·CSRF). 통과하면 { login } */
+  function checkRemote(req, res) {
+    const login = String(req.headers['tailscale-user-login'] || '').trim().toLowerCase();
+    if (remoteCfg.requireIdentity && !login) {
+      fail(res, 403, 'remote_identity', 'Tailscale 신원 확인이 없는 원격 요청입니다(tailscale serve로만 접속하세요. Funnel은 쓰지 않아요)');
+      return null;
+    }
+    if (remoteCfg.allowedLogins.size && !remoteCfg.allowedLogins.has(login)) {
+      fail(res, 403, 'remote_identity', '허용되지 않은 Tailscale 사용자입니다');
+      return null;
+    }
+    const xfp = req.headers['x-forwarded-proto'];
+    if (xfp !== undefined && String(xfp).trim().toLowerCase() !== 'https') {
+      fail(res, 403, 'remote_proto', '원격 접속은 https로만 받습니다');
+      return null;
+    }
+    const origin = req.headers.origin;
+    if (origin !== undefined && !remoteOrigins.has(String(origin).toLowerCase())) {
+      fail(res, 403, 'bad_origin', '허용되지 않은 출처');
+      return null;
+    }
+    if (req.method === 'OPTIONS') {
+      fail(res, 403, 'bad_origin', '원격 접속에는 다른 출처 요청(CORS)을 허용하지 않습니다');
+      return null;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      // CSRF 이중 방어: 같은 출처 Origin 필수 + 전용 헤더(다른 사이트 폼·단순 요청은 붙일 수 없음)
+      if (origin === undefined) {
+        fail(res, 403, 'bad_origin', '원격 조작 요청에는 Origin이 필요합니다');
+        return null;
+      }
+      if (req.headers['x-requested-with'] !== 'upbit-bot') {
+        fail(res, 403, 'csrf', '원격 조작 요청 헤더가 없습니다');
+        return null;
+      }
+      const len = Number(req.headers['content-length'] || 0);
+      const hasBody = len > 0 || req.headers['transfer-encoding'] !== undefined;
+      if (hasBody && !String(req.headers['content-type'] || '').startsWith('application/json')) {
+        fail(res, 415, 'validation_error', 'Content-Type: application/json만 허용합니다');
+        return null;
+      }
+    }
+    return { login };
+  }
+
+  const remoteDevicesView = (currentId) => remoteAuth.list().map((d) => ({ ...d, current: d.id === currentId }));
+  const remoteUrls = () => [...remoteCfg.hosts].map((h) => `https://${h.replace(/:443$/, '')}/`);
+
+  async function readRemoteJson(req, res) {
+    const len = Number(req.headers['content-length'] || 0);
+    if (len === 0 && !req.headers['transfer-encoding']) return {};
+    try {
+      const b = JSON.parse(await readBody(req));
+      return b && typeof b === 'object' ? b : {};
+    } catch (e) {
+      fail(res, e.status === 413 ? 413 : 400, 'validation_error', e.status === 413 ? '요청 바디가 너무 큽니다' : 'JSON 형식 오류');
+      return undefined;
+    }
+  }
+
+  function remoteLockedAlert(why) {
+    remoteAuth.audit({ action: 'remote_lock', result: why });
+    log(`경고: 원격 인증 실패가 반복되어 원격 접속을 15분간 잠갔습니다(${why})`);
+    engine.notifyText(`remote:lock:${now()}`, `⚠ 원격 인증 실패가 반복되어 휴대폰 접속을 15분간 잠갔어요(${why}). 본인이 아니면 Tailscale 관리 콘솔에서 기기를 확인하세요`);
+  }
+
+  // 원격 채널의 /api/* — 기기 쿠키로만 인증(LOCAL_TOKEN은 받지 않음), 정책 표(spec-remote §4.4)
+  async function handleRemoteApi(req, res, url, login) {
+    const route = `${req.method} ${url.pathname}`;
+    if (route === 'POST /api/remote/pair/finish') {
+      const b = await readRemoteJson(req, res);
+      if (b === undefined) return;
+      const out = remoteAuth.finishPair({ code: b.code, name: cleanDeviceName(b.name), login });
+      if (!out.ok) {
+        remoteAuth.audit({ login, action: 'pair_finish', result: out.code });
+        if (out.justLocked) remoteLockedAlert('등록 코드');
+        return fail(res, out.status, out.code, out.message);
+      }
+      remoteAuth.audit({ device: out.device.name, login, action: 'pair_finish', result: 'ok' });
+      log(`[원격:${out.device.name}] 새 기기 등록(${login || '신원 없음'})`);
+      engine.notifyText(`remote:pair:${out.device.id}`, `📱 새 기기가 원격 접속에 등록됐어요: ${out.device.name}${login ? `(${login})` : ''}. 본인이 아니면 PC에서 [모두 해제]하세요`);
+      return send(res, 200, { ok: true, device: out.device }, { 'Set-Cookie': deviceCookie(out.token, out.maxAgeSec) });
+    }
+    const auth = remoteAuth.authenticate(req.headers.cookie, login);
+    if (!auth.ok) {
+      if (auth.justLocked) remoteLockedAlert('기기 인증');
+      const clear = auth.reason === 'none' ? {} : { 'Set-Cookie': clearDeviceCookie() };
+      if (auth.reason !== 'none' && remoteAuth.remoteLocked()) return fail(res, 429, 'remote_locked', '원격 인증 실패가 반복되어 15분간 잠겼어요', clear);
+      return fail(res, 401, 'device_auth', auth.reason === 'expired' ? '기기 등록이 만료됐어요. PC에서 다시 등록해 주세요' : '등록된 기기가 아니에요. PC에서 [휴대폰 등록]을 눌러 코드를 받아 주세요', clear);
+    }
+    const device = auth.device;
+    req.remoteTag = `[원격:${device.name}] `;
+    const ctx = {
+      channel: 'remote',
+      device,
+      login,
+      pinConfigured: remoteAuth.pinConfigured,
+      checkPin: (pin) => remoteAuth.checkPin(pin),
+      onPinLocked: () => {
+        remoteAuth.audit({ device: device.name, login, action: 'pin_lock', result: 'locked' });
+        log(`경고: [원격:${device.name}] PIN을 5번 틀려 원격 위험 동작을 30분간 잠갔습니다`);
+        engine.notifyText(`remote:pinlock:${now()}`, `⚠ 원격(${device.name})에서 PIN을 5번 틀려 실거래 위험 동작을 30분간 잠갔어요`);
+      }
+    };
+    if (route === 'GET /api/session') return send(res, 200, { ok: true, dryRun: config.dryRun, remote: true });
+    if (route === 'GET /api/remote/me') {
+      const me = remoteAuth.list().find((d) => d.id === device.id);
+      return send(res, 200, { ok: true, device: me, pinConfigured: remoteAuth.pinConfigured, deviceDays: remoteCfg.deviceDays, idleDays: remoteCfg.idleDays });
+    }
+    if (route === 'GET /api/remote/devices') return send(res, 200, { ok: true, devices: remoteDevicesView(device.id) });
+    if (route === 'POST /api/remote/logout' || (req.method === 'DELETE' && url.pathname.startsWith('/api/remote/devices/'))) {
+      const id = route === 'POST /api/remote/logout' ? device.id : decodeURIComponent(url.pathname.slice('/api/remote/devices/'.length));
+      if (id !== device.id) return fail(res, 403, 'remote_forbidden', '휴대폰에서는 이 기기만 해제할 수 있어요(다른 기기는 PC에서)');
+      remoteAuth.remove(device.id);
+      remoteAuth.audit({ device: device.name, login, action: 'logout', result: 'ok' });
+      return send(res, 200, { ok: true }, { 'Set-Cookie': clearDeviceCookie() });
+    }
+    if (route === 'GET /api/positions') return send(res, 200, { ok: true, dryRun: config.dryRun, ...ledger.snapshot() });
+    if (route === 'GET /api/accounts') {
+      if (!config.keyConfigured) return fail(res, 503, 'key_not_configured', '.env에 API 키가 설정되지 않았습니다');
+      const out = await upbit('GET', '/v1/accounts', {});
+      return send(res, out.status, out.body, out.headers || {});
+    }
+    if (route === 'GET /api/notify/status' || route === 'POST /api/notify/test') {
+      if (route === 'POST /api/notify/test') remoteAuth.audit({ device: device.name, login, action: route, result: 'ok' });
+      return handleNotify(req, res, route, {});
+    }
+    if (url.pathname.startsWith('/api/engine/')) return handleEngine(req, res, url, ctx);
+    // 그 밖(직접 주문·주문 취소·주문 가능 조회·미체결·카카오 연결·알림 전송·등록 시작·모두 해제 등)은 원격에서 막는다
+    remoteAuth.audit({ device: device.name, login, action: route, result: 'remote_forbidden' });
+    return fail(res, 403, 'remote_forbidden', '이 기능은 PC 화면(http://localhost)에서만 쓸 수 있어요');
+  }
+
+  // 로컬 채널의 /api/remote/* (PC 화면, LOCAL_TOKEN 확인 뒤): 등록 시작·기기 목록·해제
+  async function handleRemoteLocal(req, res, url) {
+    const origin = req.headers.origin;
+    if (origin && !sameOrigins.has(origin)) return fail(res, 403, 'bad_origin', '원격 접속 설정은 이 PC의 http://localhost 화면에서만 할 수 있습니다');
+    const route = `${req.method} ${url.pathname}`;
+    if (route === 'GET /api/remote/status') {
+      return send(res, 200, {
+        ok: true,
+        enabled: remoteCfg.enabled,
+        urls: remoteCfg.enabled ? remoteUrls() : [],
+        pinConfigured: remoteAuth.pinConfigured,
+        requireIdentity: remoteCfg.requireIdentity,
+        loginsLimited: remoteCfg.allowedLogins.size > 0,
+        deviceDays: remoteCfg.deviceDays,
+        idleDays: remoteCfg.idleDays,
+        pair: remoteAuth.pairStatus(),
+        devices: remoteCfg.enabled ? remoteDevicesView('') : []
+      });
+    }
+    if (!remoteCfg.enabled) return fail(res, 409, 'remote_disabled', '원격 접속이 꺼져 있어요(.env REMOTE_ENABLED=true, REMOTE_HOSTS 설정 후 서버 다시 켜기)');
+    if (route === 'POST /api/remote/pair/start') {
+      const p = remoteAuth.startPair();
+      remoteAuth.audit({ channel: 'local', action: 'pair_start', result: 'ok' });
+      return send(res, 200, { ok: true, code: p.code, expiresAt: p.expiresAt, urls: remoteUrls() });
+    }
+    if (route === 'POST /api/remote/pair/cancel') {
+      remoteAuth.cancelPair();
+      return send(res, 200, { ok: true });
+    }
+    if (route === 'GET /api/remote/devices') return send(res, 200, { ok: true, devices: remoteDevicesView('') });
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/remote/devices/')) {
+      const okDel = remoteAuth.remove(decodeURIComponent(url.pathname.slice('/api/remote/devices/'.length)));
+      remoteAuth.audit({ channel: 'local', action: 'device_remove', result: okDel ? 'ok' : 'not_found' });
+      return okDel ? send(res, 200, { ok: true }) : fail(res, 404, 'not_found', '없는 기기입니다');
+    }
+    if (route === 'POST /api/remote/devices/revoke-all') {
+      const n = remoteAuth.removeAll();
+      remoteAuth.audit({ channel: 'local', action: 'revoke_all', result: String(n) });
+      log(`원격 접속: 등록 기기 ${n}대를 모두 해제했습니다`);
+      return send(res, 200, { ok: true, removed: n });
+    }
+    return fail(res, 404, 'not_found', '없는 API입니다');
   }
 
   // 결과 코드 → HTTP 상태. 카카오 쪽 실패도 브라우저 큐가 retryable로 판단하도록 본문에 담는다
@@ -543,7 +870,7 @@ export function createApp(config, {
     res.end(html);
   }
 
-  function serveStatic(req, res, rawUrl, url) {
+  function serveStatic(req, res, rawUrl, url, remote = false) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return fail(res, 405, 'method_not_allowed', '허용되지 않은 메서드');
     // 경로 탈출 시도는 정규화 전에 차단
     if (/(^|[\\/])\.\.([\\/]|$)|%2e%2e|%2f|%5c|\0/i.test(rawUrl)) return fail(res, 403, 'forbidden', '접근할 수 없는 경로');
@@ -567,17 +894,24 @@ export function createApp(config, {
     if (!type) return fail(res, 404, 'not_found', '없음');
     fs.readFile(file, (err, data) => {
       if (err) return fail(res, 404, 'not_found', '없음');
-      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+      const isHtml = type.startsWith('text/html');
+      const extra = remote ? { 'Cache-Control': isHtml ? 'no-store' : 'no-cache', ...(isHtml ? { 'Content-Security-Policy': htmlCsp(data.toString('utf8')) } : {}) } : {};
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', ...extra });
       res.end(req.method === 'HEAD' ? undefined : data);
     });
   }
 
   const server = http.createServer(async (req, res) => {
     const rawUrl = req.url || '/';
-    res.on('finish', () => log(`${req.method} ${rawUrl.split('?')[0]} ${res.statusCode}`));
+    res.on('finish', () => log(`${req.remoteTag || ''}${req.method} ${rawUrl.split('?')[0]} ${res.statusCode}`));
     try {
-      // DNS 리바인딩 방지
-      if (!hosts.has(String(req.headers.host || '').toLowerCase())) return fail(res, 403, 'bad_host', '허용되지 않은 Host');
+      // DNS 리바인딩 방지. v2.8: REMOTE_HOSTS(Tailscale serve 주소)로 온 요청은 '원격' 채널
+      const channel = channelOf(req);
+      if (!channel) return fail(res, 403, 'bad_host', '허용되지 않은 Host');
+      if (channel === 'remote') {
+        req.remoteTag = '[원격] ';
+        return await handleRemote(req, res, rawUrl);
+      }
       const origin = req.headers.origin;
       const cors = origin ? corsHeaders(origin) : {};
       if (origin && !sameOrigins.has(origin) && !cors['Access-Control-Allow-Origin']) {
@@ -590,7 +924,20 @@ export function createApp(config, {
       }
       const url = new URL(rawUrl, `http://${req.headers.host}`);
       if (url.pathname === '/health' && req.method === 'GET') {
-        return send(res, 200, {
+        return send(res, 200, healthBody(remoteCfg.enabled ? { remote: { channel: 'local', enabled: true } } : {}), cors);
+      }
+      if (url.pathname === '/kakao/callback') return await handleKakaoCallback(req, res, url);
+      if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url, cors);
+      return serveStatic(req, res, rawUrl, url);
+    } catch (e) {
+      // 오류 메시지에 키가 섞이지 않도록 일반 문구만 응답
+      log(`오류: ${e && e.name}`);
+      if (!res.headersSent) fail(res, 500, 'internal', '서버 내부 오류');
+    }
+  });
+
+  function healthBody(extra) {
+    return {
           ok: true,
           version: VERSION,
           dryRun: config.dryRun,
@@ -602,19 +949,28 @@ export function createApp(config, {
           keyExpireAt: config.keyExpireAt || null,
           features: FEATURES,
           // v2.5 화면이 로그인(토큰) 전에 원격 보기 여부를 알도록 실행 주체만 알린다
-          engine: { owner: engine.owner, mode: engine.mode }
-        }, cors);
-      }
-      if (url.pathname === '/kakao/callback') return await handleKakaoCallback(req, res, url);
-      if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url, cors);
-      return serveStatic(req, res, rawUrl, url);
-    } catch (e) {
-      // 오류 메시지에 키가 섞이지 않도록 일반 문구만 응답
-      log(`오류: ${e && e.name}`);
-      if (!res.headersSent) fail(res, 500, 'internal', '서버 내부 오류');
+          engine: { owner: engine.owner, mode: engine.mode },
+          ...extra
+    };
+  }
+
+  // v2.8 원격 채널(휴대폰 → tailscale serve → 이 서버). 보안 헤더는 정적 파일 포함 전부
+  async function handleRemote(req, res, rawUrl) {
+    setRemoteHeaders(res);
+    const chk = checkRemote(req, res);
+    if (!chk) return;
+    const url = new URL(rawUrl, 'https://remote.invalid');
+    if (url.pathname === '/health' && req.method === 'GET') {
+      // 인증 전 상태 확인이라 실패를 잠금 카운터에 세지 않는다(해제된 기기의 주기적 /health가 새 등록을 잠그지 않게). 무효 쿠키는 지운다
+      const a = remoteAuth.authenticate(req.headers.cookie, chk.login, { count: false });
+      return send(res, 200, healthBody({ remote: { channel: 'remote', paired: a.ok } }), a.ok || a.reason === 'none' ? {} : { 'Set-Cookie': clearDeviceCookie() });
     }
-  });
+    if (url.pathname === '/kakao/callback') return fail(res, 403, 'remote_forbidden', '카카오 연결은 PC 화면에서 해 주세요');
+    if (url.pathname.startsWith('/api/')) return handleRemoteApi(req, res, url, chk.login);
+    return serveStatic(req, res, rawUrl, url, true);
+  }
   server.engine = engine;
+  server.remoteAuth = remoteAuth;
   server.on('close', () => engine.shutdown());
   return server;
 }
@@ -685,6 +1041,15 @@ export function start() {
       newToken = true;
     }
   }
+  // v2.8 원격 PIN: 평문(REMOTE_PIN)은 해시(REMOTE_PIN_HASH)로 바꾸고 평문 줄은 지운다
+  try {
+    if (migrateRemotePin(envFile, env).changed) {
+      restrictFile(envFile);
+      console.log('원격 PIN을 해시로 바꿔 .env에 저장했습니다(REMOTE_PIN 평문 줄은 지움).');
+    }
+  } catch (e) {
+    console.log('경고: 원격 PIN을 .env에 해시로 저장하지 못했습니다. 이번 실행에만 씁니다.');
+  }
   const config = loadConfig(env);
   const server = createApp(config);
   server.on('error', (e) => {
@@ -704,6 +1069,11 @@ export function start() {
     console.log(`API 키 설정: ${config.keyConfigured ? '예' : '아니오'} · 허용 마켓: ${config.allowedMarkets.join(', ')} · 1회 최대 ${config.maxOrderKrw}원 · 하루 ${config.dailyMaxOrders}회`);
     if (config.pagesOrigin) console.log(`추가 허용 출처: ${config.pagesOrigin}`);
     if (config.kakaoRestKey && config.kakaoClientSecret) console.log(`카카오톡 알림: 키 설정됨 · 리다이렉트 ${config.kakaoRedirectUri} · 하루 최대 ${config.notifyDailyMax}건`);
+    for (const w of config.remote.warnings) console.log(`경고: ${w}`);
+    if (config.remote.enabled) {
+      for (const h of config.remote.hosts) console.log(`원격 접속: https://${h.replace(/:443$/, '')}/ (Tailscale serve 필요 · Funnel은 쓰지 마세요)`);
+      console.log(`원격 PIN: ${config.remote.pinHash ? '설정됨' : '없음 — 휴대폰에서 실거래 시작·수동 매수·실거래 전량 매도는 막힘'} · 등록 기기 ${server.remoteAuth.count}대 · 기기 세션 최대 ${config.remote.deviceDays}일(${config.remote.idleDays}일 미사용 시 만료)`);
+    }
     console.log('이 프로그램은 본인 계좌·본인 판단·본인 책임으로 사용하는 도구이며 수익을 보장하지 않습니다.');
     if (!globalThis.WebSocket) console.log('참고: 이 Node에는 내장 WebSocket이 없어 서버 실행 시세를 2초 간격 폴링으로 받습니다(Node 22 이상 권장)');
     console.log('서버에서 실행 중인 봇은 탭·브라우저를 닫아도 계속 돕니다. 단, PC가 절전에 들어가거나 이 창을 닫으면 멈춥니다.');

@@ -18,6 +18,9 @@ import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
 import { createFileStorage } from './file-storage.js';
 
 export const CONFIRM_PHRASE = '실거래 시작';
+// v2.8 원격(휴대폰) 확인 문구
+export const LIQUIDATE_PHRASE = '전량 매도';
+export const RESET_PHRASE = '모의 계좌 초기화';
 export const META_KEY = 'engine';
 export const MAX_LOGS = 500;
 export const PAPER_INITIAL = PAPER_INITIAL_KRW; // v2.7: 10억 원
@@ -39,6 +42,58 @@ function makeLock() {
 const res = (status, body) => ({ status, body });
 const ok = (body = {}) => res(200, { ok: true, ...body });
 const bad = (status, code, message, extra = {}) => res(status, { ok: false, status, code, message, ...extra });
+
+/**
+ * v2.8 실거래에서 금액·한도를 늘리는 설정 변경인지(원격이면 PIN을 받는다)
+ * - 계좌: 하루 최대 주문 횟수 증가, 하루 손실 한도 끄기·% 증가
+ * - 기존 종목: 1회 최대 주문금액(실거래, 0=제한 없음) 증가, 투자 금액·비중 증가, 투자 방식 변경
+ * - 새 종목은 여기서 묻지 않는다(실거래 시작 때 PIN)
+ */
+export function raisesLimits(prev, next) {
+  if (!prev || !next) return false;
+  const pa = prev.account || {};
+  const na = next.account || {};
+  if ((Number(na.dailyMaxOrders) || 0) > (Number(pa.dailyMaxOrders) || 0)) return true;
+  const pl = pa.dailyLossLimit || {};
+  const nl = na.dailyLossLimit || {};
+  if (pl.on && (!nl.on || Number(nl.pct) > Number(pl.pct))) return true;
+  const cap = (v) => (Number(v) > 0 ? Number(v) : Infinity);
+  for (const n of next.slots || []) {
+    const p = (prev.slots || []).find((s) => s.id === n.id);
+    if (!p) continue;
+    if (cap(n.safety?.maxOrderLive) > cap(p.safety?.maxOrderLive)) return true;
+    const pi = p.invest || {};
+    const ni = n.invest || {};
+    if (ni.type !== pi.type) return true;
+    if (ni.type === 'fixed' && Number(ni.amount) > Number(pi.amount)) return true;
+    if (ni.type === 'ratio' && Number(ni.ratio) > Number(pi.ratio)) return true;
+  }
+  return false;
+}
+
+/**
+ * v2.8 원격 요청의 재확인(PIN·확인 문구). 로컬이면 null
+ * @param {object|undefined} ctx { channel, checkPin(pin):'ok'|'unset'|'missing'|'bad'|'locked'|'locked-now', pinConfigured, onPinLocked }
+ */
+export function remoteGate(ctx, body, { pin = false, phrase = null } = {}) {
+  if (!ctx || ctx.channel !== 'remote') return null;
+  if (pin && !ctx.pinConfigured) return bad(403, 'remote_pin_required', '원격 PIN이 설정되지 않아 휴대폰에서는 이 동작을 할 수 없어요(PC에서 하거나 .env에 REMOTE_PIN을 넣고 서버를 다시 켜세요)');
+  const needPhrase = !!phrase && body?.confirmPhrase !== phrase;
+  const pinGiven = typeof body?.pin === 'string' && body.pin !== '';
+  const need = { pin: !!pin, phrase: phrase || null };
+  if (needPhrase || (pin && !pinGiven)) {
+    return bad(403, 'pin_required', pin ? (phrase ? `PIN과 확인 문구 "${phrase}"를 입력해 주세요` : 'PIN을 입력해 주세요') : `확인 문구 "${phrase}"를 입력해 주세요`, { need });
+  }
+  if (!pin) return null;
+  const r = ctx.checkPin(body.pin);
+  if (r === 'ok') return null;
+  if (r === 'locked' || r === 'locked-now') {
+    if (r === 'locked-now') ctx.onPinLocked?.();
+    return bad(429, 'pin_locked', 'PIN을 5번 틀려 원격 위험 동작을 30분간 잠갔어요');
+  }
+  if (r === 'unset') return bad(403, 'remote_pin_required', '원격 PIN이 설정되지 않았어요');
+  return bad(401, 'pin_wrong', 'PIN이 맞지 않아요', { need });
+}
 
 /** 실행 중 슬롯 비교용(이 값이 바뀌면 실행 중 설정 변경) */
 const slotSig = (s) => JSON.stringify({ market: s.market, strategyId: s.strategyId, params: s.params, invest: s.invest, safety: s.safety });
@@ -633,8 +688,13 @@ export function createEngineHost({
    * /api/engine/* 처리(토큰·출처 검사는 server.js가 먼저 한다)
    * @returns {Promise<{status:number, body:object}>}
    */
-  async function handle(method, pathname, body, query) {
+  async function handle(method, pathname, body, query, ctx = { channel: 'local' }) {
     const route = `${method} ${pathname}`;
+    const remote = ctx?.channel === 'remote';
+    // v2.8 원격(휴대폰)은 실행 위치를 옮기지 못한다(휴대폰 브라우저가 실행 주체가 되면 안 됨)
+    if (remote && (route === 'POST /api/engine/import' || route === 'POST /api/engine/release')) {
+      return bad(403, 'remote_forbidden', '실행 위치 옮기기는 PC 화면(http://localhost)에서만 할 수 있어요');
+    }
     if (route === 'GET /api/engine/status') {
       return ok({
         owner: meta.owner,
@@ -651,18 +711,32 @@ export function createEngineHost({
     if (route === 'POST /api/engine/import') return lock(() => doImport(body));
     if (route === 'POST /api/engine/release') return lock(doRelease);
     if (meta.owner !== 'server' || !manager) return bad(409, 'engine_not_running', '서버에서 실행 중이 아닙니다');
-    if (route === 'PUT /api/engine/settings') return lock(() => putSettings(body));
+    if (route === 'PUT /api/engine/settings') {
+      return lock(() => {
+        if (remote && manager.mode === 'live' && raisesLimits(settings, normalizeSettings2(body?.settings2))) {
+          const g = remoteGate(ctx, body, { pin: true });
+          if (g) return g;
+        }
+        return putSettings(body);
+      });
+    }
     if (route === 'POST /api/engine/slots') return lock(() => addSlotApi(body));
     if (method === 'DELETE' && pathname.startsWith('/api/engine/slots/')) return lock(() => deleteSlotApi(decodeURIComponent(pathname.slice('/api/engine/slots/'.length))));
-    if (route === 'POST /api/engine/start') return lock(() => doStart(body));
+    if (route === 'POST /api/engine/start') {
+      return lock(() => remoteGate(ctx, body, manager.mode === 'live' ? { pin: true, phrase: CONFIRM_PHRASE } : {}) || doStart(body));
+    }
     if (route === 'POST /api/engine/stop') return lock(() => doStop(body));
     // "모두 정지"는 줄을 서지 않는다(시작 중이어도 바로 멈춘다). 주문 자체는 매니저 orderLock이 직렬화한다
     if (route === 'POST /api/engine/halt') { await manager.emergencyStop(); return ok(); }
-    if (route === 'POST /api/engine/liquidate') return lock(async () => ok({ results: await manager.liquidateAll() }));
-    if (route === 'POST /api/engine/buy') return lock(() => doBuy(body));
+    if (route === 'POST /api/engine/liquidate') {
+      return lock(async () => remoteGate(ctx, body, { pin: manager.mode === 'live', phrase: LIQUIDATE_PHRASE }) || ok({ results: await manager.liquidateAll() }));
+    }
+    if (route === 'POST /api/engine/buy') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' }) || doBuy(body));
     if (route === 'POST /api/engine/sell') return lock(() => doSell(body));
-    if (route === 'POST /api/engine/paper/reset') return lock(doPaperReset);
-    if (route === 'POST /api/engine/mode') return lock(() => doMode(body));
+    if (route === 'POST /api/engine/paper/reset') return lock(() => remoteGate(ctx, body, { phrase: RESET_PHRASE }) || doPaperReset());
+    if (route === 'POST /api/engine/mode') {
+      return lock(() => remoteGate(ctx, body, body?.mode === 'live' && manager.mode !== 'live' ? { pin: true, phrase: CONFIRM_PHRASE } : {}) || doMode(body));
+    }
     return bad(404, 'not_found', '없는 API입니다');
   }
 
@@ -696,9 +770,17 @@ export function createEngineHost({
     }
   }
 
+  /** v2.8 원격 접속 알림(새 기기 등록·원격 실거래 시작 등). 알림을 켰을 때만 */
+  function notifyText(id, text) {
+    if (!notifySettings().on) return false;
+    sendKakao({ id, text: clampText(`${text} · ${kstStamp(now())}`) });
+    return true;
+  }
+
   return {
     handle,
     boot,
+    notifyText,
     shutdown,
     tick,
     get owner() { return meta.owner; },

@@ -67,7 +67,9 @@ export function createNotifier({
   setTimer = (fn, ms) => setTimeout(fn, ms),
   onResult = () => {},
   onWarn = () => {},
-  onAuthFail = () => {}
+  onAuthFail = () => {},
+  // v2.8 휴대폰 원격 화면: 토큰 대신 기기 쿠키 + 전용 헤더
+  getHeaders = null
 }) {
   const queue = [];
   const recent = [];
@@ -92,7 +94,8 @@ export function createNotifier({
       res = await fetchImpl(`${base}${path}`, {
         method,
         cache: 'no-store',
-        headers: { 'X-Local-Token': getToken() || '', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        credentials: 'same-origin',
+        headers: { ...(getHeaders ? getHeaders() : { 'X-Local-Token': getToken() || '' }), ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
         signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : undefined
       });

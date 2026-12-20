@@ -16,37 +16,38 @@
       // 저장소 접근 불가 시 시스템 설정만 따른다
     }
   </script>
-  <link rel="stylesheet" href="./style.css?v=2.7.0">
+  <link rel="stylesheet" href="./style.css?v=2.8.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=2.7.0",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.7.0",
-    "./lib/bot.js": "./lib/bot.js?v=2.7.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=2.7.0",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.7.0",
-    "./lib/candles.js": "./lib/candles.js?v=2.7.0",
-    "./lib/indicators.js": "./lib/indicators.js?v=2.7.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=2.7.0",
-    "./lib/notify-format.js": "./lib/notify-format.js?v=2.7.0",
-    "./lib/slots.js": "./lib/slots.js?v=2.7.0",
-    "./lib/store.js": "./lib/store.js?v=2.7.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=2.7.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.7.0",
-    "./ui/board.js": "./ui/board.js?v=2.7.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=2.7.0",
-    "./ui/manual-buy.js": "./ui/manual-buy.js?v=2.7.0",
-    "./ui/notify.js": "./ui/notify.js?v=2.7.0",
-    "./ui/points.js": "./ui/points.js?v=2.7.0",
-    "./ui/remote.js": "./ui/remote.js?v=2.7.0",
-    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=2.7.0",
-    "./ui/slots.js": "./ui/slots.js?v=2.7.0",
-    "./ui/views.js": "./ui/views.js?v=2.7.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=2.8.0",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.8.0",
+    "./lib/bot.js": "./lib/bot.js?v=2.8.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=2.8.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.8.0",
+    "./lib/candles.js": "./lib/candles.js?v=2.8.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=2.8.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=2.8.0",
+    "./lib/notify-format.js": "./lib/notify-format.js?v=2.8.0",
+    "./lib/slots.js": "./lib/slots.js?v=2.8.0",
+    "./lib/store.js": "./lib/store.js?v=2.8.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=2.8.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.8.0",
+    "./ui/board.js": "./ui/board.js?v=2.8.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=2.8.0",
+    "./ui/manual-buy.js": "./ui/manual-buy.js?v=2.8.0",
+    "./ui/notify.js": "./ui/notify.js?v=2.8.0",
+    "./ui/points.js": "./ui/points.js?v=2.8.0",
+    "./ui/remote-access.js": "./ui/remote-access.js?v=2.8.0",
+    "./ui/remote.js": "./ui/remote.js?v=2.8.0",
+    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=2.8.0",
+    "./ui/slots.js": "./ui/slots.js?v=2.8.0",
+    "./ui/views.js": "./ui/views.js?v=2.8.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=2.7.0"></script>
+  <script type="module" src="./main.js?v=2.8.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -183,6 +184,34 @@
           <div id="backtest-result"></div>
         </details>
 
+        <!-- v2.8 원격 접속(휴대폰): PC에서는 등록·기기 관리, 휴대폰에서는 이 기기 정보·로그아웃 -->
+        <details class="set-sec" id="sec-remote" hidden>
+        <summary>원격 접속 (휴대폰)</summary>
+        <p class="run-where-status" id="remote-status" role="status">-</p>
+        <div id="remote-pc">
+          <p class="small muted">휴대폰에 Tailscale 앱을 켜고, PC와 같은 계정으로 로그인한 뒤 등록하세요. 인터넷에 포트를 열지 않아요(README ⑬).</p>
+          <div class="bot-buttons">
+            <button type="button" class="btn primary" id="remote-pair-btn">휴대폰 등록</button>
+            <button type="button" class="btn danger" id="remote-revoke-all-btn">모두 해제</button>
+          </div>
+          <div class="remote-pair-box" id="remote-pair-box" hidden>
+            <p class="small">① 휴대폰에서 이 주소를 여세요</p>
+            <p class="remote-url"><code id="remote-pair-url"></code> <button type="button" class="btn small" id="remote-copy-btn">복사</button></p>
+            <p class="small">② "이 기기 등록"에 아래 코드를 입력하세요</p>
+            <p class="pair-code" id="remote-pair-code" aria-live="polite"></p>
+            <p class="small muted" id="remote-pair-left"></p>
+          </div>
+        </div>
+        <div id="remote-phone" hidden>
+          <p class="small muted">이 휴대폰은 PC 서버에서 도는 봇을 보고 조작해요. 실거래 시작·수동 매수·전량 매도·한도 늘리기는 PIN을 물어요. 모두 정지는 언제나 PIN 없이 돼요.</p>
+          <div class="bot-buttons"><button type="button" class="btn" id="remote-logout-btn">이 기기 로그아웃</button></div>
+        </div>
+        <h4 class="sub-title small">등록된 기기</h4>
+        <ul class="remote-devices" id="remote-devices"></ul>
+        <p class="small muted" id="remote-devices-empty">등록된 기기가 없어요.</p>
+        <p class="small notify-msg" id="remote-msg" role="status"></p>
+        </details>
+
         <section class="run-where" id="run-where" aria-labelledby="run-where-title" hidden>
           <h3 class="sub-title" id="run-where-title">실행 위치</h3>
           <p class="run-where-status" id="run-where-status" role="status">-</p>
@@ -191,7 +220,7 @@
             <label class="sr-only" for="run-where-token">로컬 토큰</label>
             <input class="input" id="run-where-token" type="password" placeholder="로컬 토큰(.env의 LOCAL_TOKEN)" autocomplete="off">
           </div>
-          <div class="bot-buttons">
+          <div class="bot-buttons pc-only">
             <button type="button" class="btn primary" id="run-where-btn">서버에서 실행으로 옮기기</button>
           </div>
           <p class="small notify-msg" id="run-where-msg" role="status"></p>
@@ -230,13 +259,13 @@
         <summary>로컬 서버 연결 (실거래)</summary>
         <p class="small"><a class="link-btn" href="./quickstart.html" target="_blank" rel="noopener">실거래 빠른 시작</a></p>
         <p class="small">실거래는 각자 자기 PC에 <code>apps/upbit-bot</code> 폴더를 내려받아 <code>server</code>를 실행하고, <code>http://127.0.0.1:8787/</code>로 이 앱을 열었을 때만 쓸 수 있습니다. 본인 API 키는 본인 PC의 <code>server/.env</code>에만 넣습니다. 설치 방법은 server 폴더의 README를 보세요.</p>
-        <label class="field">
+        <label class="field pc-only">
           <span class="field-label">서버 주소 (비우면 현재 주소)</span>
           <input class="input" id="server-base" placeholder="http://127.0.0.1:8787" autocomplete="off">
         </label>
         <div class="bot-buttons">
           <button type="button" class="btn small" id="server-check-btn">연결 확인</button>
-          <button type="button" class="btn small" id="token-clear-btn">토큰 지우기</button>
+          <button type="button" class="btn small pc-only" id="token-clear-btn">토큰 지우기</button>
         </div>
         <p class="small muted" id="server-detail"></p>
         </details>
@@ -254,13 +283,14 @@
               <label class="check sub"><input type="checkbox" id="notify-paper"> 모의투자도 보내기</label>
               <label class="check sub"><input type="checkbox" id="notify-alerts"> 봇 오류·신규 매수 중단도 보내기</label>
             </fieldset>
-            <div class="notify-token" id="notify-token-row" hidden>
+            <div class="notify-token pc-only" id="notify-token-row" hidden>
               <label class="sr-only" for="notify-token">로컬 토큰</label>
               <input class="input" id="notify-token" type="password" placeholder="로컬 토큰(.env의 LOCAL_TOKEN)" autocomplete="off">
               <button type="button" class="btn small" id="notify-token-btn">확인</button>
             </div>
             <div class="bot-buttons">
               <button type="button" class="btn small" id="notify-connect-btn">카카오 계정 연결</button>
+              <span class="small muted remote-only" id="notify-remote-note">카카오 연결·해제는 PC에서 해 주세요</span>
               <button type="button" class="btn small" id="notify-test-btn">테스트 메시지 보내기</button>
               <button type="button" class="btn small" id="notify-disconnect-btn">연결 해제</button>
             </div>
@@ -454,9 +484,9 @@
       <div class="dialog-actions"><button type="button" class="btn primary" id="live-next-2" disabled>다음</button></div>
     </div>
     <div id="live-step-3" hidden>
-      <p class="small"><strong>3/3</strong> 서버 콘솔에 표시된 로컬 토큰과 <strong>실거래 시작</strong>을 정확히 입력하세요.</p>
+      <p class="small"><strong>3/3</strong> <span id="live-step3-text">서버 콘솔에 표시된 로컬 토큰과 "실거래 시작"을 정확히 입력하세요.</span></p>
       <label class="field">
-        <span class="field-label">로컬 토큰</span>
+        <span class="field-label" id="live-token-label">로컬 토큰</span>
         <input class="input" id="live-token" type="password" autocomplete="off">
       </label>
       <label class="field">
@@ -467,6 +497,44 @@
       <div class="dialog-actions"><button type="button" class="btn danger" id="live-confirm" disabled>실거래 모드로 전환</button></div>
     </div>
     <div class="dialog-actions"><button type="button" class="btn" id="live-cancel">취소</button></div>
+  </dialog>
+
+  <!-- v2.8 휴대폰 기기 등록(원격 화면). 코드는 PC 화면에만 보이고, 등록되면 서버가 HttpOnly 쿠키를 심는다 -->
+  <dialog id="pair-dialog" class="dialog pair-dialog" aria-labelledby="pair-title">
+    <h2 id="pair-title">이 기기 등록</h2>
+    <p class="small">PC 화면 <strong>설정 › 원격 접속 › 휴대폰 등록</strong>을 누르면 나오는 8자리 코드를 입력하세요. 코드는 5분 동안 한 번만 쓸 수 있어요.</p>
+    <label class="field">
+      <span class="field-label">기기 이름</span>
+      <input class="input" id="pair-name" maxlength="30" autocomplete="off" enterkeyhint="next">
+    </label>
+    <label class="field">
+      <span class="field-label">등록 코드(8자리)</span>
+      <input class="input pair-input" id="pair-code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" pattern="[0-9 -]*" enterkeyhint="done" placeholder="12345678">
+    </label>
+    <p class="error small" id="pair-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="pair-cancel">나중에</button>
+      <button type="button" class="btn primary" id="pair-submit" disabled>등록</button>
+    </div>
+  </dialog>
+
+  <!-- v2.8 원격 위험 동작 재확인(PIN·확인 문구). PIN은 저장하지 않는다 -->
+  <dialog id="auth-dialog" class="dialog auth-dialog" aria-labelledby="auth-title">
+    <h2 id="auth-title">한 번 더 확인</h2>
+    <div id="auth-body" class="small"></div>
+    <label class="field" id="auth-phrase-row">
+      <span class="field-label">확인 문구 <span class="muted" id="auth-phrase-hint"></span></span>
+      <input class="input" id="auth-phrase" autocomplete="off" enterkeyhint="next">
+    </label>
+    <label class="field" id="auth-pin-row">
+      <span class="field-label">원격 PIN(6~12자리 숫자)</span>
+      <input class="input" id="auth-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="12" enterkeyhint="done">
+    </label>
+    <p class="error small" id="auth-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="auth-cancel">취소</button>
+      <button type="button" class="btn danger" id="auth-ok" disabled>확인</button>
+    </div>
   </dialog>
 </body>
 </html>

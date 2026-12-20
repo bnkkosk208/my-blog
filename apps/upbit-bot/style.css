@@ -684,3 +684,26 @@ body.is-live .risk-bar { border-top: 2px solid var(--live); }
 
 #slots-slow-note:empty { display: none; }
 #slots-slow-note { margin: 6px 2px 0; }
+
+/* v2.8 원격 접속(휴대폰): PC 전용 조작은 원격 화면에서 숨김, 등록 코드·기기 목록·PIN 대화상자 */
+.remote-only { display: none; }
+body.is-remote .remote-only { display: inline; }
+body.is-remote .pc-only { display: none !important; }
+.remote-pair-box { margin: 10px 0; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 10px; }
+.remote-pair-box p { margin: 4px 0; }
+.remote-url code { overflow-wrap: anywhere; user-select: all; }
+.pair-code { margin: 6px 0; font-size: 2rem; font-weight: 700; letter-spacing: 0.12em; font-variant-numeric: tabular-nums; }
+.remote-devices { list-style: none; margin: 6px 0; padding: 0; }
+.remote-devices li { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.remote-dev-line { min-width: 0; overflow-wrap: anywhere; font-size: 0.9rem; }
+.remote-devices .btn { flex: none; min-height: 44px; }
+#remote-devices-empty[hidden] { display: none; }
+.pair-dialog .input, .auth-dialog .input { font-size: max(16px, 1rem); }
+.pair-input { letter-spacing: 0.2em; font-variant-numeric: tabular-nums; }
+.pair-dialog .btn, .auth-dialog .btn { min-height: 44px; }
+.auth-dialog [hidden] { display: none; }
+/* 원격 화면: 모두 정지는 하단 바에 늘 보이게(599px 이하는 원래 하단 바, 더 넓으면 바 오른쪽에 하나만) */
+body.is-remote .bar-actions { display: flex; gap: 8px; }
+@media (min-width: 600px) {
+  body.is-remote .bar-actions .bar-run { display: none; }
+}
