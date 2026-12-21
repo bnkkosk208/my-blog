@@ -1,5 +1,5 @@
 // 종목 슬롯(v2): 기본값·검증·추가/삭제/복사, v1 저장값 이전(migrateV1), v2.3 전략 정리(migrateStrategies). DOM 없는 순수 모듈
-import { STRATEGIES, validateParams } from './strategies.js';
+import { STRATEGIES, validateParams, DEFAULT_DROP_BASE, normDropBase } from './strategies.js';
 import { MIN_ORDER_KRW } from './market-rules.js';
 
 // 종목 수 한도: v2.7부터 브라우저·로컬 서버 실행 모두 10개(오라버니 요청).
@@ -34,9 +34,14 @@ export const NEW_USER_DAILY_MAX = 20; // 결정 M4: 새 사용자 20회, 기존 
 export const V1_DAILY_MAX = 10;
 const MARKET_RE = /^KRW-[A-Z0-9]{1,15}$/;
 
+// v2.9: 저장된 dip 매개변수의 매수 하락 기준을 정리(없거나 모르는 값 → 어제 종가 = 기존 동작)
+function withDropBase(dip) {
+  return { ...dip, dropBase: normDropBase(dip.dropBase) };
+}
+
 export function defaultParams() {
   return {
-    dip: { ...STRATEGIES.dip.defaults }
+    dip: { ...STRATEGIES.dip.defaults, dropBase: DEFAULT_DROP_BASE }
   };
 }
 
@@ -81,7 +86,7 @@ export function normalizeSlot(raw = {}) {
     market: typeof raw.market === 'string' ? raw.market : d.market,
     strategyId: STRATEGIES[raw.strategyId] ? raw.strategyId : 'dip',
     params: {
-      dip: { ...d.params.dip, ...(p.dip || {}) }
+      dip: withDropBase({ ...d.params.dip, ...(p.dip || {}) })
     },
     invest: { ...d.invest, ...(raw.invest || {}) },
     safety: {
@@ -268,7 +273,7 @@ export function normalizeV1Settings(s) {
   };
   const out = { ...d, ...s };
   // 저장된 dip 값은 검증 없이 옮긴다(잘못된 값은 이전 때와 마찬가지로 폼 검증이 알린다)
-  out.params = { dip: { ...d.params.dip, ...(s.params?.dip || {}) } };
+  out.params = { dip: withDropBase({ ...d.params.dip, ...(s.params?.dip || {}) }) };
   // 다른 전략의 저장값은 migrateStrategies가 버린다(조정 매수 값만 쓴다)
   out.invest = { ...d.invest, ...(s.invest || {}) };
   out.safety = { ...d.safety, ...(s.safety || {}) };
@@ -397,7 +402,9 @@ export const REMOVED_STRATEGY_NAMES = { vb: '변동성 돌파', ma: '이동평�
 function migratedDip(raw) {
   const p = { ...STRATEGIES.dip.defaults, ...(raw && typeof raw === 'object' ? raw : {}) };
   const dip = { dropPct: p.dropPct, risePct: p.risePct, stopPct: p.stopPct };
-  return validateParams('dip', dip).ok ? dip : { ...STRATEGIES.dip.defaults };
+  // v2.9: 매수 하락 기준은 남기거나(모르는 값이면) 어제 종가로 채운다
+  const dropBase = normDropBase(p.dropBase);
+  return validateParams('dip', dip).ok ? { ...dip, dropBase } : { ...STRATEGIES.dip.defaults, dropBase };
 }
 
 /**

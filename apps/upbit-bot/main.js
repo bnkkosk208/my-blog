@@ -1,7 +1,7 @@
 // 엔트리(v2 · 여러 종목): 상태 초기화, 슬롯·매니저 연결, 이벤트 바인딩
 import { createStore, tokenStore } from './lib/store.js';
 import { createPublicClient, createPriceFeed, normalizeMarkets, ORIGIN_INTERVAL_MS, candleKey } from './lib/upbit-public.js';
-import { STRATEGIES, PARAM_SPECS, STRATEGY_UNIT, evaluate, validateParams } from './lib/strategies.js';
+import { STRATEGIES, PARAM_SPECS, STRATEGY_UNIT, evaluate, validateParams, normDropBase } from './lib/strategies.js';
 import { CANDLE_UNITS, closedOnly, formatKst, dayStartUtc } from './lib/candles.js';
 import { runBacktest } from './lib/backtest.js';
 import { liveRsi } from './lib/indicators.js';
@@ -14,7 +14,7 @@ import {
   addSlot, removeSlot, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY, normalizeSettings2
 } from './lib/slots.js';
 import * as V from './ui/views.js';
-import { tradePoints, nearestPoint, cardPointLines, buyHitNote, dipPrevClose, dipPriceFromDrop, dipPriceCheck, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
+import { tradePoints, nearestPoint, cardPointLines, buyHitNote, dipPrevClose, dipPriceFromDrop, dipPriceCheck, startBaseCardText, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
 import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, minPositive } from './ui/manual-buy.js';
 import { renderBoard, renderAccountSummary, holdingView, cardActionsView, acctDiffView, barRunView } from './ui/slots.js';
 import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote, initSheetKeyboard } from './ui/slot-dialog.js';
@@ -24,7 +24,7 @@ import { RemoteManager, createEngineApi, REMOTE_HEADERS } from './ui/remote.js';
 import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remoteChipText, remoteFetch } from './ui/remote-access.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.8.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.9.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -474,7 +474,10 @@ function previewResult(slot) {
   const candles = slotCandles(slot);
   if (!validateParams(sid, p).ok || !candles.length) return null;
   const now = Date.now();
-  return evaluate(sid, { candles, price: app.prices[slot.market], now, position: engineOf(slot.id)?.state.position || null, memo: {}, params: p });
+  const position = engineOf(slot.id)?.state.position || null;
+  // v2.9: 현재가(시작가) 기준 정지 슬롯은 기준가가 없다(▶ 뒤 처음 받은 가격) — 미리보기에서 지금 가격으로 기준가를 잡지 않는다
+  const price = p.dropBase === 'start' && !position ? 0 : app.prices[slot.market];
+  return evaluate(sid, { candles, price, now, position, memo: {}, params: p });
 }
 
 function slotResult(slot) {
@@ -523,6 +526,12 @@ function renderIndicators() {
   if (i.takeProfit) {
     const chg = price > 0 ? ` · 현재 ${V.fmtSignedPct(price / i.entry - 1)}(매수가 대비)` : '';
     line.textContent = `매수가 ${V.fmtPrice(i.entry)} · 익절선 ${V.fmtPrice(i.takeProfit)} · 손절선 ${V.fmtPrice(i.stopLine)}${chg} · ${r.reason}`;
+  } else if (i.base === 'start' && i.basePrice > 0) {
+    const chg = price > 0 ? ` · 현재 ${V.fmtSignedPct(price / i.basePrice - 1)}` : '';
+    const at = i.baseAt ? ` (${formatKst(i.baseAt, 'hm')})` : '';
+    line.textContent = `시작가 ${V.fmtPrice(i.basePrice)}${at} · 매수가격선 ${V.fmtPrice(i.buyLine)}${chg} · ${r.reason}`;
+  } else if (i.base === 'start' && !e?.running) {
+    line.textContent = `현재가 기준 · ▶ 시작하면 그때 가격에서 −${slot.params.dip.dropPct}%에 매수해요`;
   } else if (i.prevClose) {
     const chg = price > 0 ? ` · 현재 ${V.fmtSignedPct(price / i.prevClose - 1)}` : '';
     line.textContent = `전일 종가 ${V.fmtPrice(i.prevClose)} · 매수가격선 ${V.fmtPrice(i.buyLine)}${chg} · ${r.reason}`;
@@ -579,7 +588,15 @@ function cardPoint(slot) {
   // 정지 종목인데 아직 캔들이 없으면 로드 예약 중(spec-board: 카드에 "불러오는 중")
   const loading = !running && !hasCandles && !emptyLoaded && !!slot.market && validateParams(slot.strategyId, slot.params[slot.strategyId]).ok;
   const price = app.prices[slot.market];
-  const point = cardPointLines({ points, price, waiting, loading, empty: emptyLoaded, hasData });
+  let point = cardPointLines({ points, price, waiting, loading, empty: emptyLoaded, hasData });
+  // v2.9: 현재가(시작가) 기준인데 기준가가 아직 없으면 거리·도달 대신 '시작하면 현재가 −N%'
+  const startText = startBaseCardText({
+    params: slot.params.dip,
+    running,
+    position: e?.state.position || null,
+    basePrice: running ? e?.lastResult?.indicators?.basePrice || 0 : 0
+  });
+  if (startText && (running ? !!e?.lastResult : true)) point = { state: 'start', text: startText, lines: [] };
   // v2.6: 매수선에 닿았어도 사지 않는 경우(정지·오늘 이미 진입·한도)는 "도달" 대신 이유를 보여 준다
   if (point.state === 'lines' && !e?.state.position) {
     const note = buyHitNote({
@@ -896,18 +913,59 @@ function renderStrategy() {
     ]));
     if (spec.key === 'dropPct') box.append(buildDipPriceField(p, input));
   }
+  // v2.9: 매수 하락 기준 [어제 종가][현재가] — 격자 맨 앞 한 줄(실행 중에는 fieldset째 잠김)
+  if (sid === 'dip') box.prepend(buildDropBaseField(p));
   // 매수가 안내·오류는 격자 아래 한 줄로
   box.append(V.el('p', { class: 'muted small dip-hint', id: 'dip-price-hint' }), V.el('p', { class: 'error small', id: 'dip-price-error', role: 'alert' }));
   validateForm();
   syncDipPriceField();
 }
 
+// ---------- v2.9 매수 하락 기준(어제 종가 / 현재가) ----------
+const DROP_BASE_OPTIONS = [
+  { value: 'prevClose', label: '어제 종가' },
+  { value: 'start', label: '현재가' }
+];
+const START_BASE_NOTE = '▶ 시작할 때의 가격이 기준이에요. 매도 후 다시 시작하면 새 가격으로 잡아요.';
+
+function buildDropBaseField(p) {
+  const cur = normDropBase(p.dropBase);
+  const group = V.el('div', { class: 'base-seg', role: 'radiogroup', 'aria-labelledby': 'drop-base-label', id: 'drop-base' });
+  for (const o of DROP_BASE_OPTIONS) {
+    const id = `drop-base-${o.value}`;
+    const input = V.el('input', { type: 'radio', name: 'drop-base', id, value: o.value, class: 'seg-input' });
+    input.checked = o.value === cur;
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      p.dropBase = o.value;
+      V.setText($('drop-base-note'), o.value === 'start' ? START_BASE_NOTE : '');
+      onSlotEdited();
+      renderIndicators();
+      syncDipPriceField(true);
+    });
+    group.append(input, V.el('label', { class: 'seg-btn', for: id, text: o.label }));
+  }
+  return V.el('div', { class: 'field drop-base-field' }, [
+    V.el('span', { class: 'field-label', id: 'drop-base-label', text: '매수 하락 기준' }),
+    group,
+    V.el('p', { class: 'muted small', id: 'drop-base-note', text: cur === 'start' ? START_BASE_NOTE : '' })
+  ]);
+}
+
 // ---------- 조정 매수 매수가(원) 칸(v2.2) ----------
 // 하락폭(%)과 양방향 연동. 저장은 하락폭만(결정 T1), 기준은 이미 받은 일봉의 전일 종가(새 요청 없음)
-function dipBase(slot) {
+// v2.9: 현재가 기준이면 실행 중엔 엔진 기준가(시작가), 정지 중엔 지금 실시간 가격으로 미리보기
+function dipBaseInfo(slot) {
   const e = engineOf(slot.id);
+  if (slot.params.dip?.dropBase === 'start') {
+    if (e?.running) return { price: e.lastResult?.indicators?.basePrice || 0, kind: 'start', name: '기준가(시작가)' };
+    return { price: app.prices[slot.market] || 0, kind: 'preview', name: '기준가(현재가)' };
+  }
   const pc = e?.running ? e.lastResult?.indicators?.prevClose : 0;
-  return pc || dipPrevClose(slotCandles(slot), Date.now());
+  return { price: pc || dipPrevClose(slotCandles(slot), Date.now()), kind: 'prevClose', name: '전일 종가' };
+}
+function dipBase(slot) {
+  return dipBaseInfo(slot).price;
 }
 
 function buildDipPriceField(p, dropInput) {
@@ -915,7 +973,8 @@ function buildDipPriceField(p, dropInput) {
   input.addEventListener('input', () => {
     const err = $('dip-price-error');
     const slot = selected();
-    const r = dipPriceCheck(dipBase(slot), parseNum(input.value));
+    const b = dipBaseInfo(slot);
+    const r = dipPriceCheck(b.price, parseNum(input.value), b.name);
     if (!r.ok) {
       // 잘못된 값이면 하락폭은 마지막 유효값 그대로 둔다
       err.textContent = r.error;
@@ -953,7 +1012,16 @@ function syncDipPriceField(force = false) {
   const hint = $('dip-price-hint');
   const err = $('dip-price-error');
   const focused = document.activeElement === input;
-  const pc = dipBase(slot);
+  const info = dipBaseInfo(slot);
+  const pc = info.price;
+  if (!(pc > 0) && info.kind !== 'prevClose') {
+    input.disabled = true;
+    input.value = '';
+    input.placeholder = info.kind === 'start' ? '기준가 대기' : '현재가 받는 중…';
+    V.setText(hint, info.kind === 'start' ? '시작가(기준가)를 잡는 중… 첫 현재가가 들어오면 정해집니다.' : '현재가를 받는 중… 하락폭(%)은 바로 입력할 수 있습니다.');
+    err.textContent = '';
+    return;
+  }
   if (!(pc > 0)) {
     const loaded = !!slot.market && Array.isArray(cache.peek(slotUnit(slot), slot.market));
     input.disabled = true;
@@ -977,8 +1045,14 @@ function syncDipPriceField(force = false) {
     text = '보유 중 — 익절·손절 대기(매수선 미사용)';
   } else {
     const lineText = line > 0 ? ` · 실제 매수선 ${V.fmtPrice(line)}원` : ' · 하락폭을 먼저 고치세요';
-    text = `기준: 전일 종가 ${V.fmtPrice(pc)}원(업비트 일봉, KST 09:00)${lineText}. 내일은 전일 종가가 바뀌어 매수가도 바뀝니다. 저장되는 값은 하락폭(%)입니다.`;
-    if (e?.running) text = `오늘 매수선(읽기 전용)${lineText}`;
+    if (info.kind === 'preview') {
+      text = `지금 시작하면 기준가 ≈ 현재가 ${V.fmtPrice(pc)}원${lineText}. 실제 기준가는 ▶를 누른 뒤 처음 받은 가격이라 조금 다를 수 있어요. 저장되는 값은 하락폭(%)입니다.`;
+    } else if (info.kind === 'start') {
+      text = `시작가 ${V.fmtPrice(pc)}원 기준 매수선(읽기 전용)${lineText}. 정지 후 다시 시작하면 새 가격으로 잡아요.`;
+    } else {
+      text = `기준: 전일 종가 ${V.fmtPrice(pc)}원(업비트 일봉, KST 09:00)${lineText}. 내일은 전일 종가가 바뀌어 매수가도 바뀝니다. 저장되는 값은 하락폭(%)입니다.`;
+      if (e?.running) text = `오늘 매수선(읽기 전용)${lineText}`;
+    }
   }
   if (hint.textContent !== text) hint.textContent = text;
 }
@@ -1383,7 +1457,7 @@ function renderRestoreBanner() {
 function slotSummaryLine(slot) {
   const sid = slot.strategyId;
   const p = slot.params[sid];
-  const paramText = PARAM_SPECS[sid].map((s) => `${s.label} ${p[s.key]}`).join(', ');
+  const paramText = PARAM_SPECS[sid].map((s) => `${s.label} ${p[s.key]}`).join(', ') + (sid === 'dip' ? `, 기준 ${p.dropBase === 'start' ? '현재가(시작가)' : '어제 종가'}` : '');
   const max = app.mode === 'live' ? slot.safety.maxOrderLive : slot.safety.maxOrderPaper;
   const inv = slot.invest;
   return `${slotName(slot)} ${slot.market} · ${STRATEGIES[sid].name}(${paramText}) · ${inv.type === 'fixed' ? V.fmtKrw(inv.amount) : `KRW 잔고의 ${inv.ratio}%`} · 1회 최대 ${max > 0 ? V.fmtKrw(max) : '제한 없음'}`;
@@ -1429,6 +1503,15 @@ async function startSlot(id, { onConfirmed = null } = {}) {
 // 여러 슬롯 시작(진행 표시). 캔들은 요청 줄에서 차례로 받는다
 async function runStarts(ids) {
   if (!(await ensureArmed())) return;
+  // v2.9: 재개 목록에 없는 종목은 새 시작 — 남은 기준가(시작가)가 있으면 지우고 이번 가격으로 새로 잡는다
+  for (const id of ids) {
+    if ((app.restored || []).includes(id)) continue;
+    const e = engineOf(id);
+    if (e && !e.running && typeof e.clearAnchor === 'function' && e.state.memo?.anchor) {
+      e.clearAnchor();
+      e.persist();
+    }
+  }
   app.restored = (app.restored || []).filter((x) => !ids.includes(x));
   renderRestoreBanner();
   app.starting = true;
@@ -1512,6 +1595,13 @@ async function resumeAction() {
     const s = settings.slots.find((x) => x.id === id);
     const w = startWarning(s);
     if (w) lines.push(`${slotName(s)}: ${w}`);
+    // v2.9: 현재가(시작가) 기준은 재개해도 처음 잡은 기준가를 그대로 쓴다
+    const a = engineOf(id)?.state.memo?.anchor;
+    if (s.params.dip?.dropBase === 'start' && !engineOf(id)?.state.position) {
+      lines.push(a?.price > 0
+        ? `${slotName(s)}: 기준가 ${V.fmtPrice(a.price)}원(${formatKst(a.at, 'datetime')} 잡음) 그대로 이어서`
+        : `${slotName(s)}: 기준가 없음 — 재개 뒤 처음 받은 가격으로 잡아요`);
+    }
   }
   lines.push(modeLine());
   if (app.mode === 'live') lines.push('실제 자산으로 주문이 나갈 수 있습니다. 재개할까요?');
@@ -1761,6 +1851,14 @@ function initBotButtons() {
     renderStrategyBanner();
   });
   $('restore-dismiss').addEventListener('click', () => {
+    // v2.9: 재개하지 않기로 했으면 남은 기준가(시작가)는 버린다(다음 ▶는 새 가격)
+    for (const id of app.restored || []) {
+      const e = engineOf(id);
+      if (e && !e.running && typeof e.clearAnchor === 'function' && e.state.memo?.anchor) {
+        e.clearAnchor();
+        e.persist();
+      }
+    }
     app.restored = [];
     renderRestoreBanner();
   });
@@ -1882,6 +1980,8 @@ async function runBt() {
     if (selected().id === slot.id) {
       app.backtest = { ...r, market: slot.market, unit };
       V.renderBacktest($('backtest-result'), r, '일봉');
+      // v2.9: 현재가(시작가) 기준은 근사 계산 — 결과 맨 위에 가정 한 줄
+      if (r.note) $('backtest-result').prepend(V.el('p', { class: 'notice small bt-note', text: r.note }));
       renderIndicators();
     }
   } catch (e) {

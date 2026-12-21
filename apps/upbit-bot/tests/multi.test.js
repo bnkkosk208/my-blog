@@ -523,7 +523,7 @@ test('9.1-13 마이그레이션 (a) 포지션 그대로·옛 키 유지·migrate
   assert.equal(s.slots[0].id, 's1');
   // v2.3: v1의 이동평균 슬롯은 같은 로드에서 조정 매수(기본값, 정지)로 정리된다
   assert.equal(s.slots[0].strategyId, 'dip');
-  assert.deepEqual(s.slots[0].params, { dip: { dropPct: 10, risePct: 5, stopPct: 30 } });
+  assert.deepEqual(s.slots[0].params, { dip: { dropPct: 10, risePct: 5, stopPct: 30, dropBase: 'prevClose' } }, 'v2.9: 기준 없는 저장값 → 어제 종가');
   assert.equal(s.slots[0].safety.maxOrderLive, 30000);
   assert.deepEqual(s.slots[0].safety.stopLoss, { on: true, pct: 4 });
   assert.equal(s.account.dailyMaxOrders, 7, '기존 사용자는 저장값 유지(M4)');

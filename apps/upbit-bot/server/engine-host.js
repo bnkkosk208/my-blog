@@ -496,12 +496,12 @@ export function createEngineHost({
     startEngine(mode);
     addLog({ at: now(), mode, kind: 'info', market: '', msg: '서버에서 실행 시작 — 탭·브라우저를 닫아도 계속돼요(PC가 켜져 있고 절전하지 않는 동안)' });
     storage.flush();
-    const results = resume.length ? await startIds(resume) : [];
+    const results = resume.length ? await startIds(resume, { resume: true }) : [];
     storage.flush();
     return ok({ owner: 'server', mode, results });
   }
 
-  async function startIds(ids) {
+  async function startIds(ids, { resume = false } = {}) {
     const okIds = [];
     const results = [];
     const accErr = validateAccount(settings);
@@ -513,6 +513,18 @@ export function createEngineHost({
       if (errs.length) { results.push({ id, ok: false, error: errs.join(', ') }); continue; }
       if (manager.mode === 'live' && !serverInfo.allowedMarkets.includes(slot.market)) { results.push({ id, ok: false, error: '서버 허용 마켓이 아닙니다' }); continue; }
       okIds.push(id);
+    }
+    // v2.9(Review): 재개(재시작 복원·넘김)가 아닌 새 시작이면 남은 기준가(시작가)를 지운다 — 브라우저 runStarts와 같은 규칙.
+    // 실거래 재시작 뒤 재개하지 않고 모드 전환·넘김으로 restored가 비워진 슬롯이 며칠 전 기준가로 다시 도는 것을 막는다
+    if (!resume) {
+      for (const id of okIds) {
+        if (restored.includes(id)) continue;
+        const e = manager.get(id);
+        if (e && !e.running && e.state.memo?.anchor) {
+          e.clearAnchor();
+          e.persist();
+        }
+      }
     }
     starting = true;
     try {
@@ -748,7 +760,7 @@ export function createEngineHost({
     if (!was.length) return { resumed: [] };
     if (meta.mode === 'paper') {
       addLog({ at: now(), mode: 'paper', kind: 'info', market: '', msg: `서버 재시작 — 실행 중이던 모의 종목 ${was.length}개를 다시 시작합니다` });
-      const results = await lock(() => startIds(was));
+      const results = await lock(() => startIds(was, { resume: true }));
       return { resumed: results.filter((r) => r.ok).map((r) => r.id) };
     }
     restored = was;

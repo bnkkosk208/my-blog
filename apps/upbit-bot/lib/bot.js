@@ -1,5 +1,5 @@
 // BotEngine: 스케줄, 안전장치, 신호→주문, 이벤트 발행. 브로커 종류를 모른다
-import { evaluate, validateParams, STRATEGIES, STRATEGY_UNIT } from './strategies.js';
+import { evaluate, validateParams, STRATEGIES, STRATEGY_UNIT, DROP_BASE_NAMES, normDropBase } from './strategies.js';
 import { dayStartUtc, kstDateKey, formatKst, DAY_MS } from './candles.js';
 import { calcOrderKrw, canSell, realizedPnl, floor8, FEE_RATE } from './market-rules.js';
 import { coinOf } from './brokers.js';
@@ -54,13 +54,15 @@ export function mergeBuy(pos, fill, now, market) {
 export const DAY_REFRESH_DELAY_MS = 5000;
 
 // 로그용 매개변수 문장: {dropPct:1,risePct:2,stopPct:2} → '하락 1% · 익절 2% · 손절 2%'
+// v2.9: dropBase는 맨 뒤에 '기준 시작가' / '기준 어제 종가'
 const PARAM_WORDS = { dropPct: '하락', risePct: '익절', stopPct: '손절' };
 export function paramsText(params = {}) {
-  return Object.entries(params || {})
-    .filter(([, v]) => v != null && v !== '')
-    .map(([k, v]) => (PARAM_WORDS[k] ? `${PARAM_WORDS[k]} ${v}%` : `${k} ${typeof v === 'object' ? JSON.stringify(v) : v}`))
-    .join(' · ');
+  const entries = Object.entries(params || {}).filter(([k, v]) => k !== 'dropBase' && v != null && v !== '');
+  const parts = entries.map(([k, v]) => (PARAM_WORDS[k] ? `${PARAM_WORDS[k]} ${v}%` : `${k} ${typeof v === 'object' ? JSON.stringify(v) : v}`));
+  if (params && params.dropBase != null && params.dropBase !== '') parts.push(`기준 ${DROP_BASE_NAMES[normDropBase(params.dropBase)]}`);
+  return parts.join(' · ');
 }
+
 const PRICE_THROTTLE_MS = 1000;
 const GAP_MS = 90 * 1000;
 
@@ -113,6 +115,7 @@ export class BotEngine extends EventTarget {
     this.busy = false;
     this.orderErrors = 0;
     this.lastResult = null;
+    this.startedHere = false; // v2.9: 이 객체에서 start()로 실행했는지(정지 감지로 기준가 삭제)
     this.feeChecked = false; // 수수료 정보(getChance)를 한 번이라도 받았는지(정지 슬롯 수동 매수용)
   }
 
@@ -153,7 +156,21 @@ export class BotEngine extends EventTarget {
     this.saveState(structuredClone(this.state));
   }
 
+  /**
+   * v2.9 현재가(시작가) 기준의 기준가(memo.anchor)를 지운다. 하루 1회 진입(enteredDay)은 그대로 둔다
+   * 새로고침·서버 재시작 복원(정지 + wasRunning)은 stop()을 거치지 않으므로 기준가가 남아 재개 때 그대로 쓴다
+   */
+  clearAnchor() {
+    this.startedHere = false;
+    if (this.state.memo && this.state.memo.anchor) {
+      const { anchor, ...rest } = this.state.memo;
+      this.state.memo = rest;
+    }
+  }
+
   setStatus() {
+    // 이 프로세스에서 시작한 엔진이 stop()을 거치지 않고 멈춘 경우(매니저의 모두 정지 등)에도 기준가를 지운다
+    if (!this.state.running && this.startedHere) this.clearAnchor();
     this.persist();
     this.emit('status', { status: this.status, state: this.state, nextEvalAt: this.nextEvalAt });
   }
@@ -202,6 +219,7 @@ export class BotEngine extends EventTarget {
     }
     this.rollDaily();
     this.state.running = true;
+    this.startedHere = true;
     this.state.lastBeat = this.now();
     this.orderErrors = 0;
     this.scheduleNext();
@@ -215,6 +233,7 @@ export class BotEngine extends EventTarget {
   stop(reason = '봇 정지', kind = 'info') {
     if (!this.state.running && kind !== 'error') return;
     this.state.running = false;
+    this.clearAnchor();
     if (kind === 'error') this.state.error = reason;
     this.log(kind, reason);
     this.setStatus();
@@ -596,6 +615,7 @@ export class BotEngine extends EventTarget {
   // 긴급 정지: 봇 정지 + (실거래) 미체결 주문 취소. 보유분은 자동 매도하지 않는다
   async emergencyStop() {
     this.state.running = false;
+    this.clearAnchor();
     this.log('warn', '모두 정지 — 봇을 멈췄습니다');
     if (this.broker.kind === 'live' && this.config) {
       try {

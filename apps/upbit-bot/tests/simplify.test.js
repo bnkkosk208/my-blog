@@ -67,10 +67,10 @@ test('simplify-1 이전: 설정(dip만·유효한 dip 값 유지·나머지 기�
   const s = loadSlotsSettings(st, { now: NOW });
   assert.deepEqual(s.slots.map((x) => x.strategyId), ['dip', 'dip', 'dip', 'dip', 'dip']);
   assert.deepEqual(s.slots.map((x) => x.market), ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', '']);
-  assert.deepEqual(s.slots[0].params, { dip: { dropPct: 7, risePct: 4, stopPct: 20 } }, 'dip 슬롯은 그대로');
-  assert.deepEqual(s.slots[1].params, { dip: { dropPct: 12.5, risePct: 6, stopPct: 25 } }, '저장된 유효 dip 값');
-  assert.deepEqual(s.slots[2].params, { dip: { dropPct: 10, risePct: 5, stopPct: 30 } }, '잘못된 dip(하락 80%) → 기본값');
-  assert.deepEqual(s.slots[3].params, { dip: { dropPct: 10, risePct: 5, stopPct: 30 } }, 'dip 값 없음 → 기본값');
+  assert.deepEqual(s.slots[0].params, { dip: { dropPct: 7, risePct: 4, stopPct: 20, dropBase: 'prevClose' } }, 'dip 슬롯은 그대로(v2.9 기준 채움)');
+  assert.deepEqual(s.slots[1].params, { dip: { dropPct: 12.5, risePct: 6, stopPct: 25, dropBase: 'prevClose' } }, '저장된 유효 dip 값');
+  assert.deepEqual(s.slots[2].params, { dip: { dropPct: 10, risePct: 5, stopPct: 30, dropBase: 'prevClose' } }, '잘못된 dip(하락 80%) → 기본값');
+  assert.deepEqual(s.slots[3].params, { dip: { dropPct: 10, risePct: 5, stopPct: 30, dropBase: 'prevClose' } }, 'dip 값 없음 → 기본값');
   assert.equal(s.slots[1].invest.ratio, 30);
   assert.equal(s.account.dailyMaxOrders, 15);
   assert.equal(s.selectedSlotId, 's2');
@@ -172,7 +172,7 @@ test('simplify-5 v1 저장값의 vb/ma/rsi도 같은 규칙(정지·wasRunning �
   st.set('bot:paper', { running: true, position: { ...POS }, memo: { enteredDay: T0 } });
   const s = loadSlotsSettings(st, { now: NOW });
   assert.equal(s.slots[0].strategyId, 'dip');
-  assert.deepEqual(s.slots[0].params, { dip: { dropPct: 15, risePct: 8, stopPct: 20 } });
+  assert.deepEqual(s.slots[0].params, { dip: { dropPct: 15, risePct: 8, stopPct: 20, dropBase: 'prevClose' } });
   const bp = st.get(botKey('paper'));
   assert.deepEqual(bp.wasRunning, []);
   assert.equal(bp.slots.s1.running, false);

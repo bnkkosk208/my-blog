@@ -382,6 +382,22 @@ body:not(.is-live) #server-chip { display: none; }
 .params .dip-hint, .params .error { grid-column: 1 / -1; margin: 0; }
 .params .dip-hint:empty, .params .error:empty { display: none; }
 .params select.input { width: auto; }
+/* v2.9 매수 하락 기준 [어제 종가][현재가] — 격자 한 줄 전체, 터치 높이 44px */
+.params .drop-base-field { grid-column: 1 / -1; }
+.base-seg { display: flex; width: 100%; max-width: 320px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.base-seg .seg-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.base-seg .seg-btn {
+  flex: 1 1 0; display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 10px;
+  background: var(--bg); color: var(--text); font-size: 0.9rem; cursor: pointer; white-space: nowrap; user-select: none;
+}
+.base-seg .seg-btn:last-child { border-left: 1px solid var(--border); }
+.base-seg .seg-input:checked + .seg-btn { background: var(--accent); color: #fff; font-weight: 700; }
+.base-seg .seg-input:focus-visible + .seg-btn { outline: 2px solid var(--accent); outline-offset: -3px; }
+fieldset:disabled .base-seg .seg-btn { cursor: not-allowed; opacity: 0.6; }
+.params #drop-base-note { margin: 4px 0 0; }
+.params #drop-base-note:empty { display: none; }
+.cp-text.start { color: var(--text); }
+.bt-note { margin: 0 0 6px; }
 .grid2 { display: grid; gap: 0 12px; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 520px) { .grid2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 

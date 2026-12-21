@@ -9,8 +9,20 @@ export const BACKTEST_ASSUMPTIONS = {
     '보유 중 고가가 익절선 이상이면 익절선에, 저가가 손절선 이하면 손절선에 매도 체결(시가가 이미 넘으면 시가)',
     '같은 캔들에서 익절선·손절선에 둘 다 닿으면 손절로 처리(보수적)',
     '매수한 캔들에서는 익절하지 않고 손절선만 확인, 매도한 캔들에서는 다시 매수하지 않음(하루 1회 진입)'
+  ],
+  // v2.9 현재가(시작가) 기준: 시작 시각을 알 수 없어 근사한다(결정 D3)
+  dipStart: [
+    '가정: 매도 다음 날 09:00에 다시 시작(실제는 ▶를 누른 시각의 가격이 기준가)',
+    '기준가 = 처음엔 첫 캔들 시가, 매도한 뒤에는 다음 캔들 시가. 매수가격선 = 기준가 × (1 − 하락폭)',
+    '장중 저가가 매수가격선 이하면 매수가격선에 매수 체결(시가가 이미 아래면 시가)',
+    '보유 중 고가가 익절선 이상이면 익절선에, 저가가 손절선 이하면 손절선에 매도 체결(시가가 이미 넘으면 시가)',
+    '같은 캔들에서 익절선·손절선에 둘 다 닿으면 손절로 처리(보수적)',
+    '매수한 캔들에서는 익절하지 않고 손절선만 확인, 매도한 캔들에서는 다시 매수하지 않음(하루 1회 진입)'
   ]
 };
+
+/** v2.9: 현재가(시작가) 기준 백테스트 결과 위에 보여 줄 가정 한 줄 */
+export const BACKTEST_START_NOTE = '가정: 매도 다음 날 09:00에 다시 시작(실제는 ▶를 누른 시각의 가격)';
 
 /**
  * @param {Array} candles 과거→최신, 마감 캔들
@@ -31,7 +43,11 @@ export function runBacktest(candles, strategyId, params = {}, opts = {}) {
   const trades = [];
   const markers = [];
   const equity = new Array(n).fill(initialKrw);
-  const assumptions = BACKTEST_ASSUMPTIONS.dip;
+  const startBase = p.dropBase === 'start';
+  const assumptions = startBase ? BACKTEST_ASSUMPTIONS.dipStart : BACKTEST_ASSUMPTIONS.dip;
+  // 시작가 기준: 첫 캔들 시가에서 시작, 매도하면 다음 캔들 시가로 다시 잡는다
+  let anchor = startBase && n ? candles[0].o : null;
+  let reAnchorAt = -1;
 
   const buy = (i, price) => {
     const amount = Math.floor(krw / (1 + feeRate));
@@ -52,9 +68,10 @@ export function runBacktest(candles, strategyId, params = {}, opts = {}) {
   };
 
   // 일봉 OHLC만으로는 장중 순서를 모르므로 BACKTEST_ASSUMPTIONS.dip의 보수적 가정을 쓴다
-  for (let i = 1; i < n; i++) {
+  for (let i = startBase ? 0 : 1; i < n; i++) {
     const c = candles[i];
     let exited = false;
+    if (startBase && i === reAnchorAt) anchor = c.o;
     if (pos) {
       const tp = dipTakeProfit(pos.entryPrice, p.risePct);
       const sl = dipStopLine(pos.entryPrice, p.stopPct);
@@ -62,13 +79,15 @@ export function runBacktest(candles, strategyId, params = {}, opts = {}) {
       else if (atOrAbove(c.h, tp)) { sell(i, Math.max(c.o, tp)); exited = true; }
     }
     if (!pos && !exited) {
-      const line = dipBuyLine(candles[i - 1].c, p.dropPct);
+      const line = dipBuyLine(startBase ? anchor : candles[i - 1].c, p.dropPct);
       if (atOrBelow(c.l, line)) {
         buy(i, Math.min(c.o, line));
         // 진입한 캔들에서는 이후 저가가 손절선에 닿았다고 보수적으로 가정(익절은 다음 캔들부터)
-        if (pos && atOrBelow(c.l, dipStopLine(pos.entryPrice, p.stopPct))) sell(i, dipStopLine(pos.entryPrice, p.stopPct));
+        if (pos && atOrBelow(c.l, dipStopLine(pos.entryPrice, p.stopPct))) { sell(i, dipStopLine(pos.entryPrice, p.stopPct)); exited = true; }
       }
     }
+    // 매도 → 봇 자동 정지 → 다음 날 09:00 다시 시작(새 기준가)
+    if (startBase && exited) reAnchorAt = i + 1;
     equity[i] = krw + (pos ? pos.qty * c.c : 0);
   }
 
@@ -109,6 +128,8 @@ export function runBacktest(candles, strategyId, params = {}, opts = {}) {
     equity,
     from: n ? candles[0].t : null,
     to: n ? candles[n - 1].t : null,
-    assumptions
+    assumptions,
+    dropBase: startBase ? 'start' : 'prevClose',
+    note: startBase ? BACKTEST_START_NOTE : ''
   };
 }

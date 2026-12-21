@@ -163,11 +163,11 @@ test('매도 후 정지: 전 종목 청산 → 전 슬롯 정지·wasRunning 비
   assert.deepEqual(fx.saved.wasRunning, []);
 });
 
-test('시작 로그는 JSON 대신 문장: 봇 시작 · 조정 매수 · 하락 10% · 익절 5% · 손절 30%', async () => {
+test('시작 로그는 JSON 대신 문장: 봇 시작 · 조정 매수 · 하락 10% · 익절 5% · 손절 30% · 기준 어제 종가(v2.9)', async () => {
   const fx = fixture();
   await fx.manager.startAll(['s1']);
   const start = fx.logs.find((l) => l.msg.startsWith('봇 시작'));
-  assert.equal(start.msg, '봇 시작 · 조정 매수 · 하락 10% · 익절 5% · 손절 30%');
+  assert.equal(start.msg, '봇 시작 · 조정 매수 · 하락 10% · 익절 5% · 손절 30% · 기준 어제 종가');
   assert.equal(paramsText({ dropPct: 1, risePct: 2, stopPct: 2 }), '하락 1% · 익절 2% · 손절 2%');
   assert.equal(paramsText({}), '');
 });

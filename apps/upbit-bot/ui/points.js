@@ -43,8 +43,12 @@ export function tradePoints({ slot = null, params, safety, result = null, positi
     if (ok(p.risePct, 100)) list.push({ kind: 'sell-up', label: `익절 +${p.risePct}%`, price: dipTakeProfit(entry, p.risePct) });
     if (ok(p.stopPct, 100)) list.push({ kind: 'sell-down', label: `손절 −${p.stopPct}%`, price: dipStopLine(entry, p.stopPct) });
   } else {
-    const prevClose = i.prevClose || dipPrevClose(candles, now);
-    if (prevClose > 0 && ok(p.dropPct, 100)) list.push({ kind: 'buy', label: `매수 −${p.dropPct}%`, price: dipBuyLine(prevClose, p.dropPct) });
+    // v2.9: 판정 결과의 기준가(basePrice)를 먼저 쓴다. 현재가(시작가) 기준인데 기준가가 아직 없으면(정지 중) 매수선을 만들지 않는다
+    const startBase = i.base ? i.base === 'start' : p.dropBase === 'start';
+    const base = i.basePrice || i.prevClose || (startBase ? 0 : dipPrevClose(candles, now));
+    if (base > 0 && ok(p.dropPct, 100)) {
+      list.push({ kind: 'buy', label: `매수 −${p.dropPct}%`, price: dipBuyLine(base, p.dropPct), ...(startBase ? { base: 'start' } : {}) });
+    }
   }
   // 슬롯 안전장치 손절·익절(보유 중일 때)
   if (pos && pos.avgPrice > 0) {
@@ -131,7 +135,7 @@ export function cardPointLines({ points, price, waiting = false, loading = false
   chosen.sort((a, b) => KIND_ORDER[a.pt.kind] - KIND_ORDER[b.pt.kind] || a.i - b.i);
   const lines = chosen.map(({ pt, gap, hit }) => ({
     kind: pt.kind,
-    name: pt.kind === 'buy' ? '매수선' : pt.label,
+    name: pt.kind === 'buy' ? (pt.base === 'start' ? '매수선(시작가)' : '매수선') : pt.label,
     price: pt.price,
     gapText: hit ? '도달' : gap == null ? '' : fmtGapPct(gap),
     hit
@@ -166,13 +170,25 @@ export function dipPriceBounds(prevClose) {
 const won = (n) => `${Number(n).toLocaleString('ko-KR', { maximumFractionDigits: 8 })}원`;
 
 /**
+ * v2.9 현재가(시작가) 기준인데 아직 기준가가 없는 카드(정지 중)의 한 줄. 아니면 ''
+ * 지금 가격으로 미리 계산하면 거리가 늘 −N%로 고정돼 뜻이 없으므로 거리·도달 대신 이 문구만 보여 준다
+ * @param {{ params, running?:boolean, position?:object|null, basePrice?:number }} o
+ */
+export function startBaseCardText({ params = {}, running = false, position = null, basePrice = 0 }) {
+  if (params.dropBase !== 'start' || position || basePrice > 0) return '';
+  const d = Number.isFinite(params.dropPct) ? params.dropPct : null;
+  if (running) return '기준가 대기(현재가 수신 전)';
+  return d == null ? '시작하면 현재가 기준' : `시작하면 현재가 −${d}%`;
+}
+
+/**
  * 매수가 칸 입력 검증. ok면 저장할 하락폭(dropPct)과 실제 매수선(line)을 돌려준다
  * @returns {{ok:true, dropPct:number, line:number}|{ok:false, error:string}}
  */
-export function dipPriceCheck(prevClose, price) {
-  if (!(prevClose > 0)) return { ok: false, error: '전일 종가를 아직 받지 못했습니다' };
+export function dipPriceCheck(prevClose, price, baseName = '전일 종가') {
+  if (!(prevClose > 0)) return { ok: false, error: `${baseName}를 아직 받지 못했습니다` };
   if (!Number.isFinite(price) || price <= 0) return { ok: false, error: '매수가를 숫자로 입력하세요' };
-  if (price >= prevClose) return { ok: false, error: `매수가는 전일 종가(${won(prevClose)})보다 낮아야 합니다` };
+  if (price >= prevClose) return { ok: false, error: `매수가는 ${baseName}(${won(prevClose)})보다 낮아야 합니다` };
   const dropPct = dipDropFromPrice(prevClose, price);
   if (!(dropPct >= DROP_SPEC.min && dropPct <= DROP_SPEC.max)) {
     const b = dipPriceBounds(prevClose);
