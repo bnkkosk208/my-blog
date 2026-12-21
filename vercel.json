@@ -3,5 +3,12 @@
   "framework": null,
   "installCommand": "",
   "buildCommand": "",
-  "outputDirectory": "."
+  "outputDirectory": ".",
+  "redirects": [
+    {
+      "source": "/",
+      "destination": "/apps/upbit-bot/",
+      "permanent": false
+    }
+  ]
 }
