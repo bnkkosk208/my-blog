@@ -1,5 +1,5 @@
 // 실거래 진입 관문: 로컬 서버 상태 칩, 토큰 확인, 3단계 진입 모달
-const CONFIRM_PHRASE = '실거래 시작';
+export const CONFIRM_PHRASE = '실거래 시작';
 
 export function isServedLocally(loc = window.location) {
   return loc.protocol === 'http:' && (loc.hostname === '127.0.0.1' || loc.hostname === 'localhost') && !!loc.port;
@@ -79,9 +79,10 @@ export function chipText(state, authFailed) {
 /**
  * 3단계 진입 모달. dialog 안 요소 id: live-step-1..3, live-risk, live-next-1, live-next-2,
  * live-check-*, live-phrase, live-token, live-error, live-confirm, live-cancel
- * @returns {Promise<string|null>} 확인한 토큰 또는 null(취소)
+ * v2.8 pinMode(휴대폰 원격 화면): 토큰 칸이 "원격 PIN" 칸이 되고, 확인은 서버가 실제 동작 때 한다(여기서는 형식만)
+ * @returns {Promise<string|null>} 확인한 토큰(또는 PIN) 또는 null(취소)
  */
-export function openLiveDialog(dialog, { base, savedToken = '' }) {
+export function openLiveDialog(dialog, { base, savedToken = '', pinMode = false }) {
   const $ = (id) => dialog.querySelector(`#${id}`);
   const steps = [$('live-step-1'), $('live-step-2'), $('live-step-3')];
   const risk = $('live-risk');
@@ -103,7 +104,13 @@ export function openLiveDialog(dialog, { base, savedToken = '' }) {
   checks.forEach((c) => { c.checked = false; });
   next2.disabled = true;
   phrase.value = '';
-  token.value = savedToken;
+  token.value = pinMode ? '' : savedToken;
+  const label = dialog.querySelector('#live-token-label');
+  const step3 = dialog.querySelector('#live-step3-text');
+  if (label) label.textContent = pinMode ? '원격 PIN(6~12자리 숫자)' : '로컬 토큰';
+  if (step3) step3.textContent = pinMode ? '원격 PIN과 "실거래 시작"을 정확히 입력하세요. PIN은 저장하지 않아요.' : '서버 콘솔에 표시된 로컬 토큰과 "실거래 시작"을 정확히 입력하세요.';
+  if (pinMode) token.setAttribute('inputmode', 'numeric');
+  else token.removeAttribute('inputmode');
   error.textContent = '';
   confirm.disabled = true;
   risk.scrollTop = 0;
@@ -111,7 +118,7 @@ export function openLiveDialog(dialog, { base, savedToken = '' }) {
   const atEnd = () => risk.scrollTop + risk.clientHeight >= risk.scrollHeight - 4;
   const onScroll = () => { if (atEnd()) next1.disabled = false; };
   const onCheck = () => { next2.disabled = !checks.every((c) => c.checked); };
-  const onInput = () => { confirm.disabled = phrase.value.trim() !== CONFIRM_PHRASE || !token.value.trim(); };
+  const onInput = () => { confirm.disabled = phrase.value.trim() !== CONFIRM_PHRASE || !(pinMode ? /^\d{6,12}$/.test(token.value.trim()) : token.value.trim()); };
 
   return new Promise((resolve) => {
     const cleanup = (result) => {
@@ -138,6 +145,12 @@ export function openLiveDialog(dialog, { base, savedToken = '' }) {
     };
     confirm.onclick = async () => {
       confirm.disabled = true;
+      if (pinMode) {
+        const pin = token.value.trim();
+        token.value = '';
+        cleanup(pin);
+        return;
+      }
       error.textContent = '토큰 확인 중…';
       const t = token.value.trim();
       const r = await verifyToken(base, t);

@@ -34,3 +34,11 @@ export function setEnvValue(file, key, value) {
   const next = re.test(text) ? text.replace(re, `${key}=${value}`) : `${text.replace(/\n?$/, '\n')}${key}=${value}\n`;
   fs.writeFileSync(file, next, { mode: 0o600 });
 }
+
+// v2.8 .env에서 KEY=값 줄을 지운다(REMOTE_PIN 평문을 해시로 바꾼 뒤)
+export function removeEnvKey(file, key) {
+  const text = fs.readFileSync(file, 'utf8');
+  const re = new RegExp(`^\\s*${key}\\s*=.*(\\r?\\n|$)`, 'gm');
+  const next = text.replace(re, '');
+  if (next !== text) fs.writeFileSync(file, next, { mode: 0o600 });
+}

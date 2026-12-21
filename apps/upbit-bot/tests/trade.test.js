@@ -71,11 +71,11 @@ test('6.1-1 연동 계산 경계값(전일 종가 90,000,000)', () => {
   assert.deepEqual(dipPriceCheck(pc, 45000000), { ok: true, dropPct: 50, line: 45000000 });
   const low = dipPriceCheck(pc, 44999000);
   assert.equal(low.ok, false);
-  assert.match(low.error, /45,000,000원~89,100,000원/);
+  assert.match(low.error, /45,000,000원~89,910,000원/); // v2.5 하한 0.1%
   assert.equal(dipPriceCheck(pc, 89100000).dropPct, 1);
   assert.match(dipPriceCheck(pc, 90000000).error, /전일 종가\(90,000,000원\)보다 낮아야/);
   assert.match(dipPriceCheck(pc, NaN).error, /숫자로/);
-  assert.deepEqual(dipPriceBounds(pc), { min: 45000000, max: 89100000 });
+  assert.deepEqual(dipPriceBounds(pc), { min: 45000000, max: 89910000 });
   // 저가 코인(호가 0.0001)
   assert.equal(dipPriceCheck(0.5, 0.45).dropPct, 10);
   assert.equal(dipPriceFromDrop(0.5, 10), 0.45);
@@ -98,8 +98,9 @@ test('6.1-2 validateParams: 2.23 통과, 2.235 오류, 기존 0.5 단위 통과'
   assert.equal(bad.ok, false);
   assert.match(bad.errors[0], /소수 둘째 자리까지/);
   for (const v of [1, 1.5, 10, 12.5, 50]) assert.equal(validateParams('dip', { ...base, dropPct: v }).ok, true, String(v));
-  // 익절·손절은 그대로(0.5 단위 이외도 기존처럼 통과)
-  assert.equal(validateParams('dip', { dropPct: 10, risePct: 5.123, stopPct: 30 }).ok, true);
+  // v2.5: 익절·손절도 소수 둘째 자리까지(5.12 통과, 5.123 오류)
+  assert.equal(validateParams('dip', { dropPct: 10, risePct: 5.12, stopPct: 30 }).ok, true);
+  assert.equal(validateParams('dip', { dropPct: 10, risePct: 5.123, stopPct: 30 }).ok, false);
 });
 
 // ---------- 3. 정지 슬롯 수동 매수 ----------
@@ -129,6 +130,21 @@ test('6.1-3 startAfter: 매수 뒤 실행 중·보유, 감시 안 함 경고 없
   assert.equal(f.e().running, true);
   assert.ok(f.e().state.position);
   assert.ok(!f.logs.some((l) => /감시 안 함/.test(l.msg)));
+});
+
+test('Review: startAfter 매수는 체결 뒤·봇 시작 전에 onFilled를 한 번 부른다(화면 "봇 시작 중…" 표시용)', async () => {
+  const f = fixture();
+  const seen = [];
+  const r = await f.manager.manualBuy('s1', { krw: 100000, startAfter: true, onFilled: (x) => seen.push({ ok: x.ok, running: f.e().running, held: !!f.e().state.position }) });
+  assert.equal(r.started, true);
+  assert.deepEqual(seen, [{ ok: true, running: false, held: true }]);
+  const g = fixture();
+  let called = 0;
+  await g.manager.manualBuy('s1', { krw: 100000, onFilled: () => called++ });
+  assert.equal(called, 0, 'startAfter가 없으면 부르지 않음');
+  const h = fixture();
+  const r3 = await h.manager.manualBuy('s1', { krw: 100000, startAfter: true, onFilled: () => { throw new Error('ui'); } });
+  assert.equal(r3.started, true, '콜백 오류가 시작을 막지 않음');
 });
 
 // ---------- 4. 실행 중 슬롯: 같은 틱 자동 매수 신호와 겹침 ----------

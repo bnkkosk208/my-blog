@@ -92,7 +92,8 @@ export function isBuyDialogOpen() {
  * @param {object} o
  * @param {()=>object} o.getModel 매번 최신 값: { title, price, priceNote, availableKrw, maxOrderKrw, feeRate, position, coin,
  *   strategyId, params, safety, invest, limitCheck, limitsText, strategyNote, showStartAfter, startAfterBlocked, live, mode, serverDryRun }
- * @param {(o:{krw:number, startAfter:boolean})=>Promise<{ok:boolean, error?:string}>} o.onSubmit
+ * @param {(o:{krw:number, startAfter:boolean, progress:(text:string)=>void})=>Promise<{ok:boolean, error?:string}>} o.onSubmit
+ *   progress: 주문 중 버튼 글자를 바꾼다(예: 체결 뒤 봇 시작 대기)
  * @param {Element} [o.returnFocus] 닫은 뒤 포커스를 돌려줄 곳
  * @returns {Promise<boolean>} 매수했으면 true
  */
@@ -193,7 +194,11 @@ export function openBuyDialog(dlg, { getModel, onSubmit, returnFocus = null }) {
       ok.textContent = '주문 중…';
       let r;
       try {
-        r = await onSubmit({ krw, startAfter: m.showStartAfter && startCb.checked && !m.startAfterBlocked });
+        r = await onSubmit({
+          krw,
+          startAfter: m.showStartAfter && startCb.checked && !m.startAfterBlocked,
+          progress: (text) => { if (busy && !done) ok.textContent = text; }
+        });
       } catch (e) {
         r = { ok: false, error: e.message };
       }

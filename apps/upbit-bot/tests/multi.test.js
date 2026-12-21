@@ -8,7 +8,7 @@ import { PaperBroker, LiveBroker } from '../lib/brokers.js';
 import { BotManager, AccountLimits, computeAccountSummary } from '../lib/bot-manager.js';
 import { createCandleCache } from '../lib/candle-cache.js';
 import {
-  MAX_SLOTS, SETTINGS_KEY, MIGRATED_KEY, botKey, defaultSettings2, defaultSlot, addSlot, removeSlot, canChangeMarket,
+  MAX_SLOTS_BROWSER, MAX_SLOTS_SERVER, maxSlotsFor, canReturnToBrowser, normalizeSettings2, SETTINGS_KEY, MIGRATED_KEY, botKey, defaultSettings2, defaultSlot, addSlot, removeSlot, canChangeMarket,
   copySlotSettings, validateSlot, loadSlotsSettings, migrateV1
 } from '../lib/slots.js';
 import { kstDateKey } from '../lib/candles.js';
@@ -523,7 +523,7 @@ test('9.1-13 마이그레이션 (a) 포지션 그대로·옛 키 유지·migrate
   assert.equal(s.slots[0].id, 's1');
   // v2.3: v1의 이동평균 슬롯은 같은 로드에서 조정 매수(기본값, 정지)로 정리된다
   assert.equal(s.slots[0].strategyId, 'dip');
-  assert.deepEqual(s.slots[0].params, { dip: { dropPct: 10, risePct: 5, stopPct: 30 } });
+  assert.deepEqual(s.slots[0].params, { dip: { dropPct: 10, risePct: 5, stopPct: 30, dropBase: 'prevClose' } }, 'v2.9: 기준 없는 저장값 → 어제 종가');
   assert.equal(s.slots[0].safety.maxOrderLive, 30000);
   assert.deepEqual(s.slots[0].safety.stopLoss, { on: true, pct: 4 });
   assert.equal(s.account.dailyMaxOrders, 7, '기존 사용자는 저장값 유지(M4)');
@@ -587,13 +587,14 @@ test('9.1-13 (f) 저장 데이터 없음 → 기본 슬롯 1개·새 사용자 �
 });
 
 // ---------- 14. 슬롯 규칙 ----------
-test('9.1-14 슬롯 규칙: 6번째 추가 거부, 중복 마켓 거부, 보유 중 삭제·마켓 변경 거부, 설정 복사 시 마켓 제외', () => {
+test('9.1-14 슬롯 규칙: 11번째 추가 거부, 중복 마켓 거부, 보유 중 삭제·마켓 변경 거부, 설정 복사 시 마켓 제외', () => {
   const s = defaultSettings2();
-  for (let i = 0; i < 4; i++) assert.equal(addSlot(s).ok, true);
-  assert.equal(s.slots.length, MAX_SLOTS);
-  assert.deepEqual(s.slots.map((x) => x.market), ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-DOGE']);
+  for (let i = 0; i < 9; i++) assert.equal(addSlot(s).ok, true);
+  assert.equal(s.slots.length, MAX_SLOTS_BROWSER);
+  assert.deepEqual(s.slots.slice(0, 5).map((x) => x.market), ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-DOGE']);
   assert.equal(addSlot(s).ok, false);
-  assert.equal(new Set(s.slots.map((x) => x.id)).size, 5);
+  assert.equal(new Set(s.slots.map((x) => x.id)).size, 10);
+  s.slots.splice(5);
   assert.equal(canChangeMarket(s, 's2', 'KRW-BTC').ok, false, '중복 마켓');
   s.slots[1].market = 'KRW-BTC';
   assert.ok(validateSlot(s.slots[1], s.slots).some((e) => e.includes('다른 슬롯')));
@@ -607,7 +608,7 @@ test('9.1-14 슬롯 규칙: 6번째 추가 거부, 중복 마켓 거부, 보유 
   const r = removeSlot(s, 's3', states);
   assert.equal(r.ok, true);
   const added = addSlot(s);
-  assert.equal(added.slot.id, 's6', '삭제한 ID는 재사용하지 않음');
+  assert.equal(added.slot.id, 's11', '삭제한 ID는 재사용하지 않음');
   s.slots[0].params.dip.dropPct = 12.5;
   s.slots[0].invest = { type: 'ratio', amount: 1, ratio: 30 };
   copySlotSettings(s.slots[0], s.slots[1]);
@@ -681,4 +682,50 @@ test('Review: 오늘 매수가 없어 기준 금액이 0이어도 보유분 손�
   await fx.e('s1').executeSell('손절', 90000000);
   assert.ok(lim.halted, '−10% 손실 → 5% 한도 도달');
   assert.equal(fx.e('s2').running, false, '미보유 실행 슬롯 정지');
+});
+
+// ---------- v2.5.1 종목 수: 서버 실행 10개, 브라우저 실행 5개 ----------
+test('종목 수(v2.7): maxSlotsFor 서버·브라우저 모두 10, 10개 추가·11번째 거부', () => {
+  assert.equal(maxSlotsFor('server'), 10);
+  assert.equal(maxSlotsFor('browser'), 10);
+  assert.equal(maxSlotsFor(undefined), 10, '모르면 브라우저 한도');
+  const srv = defaultSettings2();
+  for (let i = 0; i < 9; i++) assert.equal(addSlot(srv, { max: MAX_SLOTS_SERVER }).ok, true, `${i + 2}번째`);
+  assert.equal(srv.slots.length, 10);
+  assert.equal(new Set(srv.slots.map((x) => x.market)).size, 10, '기본 마켓이 겹치지 않음');
+  assert.ok(srv.slots.every((x) => /^KRW-[A-Z]+$/.test(x.market)), '빈 마켓 없음');
+  const r11 = addSlot(srv, { max: MAX_SLOTS_SERVER });
+  assert.equal(r11.ok, false);
+  assert.match(r11.error, /최대 10개/);
+  const br = defaultSettings2();
+  for (let i = 0; i < 9; i++) assert.equal(addSlot(br).ok, true, `브라우저 ${i + 2}번째`);
+  const r11b = addSlot(br);
+  assert.equal(r11b.ok, false, '기본값(브라우저)도 11번째 거부');
+  assert.match(r11b.error, /최대 10개/);
+});
+
+test('종목 수: 6~10개 저장값은 정규화·불러오기에서 잘리지 않음(11개째부터만 버림)', () => {
+  for (const n of [6, 8, 10]) {
+    const s = defaultSettings2();
+    for (let i = 1; i < n; i++) addSlot(s, { max: MAX_SLOTS_SERVER });
+    const out = normalizeSettings2(structuredClone(s));
+    assert.equal(out.slots.length, n, `${n}개 유지`);
+    const st = memStore();
+    st.set(SETTINGS_KEY, structuredClone(s));
+    assert.equal(loadSlotsSettings(st).slots.length, n, `브라우저 저장값 ${n}개 유지`);
+  }
+  const s = defaultSettings2();
+  for (let i = 1; i < 10; i++) addSlot(s, { max: MAX_SLOTS_SERVER });
+  s.slots.push(defaultSlot('s99', 'KRW-ETC'));
+  assert.equal(normalizeSettings2(s).slots.length, MAX_SLOTS_SERVER);
+});
+
+test('종목 수(v2.7): 10개까지는 브라우저로 되돌리기 허용, 넘으면 거부', () => {
+  const s = defaultSettings2();
+  for (let i = 1; i < 10; i++) addSlot(s, { max: MAX_SLOTS_SERVER });
+  assert.equal(canReturnToBrowser(s).ok, true, '10개 허용');
+  s.slots.push(defaultSlot('s99', 'KRW-ETC'));
+  const r = canReturnToBrowser(s);
+  assert.equal(r.ok, false);
+  assert.match(r.error, /10개 이하로 줄인 뒤 되돌리세요/);
 });

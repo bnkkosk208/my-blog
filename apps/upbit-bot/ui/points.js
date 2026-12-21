@@ -1,7 +1,7 @@
 // 매수·매도 포인트(v2): v1.2.2 main.js의 tradePoints·dipPrevClose·renderPoints 거리 계산을 순수 함수로 옮김
 // DOM·전역 상태·네트워크 없음 — 이미 받은 전략 캔들과 실시간 가격만으로 계산한다(업비트 요청을 만들지 않음)
 import { dipBuyLine, dipTakeProfit, dipStopLine, atOrAbove, atOrBelow, PARAM_SPECS } from '../lib/strategies.js';
-import { roundToTick } from '../lib/market-rules.js';
+import { roundToTick, FEE_RATE } from '../lib/market-rules.js';
 
 const DAY = 86400000;
 
@@ -43,8 +43,12 @@ export function tradePoints({ slot = null, params, safety, result = null, positi
     if (ok(p.risePct, 100)) list.push({ kind: 'sell-up', label: `익절 +${p.risePct}%`, price: dipTakeProfit(entry, p.risePct) });
     if (ok(p.stopPct, 100)) list.push({ kind: 'sell-down', label: `손절 −${p.stopPct}%`, price: dipStopLine(entry, p.stopPct) });
   } else {
-    const prevClose = i.prevClose || dipPrevClose(candles, now);
-    if (prevClose > 0 && ok(p.dropPct, 100)) list.push({ kind: 'buy', label: `매수 −${p.dropPct}%`, price: dipBuyLine(prevClose, p.dropPct) });
+    // v2.9: 판정 결과의 기준가(basePrice)를 먼저 쓴다. 현재가(시작가) 기준인데 기준가가 아직 없으면(정지 중) 매수선을 만들지 않는다
+    const startBase = i.base ? i.base === 'start' : p.dropBase === 'start';
+    const base = i.basePrice || i.prevClose || (startBase ? 0 : dipPrevClose(candles, now));
+    if (base > 0 && ok(p.dropPct, 100)) {
+      list.push({ kind: 'buy', label: `매수 −${p.dropPct}%`, price: dipBuyLine(base, p.dropPct), ...(startBase ? { base: 'start' } : {}) });
+    }
   }
   // 슬롯 안전장치 손절·익절(보유 중일 때)
   if (pos && pos.avgPrice > 0) {
@@ -131,7 +135,7 @@ export function cardPointLines({ points, price, waiting = false, loading = false
   chosen.sort((a, b) => KIND_ORDER[a.pt.kind] - KIND_ORDER[b.pt.kind] || a.i - b.i);
   const lines = chosen.map(({ pt, gap, hit }) => ({
     kind: pt.kind,
-    name: pt.kind === 'buy' ? '매수선' : pt.label,
+    name: pt.kind === 'buy' ? (pt.base === 'start' ? '매수선(시작가)' : '매수선') : pt.label,
     price: pt.price,
     gapText: hit ? '도달' : gap == null ? '' : fmtGapPct(gap),
     hit
@@ -166,13 +170,25 @@ export function dipPriceBounds(prevClose) {
 const won = (n) => `${Number(n).toLocaleString('ko-KR', { maximumFractionDigits: 8 })}원`;
 
 /**
+ * v2.9 현재가(시작가) 기준인데 아직 기준가가 없는 카드(정지 중)의 한 줄. 아니면 ''
+ * 지금 가격으로 미리 계산하면 거리가 늘 −N%로 고정돼 뜻이 없으므로 거리·도달 대신 이 문구만 보여 준다
+ * @param {{ params, running?:boolean, position?:object|null, basePrice?:number }} o
+ */
+export function startBaseCardText({ params = {}, running = false, position = null, basePrice = 0 }) {
+  if (params.dropBase !== 'start' || position || basePrice > 0) return '';
+  const d = Number.isFinite(params.dropPct) ? params.dropPct : null;
+  if (running) return '기준가 대기(현재가 수신 전)';
+  return d == null ? '시작하면 현재가 기준' : `시작하면 현재가 −${d}%`;
+}
+
+/**
  * 매수가 칸 입력 검증. ok면 저장할 하락폭(dropPct)과 실제 매수선(line)을 돌려준다
  * @returns {{ok:true, dropPct:number, line:number}|{ok:false, error:string}}
  */
-export function dipPriceCheck(prevClose, price) {
-  if (!(prevClose > 0)) return { ok: false, error: '전일 종가를 아직 받지 못했습니다' };
+export function dipPriceCheck(prevClose, price, baseName = '전일 종가') {
+  if (!(prevClose > 0)) return { ok: false, error: `${baseName}를 아직 받지 못했습니다` };
   if (!Number.isFinite(price) || price <= 0) return { ok: false, error: '매수가를 숫자로 입력하세요' };
-  if (price >= prevClose) return { ok: false, error: `매수가는 전일 종가(${won(prevClose)})보다 낮아야 합니다` };
+  if (price >= prevClose) return { ok: false, error: `매수가는 ${baseName}(${won(prevClose)})보다 낮아야 합니다` };
   const dropPct = dipDropFromPrice(prevClose, price);
   if (!(dropPct >= DROP_SPEC.min && dropPct <= DROP_SPEC.max)) {
     const b = dipPriceBounds(prevClose);
@@ -216,4 +232,47 @@ export function startSellWarning({ position, price, params = {}, safety = {} }) 
   if (Number.isFinite(params.stopPct) && atOrBelow(price, dipStopLine(entry, params.stopPct))) why.push(`손절선 −${params.stopPct}% 이하`);
   if (!why.length) return '';
   return `⚠ 시작하면 바로 시장가 매도됩니다 — 현재가가 매수가 대비 ${fmtGapPct(change, 2)}로 이미 ${why[0]}입니다.`;
+}
+
+// ---------- v2.5 작은 익절·하락폭 안내(오류 아님 — 저장·시작은 된다) ----------
+const pctText = (v) => String(Math.round(v * 100) / 100);
+
+/**
+ * 익절폭이 왕복 수수료(매수·매도 각 feeRate)에 비해 너무 작으면 경고 문구, 아니면 ''
+ * 익절선은 수수료를 빼기 전 가격 기준이라 왕복 수수료(약 0.1%)만큼은 남지 않는다
+ * @param {number} risePct 익절 상승폭(%)
+ * @param {number} [feeRate=FEE_RATE] 한쪽 수수료율(0.0005 = 0.05%)
+ */
+export function feeWarning(risePct, feeRate = FEE_RATE) {
+  if (typeof risePct !== 'number' || !Number.isFinite(risePct) || !(risePct > 0)) return '';
+  const round = feeRate * 2 * 100; // 왕복 수수료(%)
+  const eps = 1e-9;
+  if (risePct <= round + eps) return `⚠ 익절 ${pctText(risePct)}%는 왕복 수수료(약 ${pctText(round)}%)와 같거나 작아 익절해도 손해예요.`;
+  if (risePct <= round * 2 + eps) {
+    return `⚠ 익절 ${pctText(risePct)}%는 왕복 수수료(약 ${pctText(round)}%)를 빼면 약 ${pctText(risePct - round)}%만 남아요. 슬리피지가 있으면 손해일 수 있어요.`;
+  }
+  return '';
+}
+
+/** 매수 하락폭이 1% 미만이면 안내 한 줄(거의 매일 매수할 수 있음), 아니면 '' */
+export function smallDropNote(dropPct) {
+  if (typeof dropPct !== 'number' || !Number.isFinite(dropPct) || !(dropPct > 0) || dropPct >= 1) return '';
+  return `하락폭 ${pctText(dropPct)}%는 작아서 거의 매일 매수할 수 있어요(하루 1회).`;
+}
+
+/** % 입력칸에 쉼표가 있으면 오류 문구(천 단위 쉼표로 읽혀 값이 크게 바뀌는 것을 막는다) */
+export function pctCommaError(raw) {
+  return String(raw ?? '').includes(',') ? '소수점은 . 으로 입력하세요(예: 0.5)' : '';
+}
+
+/**
+ * (v2.6) 매수선에 닿았는데 봇이 사지 않는 이유를 카드 배지에 쓴다. 사는 상황이면 null(그냥 "도달")
+ * @param {{ running:boolean, exitOnly?:boolean, enteredToday?:boolean, halted?:boolean }} o
+ * @returns {{ text:string, title:string }|null}
+ */
+export function buyHitNote({ running, exitOnly = false, enteredToday = false, halted = false }) {
+  if (enteredToday) return { text: '오늘 매수함', title: '조정 매수는 하루 한 번만 들어가요. 내일 오전 9시(새 일봉)부터 다시 매수해요' };
+  if (!running) return { text: '정지 중', title: '봇이 정지 상태라 자동으로 사지 않아요. ▶로 시작하거나 바로매수를 누르세요' };
+  if (exitOnly || halted) return { text: '한도로 중단', title: '오늘 계좌 한도에 닿아 신규 매수를 멈췄어요(KST 자정에 풀림)' };
+  return null;
 }

@@ -24,11 +24,27 @@ export function freshPaperAccount(initialKrw = 1000000, now = Date.now()) {
   return { krw: initialKrw, coins: {}, initialKrw, createdAt: now };
 }
 
+// v2.7: 앱의 모의 계좌 시작 금액(사용자 요청 10억 원)
+export const PAPER_INITIAL_KRW = 1000000000;
+
+/**
+ * 예전 시작 금액(예: 100만 원)으로 만든 모의 계좌를 새 시작 금액으로 올린다. 보유 코인·손익은 그대로 두고 차액만 KRW에 더한다
+ * @returns {boolean} 바꿨으면 true
+ */
+export function topUpPaperAccount(acc, targetKrw) {
+  if (!acc || !(targetKrw > 0)) return false;
+  const base = Number(acc.initialKrw) || 0;
+  if (base >= targetKrw) return false;
+  acc.krw = (Number(acc.krw) || 0) + (targetKrw - base);
+  acc.initialKrw = targetKrw;
+  return true;
+}
+
 export class PaperBroker {
   /**
    * @param {{load:()=>object|null, save:(acc)=>void, getPrice:(market)=>number, feeRate?, slippage?, initialKrw?, now?}} opts
    */
-  constructor({ load = () => null, save = () => {}, getPrice, feeRate = FEE_RATE, slippage = 0, initialKrw = 1000000, now = () => Date.now() }) {
+  constructor({ load = () => null, save = () => {}, getPrice, feeRate = FEE_RATE, slippage = 0, initialKrw = 1000000, now = () => Date.now(), topUp = false }) {
     this.kind = 'paper';
     this.load = load;
     this.save = save;
@@ -38,6 +54,9 @@ export class PaperBroker {
     this.initialKrw = initialKrw;
     this.now = now;
     this.account = load() || freshPaperAccount(initialKrw, now());
+    // v2.7: topUp이면 시작 금액이 더 작던 기존 모의 계좌를 차액만큼 채운다(포지션 유지)
+    this.toppedUp = topUp && topUpPaperAccount(this.account, initialKrw);
+    if (this.toppedUp) this.persist();
   }
 
   persist() {

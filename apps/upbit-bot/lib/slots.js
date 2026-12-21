@@ -1,22 +1,47 @@
 // 종목 슬롯(v2): 기본값·검증·추가/삭제/복사, v1 저장값 이전(migrateV1), v2.3 전략 정리(migrateStrategies). DOM 없는 순수 모듈
-import { STRATEGIES, validateParams } from './strategies.js';
+import { STRATEGIES, validateParams, DEFAULT_DROP_BASE, normDropBase } from './strategies.js';
 import { MIN_ORDER_KRW } from './market-rules.js';
 
-export const MAX_SLOTS = 5;
+// 종목 수 한도: v2.7부터 브라우저·로컬 서버 실행 모두 10개(오라버니 요청).
+// 브라우저는 업비트 Origin 한도(10초 1회) 때문에 일봉을 종목마다 차례로 받아, 시작·오전 9시 갱신 때 종목이 많으면 최대 약 2분 걸린다
+export const MAX_SLOTS_BROWSER = 10;
+/** 브라우저 실행에서 이 개수를 넘으면 "갱신이 느릴 수 있음" 안내를 보여 준다 */
+export const SLOW_SLOTS_BROWSER = 5;
+export const MAX_SLOTS_SERVER = 10;
+/** 실행 주체별 최대 종목 수. runner: 'server' | 'browser' */
+export function maxSlotsFor(runner) {
+  return runner === 'server' ? MAX_SLOTS_SERVER : MAX_SLOTS_BROWSER;
+}
+/** 서버 → 브라우저 되돌리기 가능 여부: 브라우저 한도(MAX_SLOTS_BROWSER)를 넘으면 거부 */
+export function canReturnToBrowser(settings) {
+  const n = settings?.slots?.length || 0;
+  if (n > MAX_SLOTS_BROWSER) {
+    return {
+      ok: false,
+      error: `지금 종목이 ${n}개예요. 브라우저 실행은 최대 ${MAX_SLOTS_BROWSER}개까지라 되돌릴 수 없어요. 종목을 ${MAX_SLOTS_BROWSER}개 이하로 줄인 뒤 되돌리세요(보유 중인 종목은 먼저 매도해야 삭제할 수 있어요).`
+    };
+  }
+  return { ok: true };
+}
 export const SETTINGS_KEY = 'settings2';
 export const MIGRATED_KEY = 'migrated2';
 // v2.3 전략 정리 배너(닫을 때까지 유지)
 export const STRATEGY_NOTICE_KEY = 'notice:strategy23';
 export const botKey = (mode) => `bot2:${mode}`;
 // 슬롯 추가 때 아직 안 쓰인 첫 마켓을 고르는 순서
-export const DEFAULT_MARKETS = ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-DOGE', 'KRW-ADA'];
+export const DEFAULT_MARKETS = ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-DOGE', 'KRW-ADA', 'KRW-AVAX', 'KRW-LINK', 'KRW-DOT', 'KRW-TRX', 'KRW-BCH'];
 export const NEW_USER_DAILY_MAX = 20; // 결정 M4: 새 사용자 20회, 기존 사용자는 이전된 값
 export const V1_DAILY_MAX = 10;
 const MARKET_RE = /^KRW-[A-Z0-9]{1,15}$/;
 
+// v2.9: 저장된 dip 매개변수의 매수 하락 기준을 정리(없거나 모르는 값 → 어제 종가 = 기존 동작)
+function withDropBase(dip) {
+  return { ...dip, dropBase: normDropBase(dip.dropBase) };
+}
+
 export function defaultParams() {
   return {
-    dip: { ...STRATEGIES.dip.defaults }
+    dip: { ...STRATEGIES.dip.defaults, dropBase: DEFAULT_DROP_BASE }
   };
 }
 
@@ -61,7 +86,7 @@ export function normalizeSlot(raw = {}) {
     market: typeof raw.market === 'string' ? raw.market : d.market,
     strategyId: STRATEGIES[raw.strategyId] ? raw.strategyId : 'dip',
     params: {
-      dip: { ...d.params.dip, ...(p.dip || {}) }
+      dip: withDropBase({ ...d.params.dip, ...(p.dip || {}) })
     },
     invest: { ...d.invest, ...(raw.invest || {}) },
     safety: {
@@ -81,7 +106,8 @@ export function normalizeSettings2(raw) {
   const slots = [];
   for (const s of Array.isArray(raw.slots) ? raw.slots : []) {
     const n = normalizeSlot(s);
-    if (seen.has(n.id) || slots.length >= MAX_SLOTS) continue;
+    // 저장값은 실행 주체와 상관없이 서버 한도(10개)까지 그대로 둔다(브라우저 한도는 추가·되돌리기에서 막는다)
+    if (seen.has(n.id) || slots.length >= MAX_SLOTS_SERVER) continue;
     seen.add(n.id);
     slots.push(n);
   }
@@ -104,6 +130,14 @@ export function normalizeSettings2(raw) {
   return out;
 }
 
+// v2.5 슬롯 안전장치 손절·익절(%): 0.1~50, 소수 둘째 자리까지(조정 매수 매개변수와 같은 규칙)
+export const SAFETY_PCT = { min: 0.1, max: 50, decimals: 2 };
+export function safetyPctOk(v) {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < SAFETY_PCT.min || v > SAFETY_PCT.max) return false;
+  const f = 10 ** SAFETY_PCT.decimals;
+  return Math.abs(v * f - Math.round(v * f)) <= 1e-6;
+}
+
 /** 슬롯 검증: 영역별 오류 { market, params, invest, safety } */
 export function validateSlotDetailed(slot, allSlots = []) {
   const out = { market: [], params: [], invest: [], safety: [] };
@@ -120,7 +154,7 @@ export function validateSlotDetailed(slot, allSlots = []) {
   if (!(s.maxOrderPaper >= 0)) out.safety.push('모의 1회 최대 주문금액은 0 이상');
   if (!(s.maxOrderLive >= MIN_ORDER_KRW)) out.safety.push(`실거래 1회 최대 주문금액은 ${MIN_ORDER_KRW}원 이상`);
   for (const [k, label] of [['stopLoss', '손절'], ['takeProfit', '익절']]) {
-    if (s[k]?.on && !(s[k].pct > 0 && s[k].pct <= 50)) out.safety.push(`${label} 기준은 0~50%`);
+    if (s[k]?.on && !safetyPctOk(s[k].pct)) out.safety.push(`${label} 기준은 ${SAFETY_PCT.min}~${SAFETY_PCT.max}%(소수 둘째 자리까지)`);
   }
   return out;
 }
@@ -146,9 +180,12 @@ export function firstFreeMarket(slots, candidates = DEFAULT_MARKETS) {
   return candidates.find((m) => !used.has(m)) || '';
 }
 
-/** 슬롯 추가(설정 객체를 바꾼다). 5개 이상이면 거부 */
-export function addSlot(settings, { market } = {}) {
-  if (settings.slots.length >= MAX_SLOTS) return { ok: false, error: `종목은 최대 ${MAX_SLOTS}개까지 추가할 수 있습니다` };
+/** 슬롯 추가(설정 객체를 바꾼다). max개(기본: 브라우저 한도) 이상이면 거부 */
+export function addSlot(settings, { market, max = MAX_SLOTS_BROWSER } = {}) {
+  if (settings.slots.length >= max) {
+    const why = max < MAX_SLOTS_SERVER ? ` (브라우저 실행 기준 · 로컬 서버에서 실행하면 ${MAX_SLOTS_SERVER}개까지)` : '';
+    return { ok: false, error: `종목은 최대 ${max}개까지 추가할 수 있습니다${why}` };
+  }
   const m = market || firstFreeMarket(settings.slots);
   if (m && settings.slots.some((s) => s.market === m)) return { ok: false, error: `${m}은(는) 다른 슬롯에서 쓰고 있습니다` };
   const id = `s${settings.nextSlotNo}`;
@@ -236,7 +273,7 @@ export function normalizeV1Settings(s) {
   };
   const out = { ...d, ...s };
   // 저장된 dip 값은 검증 없이 옮긴다(잘못된 값은 이전 때와 마찬가지로 폼 검증이 알린다)
-  out.params = { dip: { ...d.params.dip, ...(s.params?.dip || {}) } };
+  out.params = { dip: withDropBase({ ...d.params.dip, ...(s.params?.dip || {}) }) };
   // 다른 전략의 저장값은 migrateStrategies가 버린다(조정 매수 값만 쓴다)
   out.invest = { ...d.invest, ...(s.invest || {}) };
   out.safety = { ...d.safety, ...(s.safety || {}) };
@@ -309,7 +346,7 @@ export function planMigration({ oldSettings = null, oldBot = {}, existingUser } 
         if (pm !== s1.market) {
           // M1 수정 전 데이터: 다른 마켓 포지션은 그 마켓 슬롯으로 옮긴다(정지 상태)
           let slot = settings2.slots.find((s) => s.market === pm);
-          if (!slot && settings2.slots.length < MAX_SLOTS) {
+          if (!slot && settings2.slots.length < MAX_SLOTS_BROWSER) {
             slot = { ...structuredClone(s1), id: `s${settings2.nextSlotNo}`, market: pm };
             settings2.nextSlotNo += 1;
             settings2.slots.push(slot);
@@ -365,7 +402,9 @@ export const REMOVED_STRATEGY_NAMES = { vb: '변동성 돌파', ma: '이동평�
 function migratedDip(raw) {
   const p = { ...STRATEGIES.dip.defaults, ...(raw && typeof raw === 'object' ? raw : {}) };
   const dip = { dropPct: p.dropPct, risePct: p.risePct, stopPct: p.stopPct };
-  return validateParams('dip', dip).ok ? dip : { ...STRATEGIES.dip.defaults };
+  // v2.9: 매수 하락 기준은 남기거나(모르는 값이면) 어제 종가로 채운다
+  const dropBase = normDropBase(p.dropBase);
+  return validateParams('dip', dip).ok ? { ...dip, dropBase } : { ...STRATEGIES.dip.defaults, dropBase };
 }
 
 /**

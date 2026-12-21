@@ -155,6 +155,86 @@
 
 ---
 
+## ⑫ 탭을 닫아도 계속 돌리기(서버 실행)
+브라우저 탭은 오래 숨겨 두거나 절전에 들어가면 멈출 수 있습니다. 서버에서 실행하면 탭을 닫아도 이 PC의 서버가 봇을 계속 돌립니다.
+
+1. Node.js 22 이상을 권장합니다(실시간 시세 WebSocket). 그보다 낮으면 시세를 2초마다 받아 오는 방식으로 동작합니다.
+2. 서버(v1.2.0 이상)를 켜고 브라우저에서 `http://localhost:8787` 을 엽니다.
+3. **설정 > 실행 위치 > [서버에서 실행으로 옮기기]** 를 누르고 로컬 토큰을 입력합니다. 페이지가 새로 열리면 서버 실행 화면입니다.
+4. 이제 탭을 닫아도 됩니다. 다시 열면 토큰을 한 번 입력하고 현재 상태와 로그를 봅니다(창이 보일 때 1초, 숨김일 때 10초마다 갱신).
+5. 다시 브라우저에서 돌리려면 **[브라우저로 되돌리기]** 를 누릅니다. 실행 중이던 슬롯은 멈추고 상태를 브라우저로 가져옵니다.
+
+- 상태는 `server/data/engine.json` 에 저장됩니다. 이 파일은 남에게 보내지 마세요.
+- 서버를 다시 켜면 **모의투자는 자동으로 이어서** 돌고, **실거래는 멈춘 상태**로 남습니다. 앱에서 확인 문구("실거래 시작")를 다시 입력해야 시작됩니다(카톡 알림을 켰다면 안내가 옵니다).
+- 서버에서 실행 중일 때는 한 곳(서버)만 주문합니다. 다른 탭·브라우저는 화면만 보여 줍니다.
+- 종목 수: **서버 실행·브라우저 실행 모두 최대 10개**(v2.7). 브라우저는 업비트 Origin 한도(10초 1회) 때문에 6개 이상이면 시작·오전 9시 일봉 갱신이 최대 약 2분 걸릴 수 있고, 서버에도 Origin 한도가 걸리면 같은 이유로 느려질 수 있습니다(로그에 한 번 경고).
+
+### 컴퓨터를 켜면 서버도 자동으로 켜기
+- **윈도우**: `Win + R` → `shell:startup` 입력 → 열린 "시작 프로그램" 폴더에 `server/start-windows.bat` 의 **바로 가기**를 넣습니다(파일 우클릭 > 바로 가기 만들기 후 이동).
+- **맥**: 시스템 설정 > 일반 > 로그인 항목 > [+] → `server/start-mac.command` 를 추가합니다.
+
+### 절전 끄기
+PC가 절전에 들어가면 서버도 멈춥니다.
+- **윈도우**: 설정 > 시스템 > 전원 > 화면 및 절전 > "전원 연결 시 절전 모드: 안 함". 노트북은 제어판 > 전원 옵션 > "덮개를 닫으면" 을 "아무 것도 안 함"으로(전원 연결 시).
+- **맥**: 시스템 설정 > 디스플레이(또는 배터리) > 고급 > "디스플레이가 꺼져 있을 때 자동으로 잠자기 방지" 켜기. 노트북 덮개를 닫으면 잠자기에 들어갈 수 있습니다.
+
+### 브라우저에서만 돌릴 때
+크롬·엣지 설정 > 성능 > "항상 이 사이트를 활성 상태로 유지"에 이 앱 주소를 추가하면 탭이 덜 멈춥니다. 탭이 멈췄다 깨면 앱 상단에 안내가 뜨고 로그에 남습니다.
+
+## ⑬ 휴대폰·외부에서 접속하기(Tailscale)
+집 밖(LTE)에서도 휴대폰으로 **서버에서 실행 중인 봇**을 보고 조작합니다(설정·시작·정지·수동 매수/매도·모두 정지). 인터넷에 포트를 열지 않고, API 키·카카오 토큰은 PC 밖으로 나가지 않습니다. 업비트 주문은 지금처럼 PC에서 나가므로 **업비트 허용 IP는 PC 공인 IP 그대로** 둡니다(휴대폰 IP 등록 불필요).
+
+먼저 ⑫대로 서버 실행(절전 끄기·자동 시작 포함)이 되어 있어야 합니다. 휴대폰은 서버 실행 중인 봇만 조작할 수 있습니다.
+
+1. **PC에 Tailscale 설치**: tailscale.com에서 Windows(또는 Mac) 앱을 설치하고 구글·애플 등 계정으로 로그인합니다. 윈도우는 트레이 아이콘 우클릭 > Preferences > **Run unattended** 를 체크합니다(로그아웃·재부팅 뒤에도 동작).
+2. **휴대폰에 Tailscale 설치**: 앱스토어/플레이스토어에서 Tailscale을 설치하고 **PC와 같은 계정**으로 로그인한 뒤 VPN을 허용합니다.
+3. **HTTPS 켜기**: tailscale.com 관리 콘솔 > DNS 에서 **MagicDNS** 와 **HTTPS Certificates** 를 켭니다(다음 단계 명령이 안내를 띄우면 그대로 따라도 됩니다).
+4. **PC에서 명령 1줄**(관리자 명령 프롬프트 또는 터미널): `tailscale serve --bg 8787`
+   - 화면에 나오는 주소(`https://내pc이름.tailXXXX.ts.net`)를 적어 둡니다. 확인: `tailscale serve status`, 끄기: `tailscale serve reset`
+   - **Funnel은 켜지 마세요**(`tailscale funnel` 명령 쓰지 않기). Funnel은 인터넷 전체에 공개하는 기능이고, 이 서버는 Funnel로 온 요청(신원 정보 없음)을 거부합니다.
+5. **`server/.env` 수정** 후 서버를 다시 켭니다.
+   ```
+   REMOTE_ENABLED=true
+   REMOTE_HOSTS=내pc이름.tailXXXX.ts.net
+   REMOTE_PIN=6~12자리 숫자(생일·111111·123456 같은 숫자 금지)
+   REMOTE_ALLOWED_LOGINS=내 Tailscale 로그인 이메일   (선택, 권장)
+   ```
+   서버가 켜질 때 `REMOTE_PIN`은 해시(`REMOTE_PIN_HASH`)로 바뀌고 평문 줄은 지워집니다. PIN을 바꾸려면 `REMOTE_PIN_HASH` 줄을 지우고 새 `REMOTE_PIN`을 넣은 뒤 서버를 다시 켭니다.
+6. **휴대폰 등록**: PC 화면 `http://localhost:8787` > 설정 > **원격 접속** > **[휴대폰 등록]** → 휴대폰에서 표시된 주소를 열고 "이 기기 등록"에 8자리 코드를 입력합니다(코드는 5분 동안 한 번만). 휴대폰 브라우저의 "홈 화면에 추가"를 권장합니다.
+7. **(선택) 카톡 "앱 열기"를 휴대폰 주소로**: `.env`의 `KAKAO_LINK_URL=https://내pc이름.tailXXXX.ts.net/` 그리고 카카오 개발자 콘솔의 웹 도메인에 같은 주소를 추가합니다. 카카오 연결·해제 자체는 PC 화면에서만 됩니다.
+
+### 휴대폰에서 되는 것·안 되는 것
+| 동작 | 휴대폰 |
+|---|---|
+| 상태·로그·잔고 보기, 설정 바꾸기, 모의 시작·정지, 개별 매도 | 됨 |
+| **모두 정지** | 언제나 됨(PIN 없음, 확인 한 번) |
+| 실거래 시작·실거래 전환·실거래 수동 매수, 실거래 금액·한도 늘리기 | PIN 필요(+ 실거래 시작은 "실거래 시작" 입력) |
+| 전 종목 매도 | "전량 매도" 입력(실거래면 PIN도) |
+| 모의 계좌 초기화 | "모의 계좌 초기화" 입력 |
+| 실행 위치 옮기기·되돌리기, 카카오 연결·해제, `.env`·DRY_RUN·키·허용 마켓·서버 한도 | 안 됨(PC에서만) |
+
+- PIN을 5번 틀리면 휴대폰의 위험 동작이 30분간 잠깁니다. 등록 코드·기기 인증이 10분에 10번 틀리면 휴대폰 접속이 15분간 잠깁니다(PC 화면은 영향 없음). 알림을 켰다면 카톡으로 알려 줍니다.
+- `REMOTE_PIN`을 넣지 않으면 휴대폰에서는 실거래 시작·수동 매수·실거래 전량 매도를 할 수 없습니다(보기·모의·정지만).
+- 기기 등록은 최대 30일, 7일 동안 접속이 없으면 끝납니다(`REMOTE_DEVICE_DAYS`, `REMOTE_IDLE_DAYS`). 끝나면 PC에서 다시 등록합니다.
+- 원격 접속 기록은 `server/data/remote-audit.log`에 남습니다(시각·기기 이름·Tailscale 로그인·동작·결과. 토큰·PIN은 남기지 않음).
+
+### 긴급할 때
+- 봇을 바로 멈추기: 휴대폰에서 **[모두 정지]**.
+- 휴대폰 분실: PC 화면 설정 > 원격 접속 > **[모두 해제]**, 그리고 Tailscale 관리 콘솔에서 그 휴대폰 기기를 삭제합니다.
+- 원격 접속을 통째로 끄기: PC에서 `tailscale serve reset` 또는 `.env`의 `REMOTE_ENABLED=false` 후 서버 다시 켜기.
+
+### 문제 해결
+| 증상 | 확인할 것 |
+|---|---|
+| 휴대폰에서 주소가 안 열림 | 휴대폰 Tailscale VPN이 켜져 있는지(정상: 꺼져 있으면 안 열림), PC가 켜져 있고 절전이 아닌지, `tailscale serve status` |
+| "허용되지 않은 Host" | `.env`의 `REMOTE_HOSTS`가 주소와 글자 하나까지 같은지(https:// 없이), 서버를 다시 켰는지 |
+| "Tailscale 신원 확인이 없는 원격 요청" | Funnel이 아닌 `tailscale serve`로 열었는지, 휴대폰이 공유받은 다른 사람의 기기가 아닌지 |
+| "허용되지 않은 Tailscale 사용자" | `REMOTE_ALLOWED_LOGINS`의 이메일이 Tailscale 로그인과 같은지 |
+| "등록된 기기가 아니에요" | 등록이 만료됐거나 해제됨 → PC에서 다시 [휴대폰 등록] |
+| PIN을 묻는데 "PIN이 설정되지 않아" | `.env`에 `REMOTE_PIN`을 넣고 서버 다시 켜기 |
+
+---
+
 ## 참고: 보안 동작
 - 서버는 `127.0.0.1`(내 PC)에서만 접속할 수 있고, 다른 사이트에서 오는 요청은 막습니다.
 - 브라우저는 로컬 토큰이 있어야 서버 기능을 쓸 수 있습니다(5회 틀리면 1분 잠금).
@@ -162,11 +242,14 @@
 - 허용 마켓, 1회 최대 금액, 하루 매수 횟수, 중복 주문, **봇이 산 수량을 넘는 매도**를 서버가 다시 검사합니다.
 - 카카오 알림: 카카오 토큰은 `server/data/kakao-token.json`에만 두고 응답·로그에 내보내지 않습니다. 카카오 로그인 콜백(`/kakao/callback`)은 1회용 `state`(10분)로 위조 요청을 막습니다.
 - `server` 폴더(`.env` 포함)는 브라우저로 열리지 않으며, 키 값은 화면·로그에 출력하지 않습니다. `.env`는 가능하면 본인만 읽을 수 있게(권한 600) 저장합니다.
+- 원격 접속(⑬, 기본 꺼짐): 서버는 계속 `127.0.0.1`에서만 열리고, Tailscale serve가 붙인 주소(`REMOTE_HOSTS`)와 Tailscale 신원 헤더가 있는 요청만 '원격'으로 받습니다. 원격에서는 로컬 토큰을 받지 않고, 등록한 기기의 쿠키(HttpOnly·Secure·SameSite=Strict, 서버에는 해시만)로만 인증합니다. 조작 요청은 같은 출처 Origin과 전용 헤더가 있어야 하며(CSRF 방지), 원격 응답에는 HSTS·CSP·클릭재킹 방지 헤더를 붙입니다.
 
 ## 참고: 개발자용
 - 테스트: 프로그램 폴더에서 `npm test`(Node 18 이상, 설치할 패키지 없음)
 - 서버 장부·한도 테스트: `node --test tests/server.test.js`(가짜 업비트 응답 사용, 네트워크 없음)
 - 카톡 알림 테스트: `node --test tests/notify.test.js`(가짜 카카오 응답 사용, 네트워크 없음)
+- 원격 접속 테스트: `node --test tests/remote-access.test.js`(가짜 Host·Tailscale 헤더 사용, 실제 Tailscale 없음)
+- 원격 접속 엔드포인트: 로컬 전용 `GET /api/remote/status`, `POST /api/remote/pair/start`, `GET /api/remote/devices`, `DELETE /api/remote/devices/:id`, `POST /api/remote/devices/revoke-all` · 원격 `POST /api/remote/pair/finish`, `GET /api/remote/me`, `GET /api/remote/devices`, `POST /api/remote/logout`
 - 서명 확인(실제 키 없이): `npm run sign-check` 또는 `node server/sign-check.js`
 - 엔드포인트: `GET /health`(토큰 불필요), `GET /api/session`, `GET /api/accounts`, `GET /api/chance`, `POST /api/orders`(시장가만), `GET·DELETE /api/order`, `GET /api/orders/open`, `GET /api/positions`(봇 보유 수량 장부), 카톡 알림 `GET /api/notify/status`, `POST /api/notify/kakao/login`, `POST /api/notify/send`(`{id, text}`), `POST /api/notify/test`, `POST /api/notify/kakao/disconnect`, `GET /kakao/callback`(state 확인)
 - 공식 문서로 다시 확인해야 할 값: JWT·`query_hash` 규칙(`upbit-auth.js`), 미체결 조회·키 목록 경로(`server.js`), 수수료·호가 단위(`../lib/market-rules.js`)
