@@ -12,7 +12,7 @@ import { createKakao, sanitizeText, ID_RE as NOTIFY_ID_RE } from './kakao.js';
 import { createEngineHost, remoteGate } from './engine-host.js';
 import { createRemoteAuth, hashPin, weakPin, PIN_RE, deviceCookie, clearDeviceCookie, cleanDeviceName } from './devices.js';
 
-export const VERSION = '1.6.0';
+export const VERSION = '1.7.0';
 // v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속) · v2.8 remote: 휴대폰·외부에서 접속(Tailscale serve)
 // v2.10 keys: 화면(설정 › 업비트 키)에서 업비트 키 넣기·바꾸기·지우기(쓰기 전용)
 export const FEATURES = ['notify', 'engine', 'remote', 'keys'];
@@ -60,6 +60,7 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',

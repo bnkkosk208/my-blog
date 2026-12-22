@@ -732,6 +732,12 @@ test('원격 응답 보안 헤더(HSTS·DENY·CSP frame-ancestors none), index.h
     }
     const css = await t.remote('GET', '/style.css');
     assert.equal(css.status, 200);
+    // v2.14 홈 화면 추가: 매니페스트·아이콘이 원격 주소에서도 열린다
+    const mf = await t.remote('GET', '/manifest.webmanifest');
+    assert.equal(mf.status, 200);
+    assert.match(mf.headers['content-type'], /application\/manifest\+json/);
+    const icon = await t.remote('GET', '/icons/icon-192.png');
+    assert.equal(icon.status, 200);
   } finally {
     await t.close();
   }
