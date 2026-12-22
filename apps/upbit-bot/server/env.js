@@ -74,9 +74,10 @@ function replaceLines(text, pairs) {
   for (const [key, value] of pairs) {
     if (!/^[A-Z0-9_]+$/.test(key)) throw new Error('bad_key_name');
     if (/[\r\n]/.test(String(value))) throw new Error('bad_value');
-    const re = new RegExp(`^[ \\t]*${key}[ \\t]*=.*$`, 'm');
+    // 같은 이름 줄이 여러 개면 parseEnv는 마지막 줄을 쓴다 — 첫 줄만 바꾸면 재시작 때 옛 키가 되살아나므로 모두 바꾼다(Review)
+    const re = new RegExp(`^[ \\t]*${key}[ \\t]*=.*$`, 'gm');
     const line = `${key}=${value}`;
-    next = re.test(next) ? next.replace(re, () => line) : `${next.replace(/\n?$/, '\n')}${line}\n`;
+    next = new RegExp(re.source, 'm').test(next) ? next.replace(re, () => line) : `${next.replace(/\n?$/, '\n')}${line}\n`;
   }
   return next;
 }

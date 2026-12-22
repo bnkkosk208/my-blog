@@ -229,6 +229,17 @@ test('setUpbitKeys: 두 줄만 바뀌고 다른 줄은 바이트까지 같음, �
     setEnvValue(f, 'REMOTE_PIN_HASH', 'scrypt$1$&$x');
     assert.equal(parseEnv(fs.readFileSync(f, 'utf8')).REMOTE_PIN_HASH, 'scrypt$1$&$x');
     assert.deepEqual(fs.readdirSync(dir), ['.env']);
+    // Review: 같은 이름 줄이 두 번 있으면(parseEnv는 마지막 줄을 씀) 모두 바뀌어야 재시작 때 옛 키가 되살아나지 않는다
+    fs.writeFileSync(f, `UPBIT_ACCESS_KEY=${OLD_A}\nUPBIT_SECRET_KEY=${OLD_S}\nDRY_RUN=true\nUPBIT_ACCESS_KEY=${OLD_A}\nUPBIT_SECRET_KEY=${OLD_S}\n`);
+    setUpbitKeys(f, NEW_A, NEW_S);
+    const dup = fs.readFileSync(f, 'utf8');
+    assert.equal(parseEnv(dup).UPBIT_ACCESS_KEY, NEW_A);
+    assert.equal(parseEnv(dup).UPBIT_SECRET_KEY, NEW_S);
+    assert.ok(!dup.includes(OLD_A) && !dup.includes(OLD_S));
+    assert.equal(parseEnv(dup).DRY_RUN, 'true');
+    clearUpbitKeys(f);
+    assert.equal(parseEnv(fs.readFileSync(f, 'utf8')).UPBIT_ACCESS_KEY, '여기에_액세스키');
+    assert.ok(!fs.readFileSync(f, 'utf8').includes(NEW_A), '지운 뒤 다른 줄에 새 키가 남지 않음');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
