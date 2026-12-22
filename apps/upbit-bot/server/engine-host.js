@@ -747,21 +747,21 @@ export function createEngineHost({
     if (route === 'POST /api/engine/slots') return lock(() => addSlotApi(body));
     if (method === 'DELETE' && pathname.startsWith('/api/engine/slots/')) return lock(() => deleteSlotApi(decodeURIComponent(pathname.slice('/api/engine/slots/'.length))));
     if (route === 'POST /api/engine/start') {
-      // v2.14 오라버니 요청: 원격 실거래 시작도 PIN·확인 문구를 묻지 않는다(화면이 확인 문구를 자동으로 붙여 무장)
-      return lock(() => doStart(body));
+      // v2.15 오라버니 요청: 원격 실거래 시작은 PIN만 묻는다("실거래 시작" 문구는 화면이 자동으로 붙여 무장)
+      return lock(() => remoteGate(ctx, body, manager.mode === 'live' ? { pin: true } : {}) || doStart(body));
     }
     if (route === 'POST /api/engine/stop') return lock(() => doStop(body));
     // "모두 정지"는 줄을 서지 않는다(시작 중이어도 바로 멈춘다). 주문 자체는 매니저 orderLock이 직렬화한다
     if (route === 'POST /api/engine/halt') { await manager.emergencyStop(); return ok(); }
     if (route === 'POST /api/engine/liquidate') {
-      return lock(async () => remoteGate(ctx, body, { phrase: LIQUIDATE_PHRASE }) || ok({ results: await manager.liquidateAll() }));
+      return lock(async () => remoteGate(ctx, body, { pin: manager.mode === 'live', phrase: LIQUIDATE_PHRASE }) || ok({ results: await manager.liquidateAll() }));
     }
-    // v2.13·v2.14 오라버니 요청: 실거래 시작·모드 전환·수동 매수·추가 매수·전량 매도는 원격에서도 PIN을 묻지 않는다(한도 늘리기·키는 계속 PIN)
-    if (route === 'POST /api/engine/buy') return lock(() => doBuy(body));
-    if (route === 'POST /api/engine/sell') return lock(() => doSell(body));
+    // v2.15 오라버니 요청: 원격 실거래 매매(바로 매수·추가 매수·매도·전량 매도)·실거래 시작·전환은 PIN을 묻는다(문구는 전량 매도만)
+    if (route === 'POST /api/engine/buy') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' }) || doBuy(body));
+    if (route === 'POST /api/engine/sell') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' }) || doSell(body));
     if (route === 'POST /api/engine/paper/reset') return lock(() => remoteGate(ctx, body, { phrase: RESET_PHRASE }) || doPaperReset());
     if (route === 'POST /api/engine/mode') {
-      return lock(() => doMode(body));
+      return lock(() => remoteGate(ctx, body, body?.mode === 'live' && manager.mode !== 'live' ? { pin: true } : {}) || doMode(body));
     }
     return bad(404, 'not_found', '없는 API입니다');
   }

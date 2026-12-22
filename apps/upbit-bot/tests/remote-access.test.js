@@ -564,40 +564,40 @@ test('원격(모의): 모두 정지·정지·시작은 PIN 없이, 모의 초기
   }
 });
 
-test('원격(실거래): v2.14 시작은 PIN·문구 입력 없이(화면이 확인 문구를 자동으로 붙임), 매수 PIN 없음, 전량 매도 문구만, 한도 늘리기만 PIN', async () => {
+test('원격(실거래) v2.15: 시작·매수·매도는 PIN(문구 없음), 전량 매도는 PIN+문구, 모두 정지·한도 줄이기는 PIN 없이', async () => {
   const t = await boot();
   try {
     await t.importEngine('live');
     const p = await t.pair();
     const c = { cookie: p.cookie };
-    // 서버를 막 켜 무장 전: 확인 문구가 없으면 not_armed(화면은 자동으로 붙여 보낸다)
-    let r = await t.remote('POST', '/api/engine/start', { ids: ['s1'] }, c);
-    assert.equal(r.body.code, 'not_armed');
-    assert.equal(t.server.engine.armed, false);
-    r = await t.remote('POST', '/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작' }, c);
+    let r = await t.remote('POST', '/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작' }, c);
+    assert.equal(r.status, 403);
+    assert.equal(r.body.code, 'pin_required');
+    assert.deepEqual(r.body.need, { pin: true, phrase: null }, '"실거래 시작" 문구는 묻지 않는다');
+    r = await t.remote('POST', '/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작', pin: '000001' }, c);
+    assert.equal(r.status, 401);
+    assert.equal(t.server.engine.armed, false, '틀린 PIN이면 무장하지 않음');
+    r = await t.remote('POST', '/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작', pin: PIN }, c);
     assert.equal(r.status, 200, r.text);
     assert.equal(t.server.engine.armed, true);
-    // 무장한 뒤에는 문구도 필요 없음
     r = await t.remote('POST', '/api/engine/start', { ids: ['s1'] }, c);
-    assert.equal(r.status, 200, r.text);
-    // 모두 정지: PIN 없이
-    r = await t.remote('POST', '/api/engine/halt', undefined, c);
-    assert.equal(r.status, 200);
-    r = await t.remote('POST', '/api/engine/stop', { all: true }, c);
-    assert.equal(r.status, 200);
-    // v2.13 수동 매수: PIN 없이(오라버니 요청)
+    assert.equal(r.body.code, 'pin_required', '원격 실거래 시작은 매번 PIN');
+    assert.equal((await t.remote('POST', '/api/engine/halt', undefined, c)).status, 200);
+    assert.equal((await t.remote('POST', '/api/engine/stop', { all: true }, c)).status, 200);
+    // 수동 매수·매도: PIN
     r = await t.remote('POST', '/api/engine/buy', { id: 's1', krw: 10000 }, c);
-    assert.notEqual(r.body.code, 'pin_required');
-    assert.notEqual(r.body.code, 'remote_pin_required');
-    // 전량 매도: PIN 없이, 확인 문구만
-    r = await t.remote('POST', '/api/engine/liquidate', {}, c);
     assert.equal(r.body.code, 'pin_required');
-    assert.deepEqual(r.body.need, { pin: false, phrase: '전량 매도' });
-    r = await t.remote('POST', '/api/engine/liquidate', { confirmPhrase: '전량 매도' }, c);
-    assert.equal(r.status, 200, r.text);
-    // 개별 매도는 막지 않음(보유분 없으면 검증 오류일 뿐 PIN 요구 없음)
-    r = await t.remote('POST', '/api/engine/sell', { id: 's1' }, c);
+    r = await t.remote('POST', '/api/engine/buy', { id: 's1', krw: 10000, pin: PIN }, c);
     assert.notEqual(r.body.code, 'pin_required');
+    r = await t.remote('POST', '/api/engine/sell', { id: 's1' }, c);
+    assert.equal(r.body.code, 'pin_required');
+    r = await t.remote('POST', '/api/engine/sell', { id: 's1', pin: PIN }, c);
+    assert.notEqual(r.body.code, 'pin_required');
+    // 전량 매도: PIN + 문구
+    r = await t.remote('POST', '/api/engine/liquidate', {}, c);
+    assert.deepEqual(r.body.need, { pin: true, phrase: '전량 매도' });
+    r = await t.remote('POST', '/api/engine/liquidate', { confirmPhrase: '전량 매도', pin: PIN }, c);
+    assert.equal(r.status, 200, r.text);
     // 설정: 늘리면 PIN, 줄이면 그냥
     const cur = (await t.remote('GET', '/api/engine/state', undefined, c)).body.settings2;
     const up = structuredClone(cur);
@@ -608,12 +608,9 @@ test('원격(실거래): v2.14 시작은 PIN·문구 입력 없이(화면이 확
     assert.equal(r.status, 200, r.text);
     const down = structuredClone(up);
     down.account.dailyMaxOrders = 3;
-    r = await t.remote('PUT', '/api/engine/settings', { settings2: down }, c);
-    assert.equal(r.status, 200, r.text);
-    // 로컬(PC)은 지금처럼 PIN 없이
-    r = await t.local('PUT', '/api/engine/settings', { settings2: up });
-    assert.equal(r.status, 200);
-    // 감사 로그에 PIN·쿠키 없음
+    assert.equal((await t.remote('PUT', '/api/engine/settings', { settings2: down }, c)).status, 200);
+    // 로컬(PC 127.0.0.1)은 PIN 없이
+    assert.equal((await t.local('PUT', '/api/engine/settings', { settings2: up })).status, 200);
     const audit = fs.readFileSync(path.join(t.dir, 'data', 'remote-audit.log'), 'utf8');
     assert.match(audit, /POST \/api\/engine\/start/);
     assert.ok(!audit.includes(PIN));
@@ -623,64 +620,63 @@ test('원격(실거래): v2.14 시작은 PIN·문구 입력 없이(화면이 확
   }
 });
 
-test('v2.14 원격 모드 전환(모의→실거래)은 PIN 없이 + 전환 알림, 한도 늘리기 PIN 5번 틀리면 30분 잠금(+카톡)', async () => {
+test('v2.15 원격 모드 전환(모의→실거래)은 PIN만, 5번 틀리면 30분 잠금(+카톡), 전환 알림', async () => {
   const t = await boot();
   try {
     const s2 = defaultSettings2();
     s2.notify = { on: true, paper: true, alerts: false };
-    const imp = await t.local('POST', '/api/engine/import', { mode: 'paper', settings2: s2 });
-    assert.equal(imp.status, 200);
+    assert.equal((await t.local('POST', '/api/engine/import', { mode: 'paper', settings2: s2 })).status, 200);
     const p = await t.pair('폰');
     const c = { cookie: p.cookie };
     await new Promise((r) => setTimeout(r, 5));
     assert.ok(t.kakao.sent.some((x) => /새 기기/.test(x.text)), '새 기기 등록 카톡');
     let r = await t.remote('POST', '/api/engine/mode', { mode: 'live', confirmPhrase: '실거래 시작' }, c);
-    assert.equal(r.status, 200, r.text);
-    assert.equal(t.server.engine.armed, true);
-    await new Promise((x) => setTimeout(x, 5));
-    assert.ok(t.kakao.sent.some((x) => /원격\(폰\)에서 실거래 모드로 전환/.test(x.text)));
-    // PIN은 한도 늘리기·키 변경에만 남는다: 5번 틀리면 잠금
-    const cur = (await t.remote('GET', '/api/engine/state', undefined, c)).body.settings2;
-    const up = structuredClone(cur);
-    up.account.dailyMaxOrders = cur.account.dailyMaxOrders + 5;
+    assert.equal(r.body.code, 'pin_required');
+    assert.deepEqual(r.body.need, { pin: true, phrase: null });
     for (let i = 0; i < 4; i++) {
-      r = await t.remote('PUT', '/api/engine/settings', { settings2: up, pin: '000002' }, c);
+      r = await t.remote('POST', '/api/engine/mode', { mode: 'live', confirmPhrase: '실거래 시작', pin: '000002' }, c);
       assert.equal(r.status, 401);
     }
-    r = await t.remote('PUT', '/api/engine/settings', { settings2: up, pin: '000002' }, c);
+    r = await t.remote('POST', '/api/engine/mode', { mode: 'live', confirmPhrase: '실거래 시작', pin: '000002' }, c);
     assert.equal(r.status, 429);
     assert.equal(r.body.code, 'pin_locked');
-    r = await t.remote('PUT', '/api/engine/settings', { settings2: up, pin: PIN }, c);
+    r = await t.remote('POST', '/api/engine/mode', { mode: 'live', confirmPhrase: '실거래 시작', pin: PIN }, c);
     assert.equal(r.body.code, 'pin_locked', '잠금 중에는 맞는 PIN도 거부');
     await new Promise((x) => setTimeout(x, 5));
     assert.ok(t.kakao.sent.some((x) => /PIN을 5번/.test(x.text)));
     assert.equal((await t.remote('POST', '/api/engine/halt', undefined, c)).status, 200);
     t.clock.t += 30 * 60 * 1000 + 1;
-    r = await t.remote('PUT', '/api/engine/settings', { settings2: up, pin: PIN }, c);
+    r = await t.remote('POST', '/api/engine/mode', { mode: 'live', confirmPhrase: '실거래 시작', pin: PIN }, c);
     assert.equal(r.status, 200, r.text);
+    assert.equal(t.server.engine.armed, true);
+    await new Promise((x) => setTimeout(x, 5));
+    assert.ok(t.kakao.sent.some((x) => /원격\(폰\)에서 실거래 모드로 전환/.test(x.text)));
   } finally {
     await t.close();
   }
 });
 
-test('PIN 미설정: v2.14 원격 실거래 시작·모드 전환·매수는 허용, 한도 늘리기만 403 remote_pin_required', async () => {
+test('PIN 미설정: 원격 실거래 시작·전환·매수·매도·전량 매도는 403 remote_pin_required, 조회·모의 전환·정지는 허용', async () => {
   const t = await boot({ env: { REMOTE_PIN: '' } });
   try {
     await t.importEngine('live');
     const p = await t.pair();
     const c = { cookie: p.cookie };
-    let r = await t.remote('POST', '/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작' }, c);
-    assert.equal(r.status, 200, r.text);
+    for (const [u, b] of [
+      ['/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작', pin: PIN }],
+      ['/api/engine/buy', { id: 's1', krw: 10000, pin: PIN }],
+      ['/api/engine/sell', { id: 's1', pin: PIN }],
+      ['/api/engine/liquidate', { confirmPhrase: '전량 매도', pin: PIN }]
+    ]) {
+      const r = await t.remote('POST', u, b, c);
+      assert.equal(r.status, 403, u);
+      assert.equal(r.body.code, 'remote_pin_required', u);
+    }
     assert.equal((await t.remote('POST', '/api/engine/halt', undefined, c)).status, 200);
-    assert.equal((await t.remote('POST', '/api/engine/stop', { all: true }, c)).status, 200);
     assert.equal((await t.remote('POST', '/api/engine/mode', { mode: 'paper' }, c)).status, 200);
-    r = await t.remote('POST', '/api/engine/mode', { mode: 'live' }, c);
-    assert.equal(r.status, 200, r.text);
-    const cur = (await t.remote('GET', '/api/engine/state', undefined, c)).body.settings2;
-    const up = structuredClone(cur);
-    up.account.dailyMaxOrders = cur.account.dailyMaxOrders + 5;
-    r = await t.remote('PUT', '/api/engine/settings', { settings2: up }, c);
-    assert.equal(r.body.code, 'remote_pin_required');
+    const back = await t.remote('POST', '/api/engine/mode', { mode: 'live', confirmPhrase: '실거래 시작', pin: PIN }, c);
+    assert.equal(back.body.code, 'remote_pin_required');
+    assert.equal((await t.remote('GET', '/api/engine/state', undefined, c)).status, 200);
   } finally {
     await t.close();
   }
