@@ -127,7 +127,61 @@ export function normalizeSettings2(raw) {
   };
   // v2.4 카톡 알림 설정(비밀값 아님). 저장돼 있을 때만 옮긴다(값 정리는 ui/notify.js normalizeNotifySettings)
   if (raw.notify && typeof raw.notify === 'object') out.notify = { ...raw.notify };
+  // v2.12 모드별 종목 목록: slots는 slotsMode 모드의 목록, 다른 모드 목록은 parked에 보관
+  if (raw.slotsMode === 'paper' || raw.slotsMode === 'live') out.slotsMode = raw.slotsMode;
+  const pk = raw.parked;
+  if (out.slotsMode && pk && typeof pk === 'object' && (pk.mode === 'paper' || pk.mode === 'live') && pk.mode !== out.slotsMode) {
+    const ps = [];
+    const pseen = new Set();
+    for (const x of Array.isArray(pk.slots) ? pk.slots : []) {
+      const n = normalizeSlot(x);
+      if (pseen.has(n.id) || ps.length >= MAX_SLOTS_SERVER) continue;
+      pseen.add(n.id);
+      ps.push(n);
+    }
+    if (ps.length) {
+      out.parked = { mode: pk.mode, slots: ps, selectedSlotId: ps.some((x) => x.id === pk.selectedSlotId) ? pk.selectedSlotId : ps[0].id };
+      const pMax = ps.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0);
+      out.nextSlotNo = Math.max(out.nextSlotNo, pMax + 1);
+    }
+  }
   return out;
+}
+
+/**
+ * v2.12 모드별 종목 목록: settings.slots를 mode의 목록으로 맞춘다(다른 모드 목록은 settings.parked에 보관).
+ * - slotsMode가 없으면(예전 공용 목록) 지금 목록을 mode의 것으로 본다.
+ * - 처음 가는 모드는 그 모드에서 보유 중인 종목만 가져가고, 없으면 기본 종목 하나로 시작한다.
+ * states: { paper: {slotId: botState}, live: {...} } (보유 확인용)
+ * @returns {{ changed: boolean }}
+ */
+export function slotsForMode(settings, mode, states = {}) {
+  if (!settings || (mode !== 'paper' && mode !== 'live')) return { changed: false };
+  if (!settings.slotsMode) {
+    settings.slotsMode = mode;
+    return { changed: true };
+  }
+  if (settings.slotsMode === mode) return { changed: false };
+  const cur = { mode: settings.slotsMode, slots: settings.slots, selectedSlotId: settings.selectedSlotId };
+  let next = settings.parked && settings.parked.mode === mode ? settings.parked : null;
+  if (!next) {
+    // 예전 공용 목록에서 처음 넘어갈 때: 그 모드에서 보유 중인 종목은 옮겨 간다(지금 모드에서도 보유면 양쪽에 둔다)
+    const heldIn = (m, id) => !!states?.[m]?.[id]?.position;
+    const held = settings.slots.filter((s) => heldIn(mode, s.id));
+    next = { mode, slots: held.map((s) => structuredClone(s)), selectedSlotId: held[0]?.id || null };
+    cur.slots = settings.slots.filter((s) => !heldIn(mode, s.id) || heldIn(cur.mode, s.id));
+    if (!cur.slots.some((s) => s.id === cur.selectedSlotId)) cur.selectedSlotId = cur.slots[0]?.id || null;
+  }
+  settings.slots = next.slots;
+  settings.selectedSlotId = next.selectedSlotId;
+  settings.slotsMode = mode;
+  settings.parked = cur;
+  if (!settings.slots.length) {
+    const r = addSlot(settings, { max: Infinity });
+    if (r.ok) settings.selectedSlotId = r.slot.id;
+  }
+  if (!settings.slots.some((s) => s.id === settings.selectedSlotId)) settings.selectedSlotId = settings.slots[0]?.id || null;
+  return { changed: true };
 }
 
 // v2.5 슬롯 안전장치 손절·익절(%): 0.1~50, 소수 둘째 자리까지(조정 매수 매개변수와 같은 규칙)

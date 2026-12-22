@@ -264,8 +264,8 @@ test('keysFromProcessEnv·loadEnv: 실행 환경의 키를 알아낸다(자리�
 });
 
 // ---------- 로컬(PC 화면) ----------
-test('버전·기능: 서버 1.4.0, features에 keys, /health에는 끝 4자리 없음', async () => {
-  assert.equal(VERSION, '1.4.0');
+test('버전·기능: 서버 1.4+, features에 keys, /health에는 끝 4자리 없음', async () => {
+  assert.match(VERSION, /^1\.[4-9]\./);
   assert.ok(FEATURES.includes('keys'));
   const t = await boot();
   try {

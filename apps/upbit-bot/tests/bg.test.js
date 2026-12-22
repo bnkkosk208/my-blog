@@ -627,3 +627,36 @@ test('서버 실행 종목 수: API로 10개까지 추가·11번째 거부, impo
     await t.close();
   }
 });
+
+test('v2.12 모드별 종목 목록(서버): 실거래로 바꾸면 새 목록, 모의로 돌아오면 원래 목록 · 옛 모드 목록 PUT은 409', async () => {
+  FakeWS.all = [];
+  const t = await bootServer({ keys: true, dryRun: true });
+  try {
+    const s2 = browserSettings();
+    addSlot(s2, { market: 'KRW-ETH', max: 10 });
+    const imp = await t.call('POST', '/api/engine/import', { mode: 'paper', settings2: s2, resume: [] });
+    assert.equal(imp.status, 200, JSON.stringify(imp.body));
+    let st = await t.call('GET', '/api/engine/state');
+    assert.deepEqual(st.body.settings2.slots.map((s) => s.market), ['KRW-BTC', 'KRW-ETH']);
+    assert.equal(st.body.settings2.slotsMode, 'paper');
+    const paperIds = st.body.settings2.slots.map((s) => s.id);
+    const stale = structuredClone(st.body.settings2);
+    let r = await t.call('POST', '/api/engine/mode', { mode: 'live', confirmPhrase: '실거래 시작' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    st = await t.call('GET', '/api/engine/state');
+    assert.equal(st.body.settings2.slotsMode, 'live');
+    assert.equal(st.body.settings2.slots.length, 1, '실거래는 기본 종목 하나로 시작');
+    assert.ok(!paperIds.includes(st.body.settings2.slots[0].id), '새 ID');
+    assert.deepEqual(st.body.settings2.parked.slots.map((s) => s.id), paperIds);
+    r = await t.call('PUT', '/api/engine/settings', { settings2: stale });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.code, 'mode_changed');
+    r = await t.call('POST', '/api/engine/mode', { mode: 'paper' });
+    assert.equal(r.status, 200);
+    st = await t.call('GET', '/api/engine/state');
+    assert.deepEqual(st.body.settings2.slots.map((s) => s.id), paperIds, '모의 목록 복원');
+    assert.equal(st.body.settings2.parked.mode, 'live');
+  } finally {
+    await t.close();
+  }
+});
