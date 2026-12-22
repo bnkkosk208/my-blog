@@ -5,16 +5,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadEnv, setEnvValue, removeEnvKey } from './env.js';
+import { loadEnv, setEnvValue, removeEnvKey, setUpbitKeys, clearUpbitKeys, keysFromProcessEnv, UPBIT_KEY_RE } from './env.js';
 import { buildQuery, makeJwt, decodeJwtUnsigned } from './upbit-auth.js';
 import { createLedger, toUnits, fromUnits } from './ledger.js';
 import { createKakao, sanitizeText, ID_RE as NOTIFY_ID_RE } from './kakao.js';
-import { createEngineHost } from './engine-host.js';
+import { createEngineHost, remoteGate } from './engine-host.js';
 import { createRemoteAuth, hashPin, weakPin, PIN_RE, deviceCookie, clearDeviceCookie, cleanDeviceName } from './devices.js';
 
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 // v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속) · v2.8 remote: 휴대폰·외부에서 접속(Tailscale serve)
-export const FEATURES = ['notify', 'engine', 'remote'];
+// v2.10 keys: 화면(설정 › 업비트 키)에서 업비트 키 넣기·바꾸기·지우기(쓰기 전용)
+export const FEATURES = ['notify', 'engine', 'remote', 'keys'];
 // 공식 문서 확인 필요(spec 11장 5번): 미체결 조회 경로, 주문 엔드포인트
 const UPBIT_API = 'https://api.upbit.com';
 const OPEN_ORDERS_PATH = '/v1/orders/open';
@@ -29,6 +30,27 @@ const REQUEST_ID_MS = 30 * 1000;
 const UPSTREAM_TIMEOUT_MS = 10000;
 const TOKEN_MAX_FAIL = 5;
 const TOKEN_LOCK_MS = 60 * 1000;
+// v2.10 화면 키 입력: 본문 1KB, 10분에 5번(채널별)
+const KEYS_MAX_BODY = 1024;
+const KEYS_RATE_MAX = 5;
+const KEYS_RATE_MS = 10 * 60 * 1000;
+// 업비트 오류 이름 → 이유(공식 문서 확인 필요)
+const KEY_ERR_REASON = {
+  invalid_access_key: 'invalid_key',
+  jwt_verification: 'invalid_key',
+  invalid_query_payload: 'invalid_key',
+  no_authorization_ip: 'ip_not_allowed',
+  expired_access_key: 'expired',
+  out_of_scope: 'no_permission'
+};
+const KEY_REASON_MSG = {
+  invalid_key: '키가 맞지 않아요. 복사할 때 빠진 글자가 없는지 확인하세요. Access와 Secret이 바뀌어 들어가지 않았는지도 보세요.',
+  ip_not_allowed: '업비트에 등록한 허용 IP가 이 서버 주소와 달라요. 업비트 Open API 관리에서 허용 IP를 서버 고정 IP(Lightsail › 네트워킹)로 바꾸세요. PC에서 돌리면 PC의 공인 IP입니다.',
+  expired: '만료된 키예요. 업비트에서 새로 발급하세요.',
+  no_permission: '"자산조회" 권한이 없어요. 키를 만들 때 자산조회·주문하기를 체크하세요(출금은 절대 체크하지 마세요).',
+  unknown: '업비트가 키를 받아 주지 않았어요. 키·권한·허용 IP를 확인하세요.'
+};
+const CLOCK_HINT = ' 서버 시간이 크게 틀리면 인증이 실패할 수 있어요(서버 시계를 맞추세요).';
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(SERVER_DIR, '..');
@@ -148,15 +170,22 @@ export function htmlCsp(html) {
   return csp;
 }
 
-export function loadConfig(env) {
+/**
+ * @param {object} env loadEnv 결과(.env + 실행 환경)
+ * @param {{processEnv?: object}} [o] 실행 환경(process.env). 여기에 업비트 키가 있으면 keySource='env'(화면에서 못 바꿈)
+ */
+export function loadConfig(env, { processEnv = process.env } = {}) {
   const port = Number(env.PORT) || 8787;
+  const keyConfigured = !isPlaceholder(env.UPBIT_ACCESS_KEY) && !isPlaceholder(env.UPBIT_SECRET_KEY);
   return {
     remote: loadRemoteConfig(env),
     port,
     dryRun: String(env.DRY_RUN ?? 'true').toLowerCase() !== 'false',
     accessKey: env.UPBIT_ACCESS_KEY || '',
     secretKey: env.UPBIT_SECRET_KEY || '',
-    keyConfigured: !isPlaceholder(env.UPBIT_ACCESS_KEY) && !isPlaceholder(env.UPBIT_SECRET_KEY),
+    keyConfigured,
+    // v2.10 키가 어디서 왔는지: 'env'(실행 환경 — .env를 고쳐도 무시됨) / 'file'(.env) / 'none'
+    keySource: keysFromProcessEnv(processEnv) ? 'env' : keyConfigured ? 'file' : 'none',
     maxOrderKrw: Number(env.MAX_ORDER_KRW) || 50000,
     dailyMaxOrders: Number(env.DAILY_MAX_ORDERS) || 10,
     allowedMarkets: String(env.ALLOWED_MARKETS || 'KRW-BTC').split(',').map((s) => s.trim()).filter(Boolean),
@@ -209,7 +238,9 @@ export function createApp(config, {
   kakaoImpl = null,
   // v2.8 원격 접속(기본: 장부와 같은 폴더)
   devicesFile = path.join(path.dirname(ledgerFile), 'devices.json'),
-  auditFile = path.join(path.dirname(ledgerFile), 'remote-audit.log')
+  auditFile = path.join(path.dirname(ledgerFile), 'remote-audit.log'),
+  // v2.10 화면에서 넣은 업비트 키를 쓰는 파일
+  envFile = path.join(SERVER_DIR, '.env')
 } = {}) {
   const hosts = new Set([`127.0.0.1:${config.port}`, `localhost:${config.port}`]);
   const sameOrigins = new Set([...hosts].map((h) => `http://${h}`));
@@ -237,6 +268,7 @@ export function createApp(config, {
   // v2.5 서버 엔진. 루프백 주문은 X-Engine-Key(서버 시작 때 무작위, 메모리에만)로 서버 엔진 요청임을 알린다
   const engineKey = crypto.randomBytes(24).toString('base64url');
   const engineKeyDigest = digest(engineKey);
+  const serverInfo = { keyConfigured: config.keyConfigured, allowedMarkets: config.allowedMarkets, dryRun: config.dryRun };
   const engine = createEngineHost({
     file: engineFile,
     fetchImpl: publicFetch,
@@ -245,7 +277,8 @@ export function createApp(config, {
     getLiveBase: () => `http://127.0.0.1:${config.port}`,
     localToken: config.localToken,
     engineKey,
-    serverInfo: { keyConfigured: config.keyConfigured, allowedMarkets: config.allowedMarkets, dryRun: config.dryRun },
+    // 복사본이 아니라 같은 객체 — v2.10 화면에서 키를 바꾸면 keyConfigured를 여기서 함께 고친다
+    serverInfo,
     now,
     log,
     tickMs: engineTickMs,
@@ -501,6 +534,8 @@ export function createApp(config, {
     if (url.pathname.startsWith('/api/remote/')) return handleRemoteLocal(req, res, url);
     // v2.5 서버 엔진: 키가 없어도(모의) 쓸 수 있도록 키 검사보다 앞에서. 같은 출처(localhost 화면)에서만
     if (url.pathname.startsWith('/api/engine/')) return handleEngine(req, res, url);
+    // v2.10 업비트 키 입력: 키가 없을 때 넣는 기능이라 키 검사보다 앞에서. 같은 출처(localhost 화면)에서만
+    if (url.pathname === '/api/keys' || url.pathname.startsWith('/api/keys/')) return handleKeys(req, res, url, { channel: 'local' });
     // v2.4 카톡 알림: 업비트 키가 없어도(모의투자) 쓸 수 있도록 키 검사보다 앞에서 처리
     if (url.pathname.startsWith('/api/notify/')) return handleNotify(req, res, route, cors);
     if (!config.keyConfigured) return fail(res, 503, 'key_not_configured', '.env에 API 키가 설정되지 않았습니다', cors);
@@ -771,6 +806,8 @@ export function createApp(config, {
       return handleNotify(req, res, route, {});
     }
     if (url.pathname.startsWith('/api/engine/')) return handleEngine(req, res, url, ctx);
+    // v2.10 업비트 키(spec-remote §4.4의 유일한 예외: 키 두 줄만, PIN 필수)
+    if (url.pathname === '/api/keys' || url.pathname.startsWith('/api/keys/')) return handleKeys(req, res, url, ctx);
     // 그 밖(직접 주문·주문 취소·주문 가능 조회·미체결·카카오 연결·알림 전송·등록 시작·모두 해제 등)은 원격에서 막는다
     remoteAuth.audit({ device: device.name, login, action: route, result: 'remote_forbidden' });
     return fail(res, 403, 'remote_forbidden', '이 기능은 PC 화면(http://localhost)에서만 쓸 수 있어요');
@@ -818,6 +855,246 @@ export function createApp(config, {
       return send(res, 200, { ok: true, removed: n });
     }
     return fail(res, 404, 'not_found', '없는 API입니다');
+  }
+
+  // ---------- v2.10 화면에서 업비트 키 넣기(쓰기 전용) ----------
+  // 키 원문은 어떤 응답·로그·감사 로그·알림에도 넣지 않는다. 상태 API만 Access 끝 4자리를 알려 준다
+  const keyState = { lastCheck: null, changedAt: null, changedBy: '' };
+  const keyAttempts = new Map(); // 'local:write' 등 → 시도 시각들
+  let keyTail = Promise.resolve();
+  const keyLock = (fn) => {
+    const run = keyTail.then(fn, fn);
+    keyTail = run.catch(() => {});
+    return run;
+  };
+
+  function takeKeyAttempt(bucket) {
+    const t = now();
+    const list = (keyAttempts.get(bucket) || []).filter((x) => t - x < KEYS_RATE_MS);
+    if (list.length >= KEYS_RATE_MAX) {
+      keyAttempts.set(bucket, list);
+      return false;
+    }
+    list.push(t);
+    keyAttempts.set(bucket, list);
+    return true;
+  }
+
+  /** 새 키(또는 지금 키)로 업비트에 조회만 해 본다: /v1/api_keys(키·허용 IP·만료일) → /v1/accounts(자산조회 권한) */
+  async function verifyKeys(keys) {
+    const call = async (p) => {
+      let r;
+      try {
+        const jwt = makeJwt({ accessKey: keys.accessKey, secretKey: keys.secretKey });
+        r = await fetchImpl(`${UPBIT_API}${p}`, { headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/json' }, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
+      } catch (e) {
+        return { net: true };
+      }
+      let data = null;
+      try { data = await r.json(); } catch (e) { data = null; }
+      return { ok: r.ok, status: r.status, data, name: typeof data?.error?.name === 'string' ? data.error.name : '' };
+    };
+    const reject = (a) => {
+      if (a.net || a.status === 429 || a.status >= 500) return { ok: false, code: 'upbit_unreachable' };
+      const reason = KEY_ERR_REASON[a.name] || 'unknown';
+      return { ok: false, code: 'upbit_rejected', reason, clock: a.name === 'jwt_verification' };
+    };
+    const a = await call(API_KEYS_PATH);
+    if (!a.ok) return reject(a);
+    const mine = (Array.isArray(a.data) ? a.data : []).find((k) => k && k.access_key === keys.accessKey);
+    const expireAt = mine && typeof mine.expire_at === 'string' ? mine.expire_at : null;
+    if (expireAt && Date.parse(expireAt) < now()) return { ok: false, code: 'upbit_rejected', reason: 'expired' };
+    const b = await call('/v1/accounts');
+    if (!b.ok) return reject(b);
+    return { ok: true, code: 'ok', expireAt };
+  }
+
+  function keyFail(res, v) {
+    if (v.code === 'upbit_unreachable') {
+      return send(res, 502, { ok: false, status: 502, code: 'upbit_unreachable', message: '업비트에 연결하지 못해 확인을 못 했어요. 잠시 뒤 다시 하거나 [확인 없이 저장]을 누르세요.' });
+    }
+    const message = KEY_REASON_MSG[v.reason] + (v.clock ? CLOCK_HINT : '');
+    return send(res, 422, { ok: false, status: 422, code: 'upbit_rejected', reason: v.reason, message });
+  }
+
+  function keyBlockedReason(ctx) {
+    if (config.keySource === 'env') return '서버 실행 설정(환경변수)에 키가 들어 있어 화면에서 바꿀 수 없어요. 서버 관리자가 실행 설정에서 키를 빼야 해요.';
+    if (ctx.channel === 'remote' && !remoteAuth.pinConfigured) return '원격 PIN이 없어 휴대폰에서는 키를 넣을 수 없어요. 서버의 upbit 메뉴나 .env로 PIN을 먼저 정하세요.';
+    if (engine.runningLive) return '실거래 봇이 돌고 있어요. 먼저 [모두 정지] 하세요.';
+    return '';
+  }
+
+  function keyStatus(ctx) {
+    const blocked = keyBlockedReason(ctx);
+    return {
+      ok: true,
+      configured: !!config.keyConfigured,
+      accessTail: config.keyConfigured ? String(config.accessKey).slice(-4) : '',
+      source: config.keySource || (config.keyConfigured ? 'file' : 'none'),
+      expireAt: config.keyExpireAt || null,
+      lastCheck: keyState.lastCheck,
+      changedAt: keyState.changedAt,
+      changedBy: keyState.changedBy,
+      canEdit: !blocked,
+      blockedReason: blocked,
+      pinRequired: ctx.channel === 'remote' || remoteAuth.pinConfigured
+    };
+  }
+
+  /** 원격은 PIN 필수, 로컬은 PIN이 설정돼 있으면 PIN(K1). PIN 확인·잠금은 원격과 같은 카운터 */
+  function keyPinGate(ctx, body) {
+    if (ctx.channel !== 'remote' && !remoteAuth.pinConfigured) return null;
+    const pinCtx = {
+      channel: 'remote',
+      pinConfigured: remoteAuth.pinConfigured,
+      checkPin: (pin) => remoteAuth.checkPin(pin),
+      onPinLocked: ctx.onPinLocked || (() => {
+        remoteAuth.audit({ channel: 'local', action: 'pin_lock', result: 'locked' });
+        log('경고: PC 화면에서 PIN을 5번 틀려 위험 동작을 30분간 잠갔습니다');
+        engine.notifyText(`local:pinlock:${now()}`, '⚠ PC 화면에서 PIN을 5번 틀려 키 변경·원격 위험 동작을 30분간 잠갔어요');
+      })
+    };
+    return remoteGate(pinCtx, body, { pin: true });
+  }
+
+  function keyWho(ctx) {
+    return ctx.channel === 'remote' ? { tag: `remote:${ctx.device?.name || '휴대폰'}`, label: `📱 ${ctx.device?.name || '휴대폰'}` } : { tag: 'PC', label: '💻 PC' };
+  }
+
+  function keyAudit(ctx, action, result) {
+    remoteAuth.audit({ channel: ctx.channel === 'remote' ? 'remote' : 'local', device: ctx.device?.name || '', login: ctx.login || '', action, result });
+  }
+
+  function liveHoldingWarning() {
+    const live = ledger.snapshot().live || {};
+    const holds = Object.values(live).some((q) => q === '알 수 없음' || Number(q) > 0);
+    return holds ? ['실거래 보유 장부가 있어요. 같은 업비트 계정의 키가 아니면 봇이 그 코인을 팔 수 없어요.'] : [];
+  }
+
+  async function handleKeys(req, res, url, ctx) {
+    const route = `${req.method} ${url.pathname}`;
+    const remote = ctx.channel === 'remote';
+    // 로컬 채널: 블로그(Pages) 출처 CORS는 받지 않는다 — 같은 출처(localhost 화면)나 Origin 없는 요청만
+    if (!remote && req.headers.origin && !sameOrigins.has(req.headers.origin)) return fail(res, 403, 'bad_origin', '업비트 키는 이 서버의 화면에서만 넣을 수 있어요');
+    // 키는 본문으로만(주소는 로그에 남을 수 있다)
+    if (url.search) return fail(res, 400, 'key_in_query', '주소에 값을 넣지 마세요(본문으로만 받아요)');
+    if (route === 'GET /api/keys/status') return send(res, 200, keyStatus(ctx));
+    const isSave = route === 'POST /api/keys';
+    const isDelete = route === 'DELETE /api/keys';
+    const isCheck = route === 'POST /api/keys/check';
+    if (!isSave && !isDelete && !isCheck) return fail(res, 404, 'not_found', '없는 API입니다');
+    const action = isSave ? 'keys_set' : isDelete ? 'keys_delete' : 'keys_check';
+    if (!takeKeyAttempt(`${ctx.channel}:${isCheck ? 'check' : 'write'}`)) {
+      keyAudit(ctx, action, 'key_rate_limited');
+      return fail(res, 429, 'key_rate_limited', '키 저장 시도가 너무 많아요. 10분 뒤에 다시 하세요');
+    }
+    let body = {};
+    const len = Number(req.headers['content-length'] || 0);
+    if (len > 0 || req.headers['transfer-encoding'] !== undefined) {
+      if (!String(req.headers['content-type'] || '').startsWith('application/json')) return fail(res, 415, 'validation_error', 'Content-Type: application/json만 허용합니다');
+      try {
+        body = JSON.parse(await readBody(req, KEYS_MAX_BODY));
+      } catch (e) {
+        if (e.status === 413) return fail(res, 413, 'validation_error', '요청 본문이 너무 커요(1KB)');
+        return fail(res, 400, 'validation_error', 'JSON 형식 오류');
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) body = {};
+    }
+    if (isCheck) {
+      return keyLock(async () => {
+        if (!config.keyConfigured) return fail(res, 409, 'key_not_configured', '저장된 업비트 키가 없어요');
+        const v = await verifyKeys({ accessKey: config.accessKey, secretKey: config.secretKey });
+        const code = v.ok ? 'ok' : v.code === 'upbit_unreachable' ? 'upbit_unreachable' : v.reason;
+        keyState.lastCheck = { ok: v.ok, code, at: now() };
+        if (v.ok && v.expireAt) config.keyExpireAt = v.expireAt;
+        keyAudit(ctx, action, code);
+        if (!v.ok) return keyFail(res, v);
+        return send(res, 200, { ok: true, check: keyState.lastCheck, expireAt: config.keyExpireAt || null });
+      });
+    }
+    return keyLock(async () => {
+      const done = (result) => keyAudit(ctx, action, result);
+      if (config.keySource === 'env') {
+        done('key_from_env');
+        return fail(res, 409, 'key_from_env', '서버 실행 설정(환경변수)에 키가 박혀 있어 화면에서 바꿀 수 없어요');
+      }
+      const g = keyPinGate(ctx, body);
+      if (g) {
+        done(g.body.code);
+        return send(res, g.status, g.body);
+      }
+      let access = '';
+      let secret = '';
+      if (isSave) {
+        access = typeof body.accessKey === 'string' ? body.accessKey.trim() : '';
+        secret = typeof body.secretKey === 'string' ? body.secretKey.trim() : '';
+        const bad = (field, message) => {
+          done('key_format');
+          return send(res, 400, { ok: false, status: 400, code: 'key_format', field, message });
+        };
+        if (!UPBIT_KEY_RE.test(access)) return bad('access', access ? 'Access Key는 영문·숫자 20~100자예요(공백·기호 없이)' : 'Access Key를 넣어 주세요');
+        if (!UPBIT_KEY_RE.test(secret)) return bad('secret', secret ? 'Secret Key는 영문·숫자 20~100자예요(공백·기호 없이)' : 'Secret Key를 넣어 주세요');
+        if (access === secret) return bad('secret', '두 칸에 같은 값을 넣었어요');
+      }
+      if (engine.runningLive) {
+        done('live_running');
+        return fail(res, 409, 'live_running', '실거래 봇이 돌고 있어요. 먼저 [모두 정지] 하세요');
+      }
+      const who = keyWho(ctx);
+      if (isDelete) {
+        try {
+          clearUpbitKeys(envFile);
+        } catch (e) {
+          done('env_write_failed');
+          log(`경고: .env에 업비트 키를 지우지 못했습니다(${e && e.code ? e.code : 'error'})`);
+          return fail(res, 500, 'env_write_failed', '.env에 쓰지 못했어요(이전 키 그대로)');
+        }
+        config.accessKey = '';
+        config.secretKey = '';
+        config.keyConfigured = false;
+        config.keyExpireAt = null;
+        config.keySource = 'none';
+        serverInfo.keyConfigured = false;
+        engine.disarm();
+        Object.assign(keyState, { lastCheck: null, changedAt: now(), changedBy: who.tag });
+        done('ok');
+        log(`업비트 키를 지웠습니다(${who.tag})`);
+        engine.notifyText(`keys:delete:${now()}`, `🔑 업비트 키를 지웠어요(${who.label}). 유출이 걱정되면 업비트 › Open API 관리에서도 키를 삭제하세요`);
+        return send(res, 200, { ok: true, configured: false });
+      }
+      let v = await verifyKeys({ accessKey: access, secretKey: secret });
+      if (!v.ok && !(v.code === 'upbit_unreachable' && body.force === true)) {
+        done(v.code === 'upbit_unreachable' ? v.code : v.reason);
+        return keyFail(res, v);
+      }
+      // 확인하는 동안 실거래가 시작됐을 수 있다
+      if (engine.runningLive) {
+        done('live_running');
+        return fail(res, 409, 'live_running', '실거래 봇이 돌고 있어요. 먼저 [모두 정지] 하세요');
+      }
+      try {
+        setUpbitKeys(envFile, access, secret);
+      } catch (e) {
+        done('env_write_failed');
+        log(`경고: .env에 업비트 키를 쓰지 못했습니다(${e && e.code ? e.code : 'error'})`);
+        return fail(res, 500, 'env_write_failed', '.env에 쓰지 못했어요(이전 키 그대로)');
+      }
+      config.accessKey = access;
+      config.secretKey = secret;
+      config.keyConfigured = true;
+      config.keySource = 'file';
+      config.keyExpireAt = v.ok ? v.expireAt : null;
+      serverInfo.keyConfigured = true;
+      engine.disarm();
+      const check = { ok: !!v.ok, code: v.ok ? 'ok' : 'unchecked', at: now() };
+      Object.assign(keyState, { lastCheck: check, changedAt: now(), changedBy: who.tag });
+      access = '';
+      secret = '';
+      done(v.ok ? 'ok' : 'ok_unchecked');
+      log(`업비트 키를 바꿨습니다(${who.tag}${v.ok ? '' : ' · 업비트 확인 없이 저장'})`);
+      engine.notifyText(`keys:set:${now()}`, `🔑 업비트 키가 바뀌었어요(${who.label}). 본인이 아니면 업비트 › Open API 관리에서 키를 삭제하세요`);
+      return send(res, 200, { ok: true, configured: true, expireAt: config.keyExpireAt || null, check, warnings: liveHoldingWarning() });
+    });
   }
 
   // 결과 코드 → HTTP 상태. 카카오 쪽 실패도 브라우저 큐가 retryable로 판단하도록 본문에 담는다
@@ -971,6 +1248,7 @@ export function createApp(config, {
   }
   server.engine = engine;
   server.remoteAuth = remoteAuth;
+  server.serverInfo = serverInfo;
   server.on('close', () => engine.shutdown());
   return server;
 }
@@ -1067,6 +1345,8 @@ export function start() {
     }
     console.log(`DRY_RUN: ${config.dryRun ? 'true (업비트로 주문을 보내지 않음)' : 'false (실제 주문!)'}`);
     console.log(`API 키 설정: ${config.keyConfigured ? '예' : '아니오'} · 허용 마켓: ${config.allowedMarkets.join(', ')} · 1회 최대 ${config.maxOrderKrw}원 · 하루 ${config.dailyMaxOrders}회`);
+    if (config.keySource === 'env') console.log('경고: 업비트 키가 서버 실행 환경(환경변수)에 들어 있어 .env·화면(설정 › 업비트 키)으로 바꿔도 무시됩니다. 실행 설정(systemd Environment= 등)에서 키를 빼세요');
+    else console.log('업비트 키는 화면(설정 › 업비트 키)에서도 넣고 바꿀 수 있어요(서버 재시작 불필요)');
     if (config.pagesOrigin) console.log(`추가 허용 출처: ${config.pagesOrigin}`);
     if (config.kakaoRestKey && config.kakaoClientSecret) console.log(`카카오톡 알림: 키 설정됨 · 리다이렉트 ${config.kakaoRedirectUri} · 하루 최대 ${config.notifyDailyMax}건`);
     for (const w of config.remote.warnings) console.log(`경고: ${w}`);

@@ -143,8 +143,11 @@ test('탭 2개(로그·설정, v2.6 봇 탭 제거), 백테스트는 설정 패�
   assert.deepEqual(tabs, ['tab-log', 'tab-settings']);
   assert.ok(!html.includes('panel-backtest'));
   const settings = html.slice(html.indexOf('id="panel-settings"'));
-  const firstChild = settings.slice(settings.indexOf('>') + 1).trim();
-  assert.ok(firstChild.startsWith('<details class="bt-section" id="bt-section">'), '설정 탭 맨 위가 백테스트 접기');
+  // v2.10: 서버 화면에서만 보이는 "업비트 키"(처음엔 hidden)가 맨 위, 그다음 백테스트 접기
+  const firstChild = settings.slice(settings.indexOf('>') + 1).replace(/^\s*<!--[\s\S]*?-->/, '').trim();
+  assert.ok(firstChild.startsWith('<details class="set-sec" id="sec-keys" hidden>'), '설정 탭 맨 위가 업비트 키(숨김 시작)');
+  const afterKeys = firstChild.slice(firstChild.indexOf('</details>') + '</details>'.length).trim();
+  assert.ok(afterKeys.startsWith('<details class="bt-section" id="bt-section">'), '그다음이 백테스트 접기');
   assert.ok(!/<details[^>]*id="bt-section"[^>]*\bopen\b/.test(html), '처음엔 닫힘');
   for (const id of ['backtest-btn', 'backtest-error', 'backtest-result', 'bt-slot-name']) assert.ok(settings.includes(`id="${id}"`), id);
   assert.ok(settings.includes('id="run-where"'));

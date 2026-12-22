@@ -16,38 +16,39 @@
       // 저장소 접근 불가 시 시스템 설정만 따른다
     }
   </script>
-  <link rel="stylesheet" href="./style.css?v=2.9.4">
+  <link rel="stylesheet" href="./style.css?v=2.10.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=2.9.4",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.9.4",
-    "./lib/bot.js": "./lib/bot.js?v=2.9.4",
-    "./lib/brokers.js": "./lib/brokers.js?v=2.9.4",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.9.4",
-    "./lib/candles.js": "./lib/candles.js?v=2.9.4",
-    "./lib/indicators.js": "./lib/indicators.js?v=2.9.4",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=2.9.4",
-    "./lib/notify-format.js": "./lib/notify-format.js?v=2.9.4",
-    "./lib/slots.js": "./lib/slots.js?v=2.9.4",
-    "./lib/store.js": "./lib/store.js?v=2.9.4",
-    "./lib/strategies.js": "./lib/strategies.js?v=2.9.4",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.9.4",
-    "./ui/board.js": "./ui/board.js?v=2.9.4",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=2.9.4",
-    "./ui/manual-buy.js": "./ui/manual-buy.js?v=2.9.4",
-    "./ui/notify.js": "./ui/notify.js?v=2.9.4",
-    "./ui/points.js": "./ui/points.js?v=2.9.4",
-    "./ui/remote-access.js": "./ui/remote-access.js?v=2.9.4",
-    "./ui/remote.js": "./ui/remote.js?v=2.9.4",
-    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=2.9.4",
-    "./ui/slots.js": "./ui/slots.js?v=2.9.4",
-    "./ui/views.js": "./ui/views.js?v=2.9.4"
+    "./lib/backtest.js": "./lib/backtest.js?v=2.10.0",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.10.0",
+    "./lib/bot.js": "./lib/bot.js?v=2.10.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=2.10.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.10.0",
+    "./lib/candles.js": "./lib/candles.js?v=2.10.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=2.10.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=2.10.0",
+    "./lib/notify-format.js": "./lib/notify-format.js?v=2.10.0",
+    "./lib/slots.js": "./lib/slots.js?v=2.10.0",
+    "./lib/store.js": "./lib/store.js?v=2.10.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=2.10.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.10.0",
+    "./ui/board.js": "./ui/board.js?v=2.10.0",
+    "./ui/keys.js": "./ui/keys.js?v=2.10.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=2.10.0",
+    "./ui/manual-buy.js": "./ui/manual-buy.js?v=2.10.0",
+    "./ui/notify.js": "./ui/notify.js?v=2.10.0",
+    "./ui/points.js": "./ui/points.js?v=2.10.0",
+    "./ui/remote-access.js": "./ui/remote-access.js?v=2.10.0",
+    "./ui/remote.js": "./ui/remote.js?v=2.10.0",
+    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=2.10.0",
+    "./ui/slots.js": "./ui/slots.js?v=2.10.0",
+    "./ui/views.js": "./ui/views.js?v=2.10.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=2.9.4"></script>
+  <script type="module" src="./main.js?v=2.10.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -119,6 +120,7 @@
           </div>
         </div>
       </div>
+      <p class="small keys-cta" id="keys-cta" hidden><button type="button" class="link-btn" id="keys-cta-btn">업비트 키 넣기 →</button> <span class="muted">실거래에 필요해요</span></p>
       <p class="muted small" id="start-progress" role="status"></p>
       <div class="acct-detail" id="acct-detail" hidden>
         <div id="account-summary"></div>
@@ -176,6 +178,47 @@
       </div>
 
       <div role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden>
+        <!-- v2.10 업비트 키(쓰기 전용): 서버 화면(PC localhost·휴대폰 원격)에서만 보임. form으로 감싸지 않음(비밀번호 저장 제안 줄이기) -->
+        <details class="set-sec" id="sec-keys" hidden>
+        <summary>업비트 키</summary>
+        <p class="notify-status off" id="keys-status" role="status">○ 확인 중</p>
+        <ul class="keys-notes small muted">
+          <li>업비트 키를 만들 때 <strong>자산조회·주문하기만</strong> 체크하고 <strong>출금은 절대 체크하지 마세요.</strong></li>
+          <li>허용 IP에는 <strong>이 서버의 고정 IP</strong>만 넣으세요(PC에서 돌리면 PC 공인 IP).</li>
+          <li>키를 <strong>카톡·문자·채팅에 붙여 넣지 마세요.</strong> 업비트 화면에서 복사해 여기에 바로 붙여 넣으세요.</li>
+          <li>저장한 키는 다시 볼 수 없어요. 잊어버리면 업비트에서 새로 만드세요.</li>
+        </ul>
+        <p class="small warn-text" id="keys-pin-note" hidden>원격 PIN이 없어 휴대폰에서는 키를 넣을 수 없어요. 서버의 <code>upbit</code> 메뉴나 <code>.env</code>로 PIN을 먼저 정하세요.</p>
+        <div class="keys-form" id="keys-form" hidden>
+          <label class="field">
+            <span class="field-label">Access Key</span>
+            <span class="key-row">
+              <input class="input" id="key-access" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="next" maxlength="100" data-lpignore="true" data-1p-ignore placeholder="붙여 넣기">
+              <button type="button" class="btn small key-peek" id="key-access-peek" aria-label="Access Key 보기(누르는 동안)">보기</button>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field-label">Secret Key</span>
+            <span class="key-row">
+              <input class="input" id="key-secret" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="done" maxlength="100" data-lpignore="true" data-1p-ignore placeholder="붙여 넣기">
+              <button type="button" class="btn small key-peek" id="key-secret-peek" aria-label="Secret Key 보기(누르는 동안)">보기</button>
+            </span>
+          </label>
+          <div class="bot-buttons keys-buttons">
+            <button type="button" class="btn primary" id="keys-save-btn">확인하고 저장</button>
+            <button type="button" class="btn" id="keys-cancel-btn">취소</button>
+          </div>
+        </div>
+        <div class="bot-buttons keys-buttons">
+          <button type="button" class="btn primary" id="keys-open-btn">키 넣기</button>
+        </div>
+        <p class="small notify-msg" id="keys-msg" role="status"></p>
+        <div class="bot-buttons keys-sub">
+          <button type="button" class="btn small" id="keys-check-btn">다시 확인</button>
+          <button type="button" class="btn small danger" id="keys-delete-btn">키 지우기</button>
+        </div>
+        </details>
+
         <details class="bt-section" id="bt-section">
           <summary>백테스트 · <span id="bt-slot-name">-</span></summary>
           <p class="muted small">선택한 종목의 지금 설정으로 최근 일봉 200개를 시험해요. 과거 성과가 미래를 보장하지 않아요.</p>

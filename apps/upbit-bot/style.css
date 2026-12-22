@@ -741,3 +741,22 @@ body.is-remote .bar-actions { display: flex; gap: 8px; }
 @media (min-width: 600px) {
   body.is-remote .bar-actions .bar-run { display: none; }
 }
+
+/* ========== v2.10 설정 › 업비트 키(쓰기 전용) ========== */
+.keys-notes { margin: 6px 0 10px; padding-left: 1.2em; line-height: 1.5; }
+.keys-notes li { margin: 2px 0; }
+.warn-text { color: var(--warn); }
+.keys-form { display: grid; gap: 10px; margin: 0 0 8px; }
+.keys-form .field { display: grid; gap: 4px; }
+.key-row { display: flex; gap: 8px; align-items: stretch; }
+.key-row .input { flex: 1 1 auto; min-width: 0; min-height: 44px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.key-peek { flex: 0 0 auto; min-width: 56px; min-height: 44px; touch-action: none; user-select: none; -webkit-user-select: none; }
+.keys-buttons .btn { min-height: 44px; }
+.keys-sub { margin-top: 6px; }
+.keys-sub .btn { min-height: 44px; }
+.keys-cta { margin: 6px 0 0; }
+.keys-cta .link-btn { padding: 0; }
+@media (max-width: 600px) {
+  .keys-buttons { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .keys-buttons .btn { width: 100%; }
+}
