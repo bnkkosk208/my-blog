@@ -215,6 +215,25 @@ export function removeSlot(settings, id, states = {}) {
   return { ok: true, nextId: settings.selectedSlotId };
 }
 
+/**
+ * v2.11 모두 삭제: 두 모드 모두 미보유인 종목을 한꺼번에 지운다(실행 중이면 호출부가 먼저 정지).
+ * 보유 중인 종목은 남긴다. 다 지우면 종목이 0개가 되므로 기본 종목 하나를 새로 만든다.
+ * @returns {{ ok: boolean, error?: string, removed: string[], kept: string[], fresh: object|null, nextId?: string|null }}
+ */
+export function removeAllSlots(settings, states = {}) {
+  const removed = settings.slots.filter((s) => !heldIn(states, s.id)).map((s) => s.id);
+  const kept = settings.slots.filter((s) => heldIn(states, s.id)).map((s) => s.id);
+  if (!removed.length) return { ok: false, error: '지울 수 있는 종목이 없어요. 보유 중인 종목은 매도한 뒤 삭제하세요.', removed, kept, fresh: null };
+  settings.slots = settings.slots.filter((s) => kept.includes(s.id));
+  let fresh = null;
+  if (!settings.slots.length) {
+    const r = addSlot(settings, { max: Infinity });
+    fresh = r.ok ? r.slot : null;
+  }
+  if (!settings.slots.some((s) => s.id === settings.selectedSlotId)) settings.selectedSlotId = settings.slots[0]?.id || null;
+  return { ok: true, removed, kept, fresh, nextId: settings.selectedSlotId };
+}
+
 /** 마켓 변경 가능 여부: 정지 + 두 모드 모두 미보유 + 다른 슬롯과 중복 아님 */
 export function canChangeMarket(settings, id, market, states = {}) {
   const slot = settings.slots.find((s) => s.id === id);

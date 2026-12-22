@@ -11,7 +11,7 @@ import { BotManager } from './lib/bot-manager.js';
 import { createCandleCache } from './lib/candle-cache.js';
 import {
   MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, maxSlotsFor, canReturnToBrowser, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
-  addSlot, removeSlot, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY, normalizeSettings2
+  addSlot, removeSlot, removeAllSlots, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY, normalizeSettings2
 } from './lib/slots.js';
 import * as V from './ui/views.js';
 import { tradePoints, nearestPoint, cardPointLines, buyHitNote, dipPrevClose, dipPriceFromDrop, dipPriceCheck, startBaseCardText, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
@@ -25,7 +25,7 @@ import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remote
 import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.10.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.11.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -806,6 +806,47 @@ async function removeSlotAction() {
   requestAnimationFrame(() => document.querySelector(`#slot-list li[data-id="${r.nextId}"] .card-main`)?.focus());
 }
 
+// v2.11 모두 삭제: 미보유 종목 전부(실행 중이면 먼저 정지). 보유 종목은 남기고, 다 지우면 새 종목 하나
+async function removeAllSlotsAction() {
+  const plan = removeAllSlots(structuredClone(settings), allStates());
+  if (!plan.ok) {
+    await confirmDialog('모두 삭제', [plan.error], { cancel: false });
+    return;
+  }
+  const names = (ids) => ids.map((id) => settings.slots.find((s) => s.id === id)).filter(Boolean).map((s) => slotName(s)).join(', ');
+  const runningIds = plan.removed.filter((id) => engineOf(id)?.running);
+  const lines = [`${plan.removed.length}개 종목을 삭제합니다: ${names(plan.removed)}`];
+  if (runningIds.length) lines.push(`실행 중(대기)인 ${runningIds.length}개는 먼저 정지합니다.`);
+  if (plan.kept.length) lines.push(`보유 중인 ${plan.kept.length}개(${names(plan.kept)})는 남깁니다. 매도한 뒤 지울 수 있어요.`);
+  else lines.push('종목이 하나도 없으면 안 되니, 기본 종목 하나를 새로 만듭니다.');
+  lines.push('삭제한 종목의 로그는 남습니다. 매도는 하지 않아요.');
+  const ok = await confirmDialog('모두 삭제', lines, { okLabel: '모두 삭제', danger: true });
+  if (!ok) return;
+  for (const id of runningIds) if (engineOf(id)?.running) manager.stop(id, '모두 삭제로 정지');
+  const r = removeAllSlots(settings, allStates());
+  if (!r.ok) {
+    await confirmDialog('모두 삭제', [r.error], { cancel: false });
+    return;
+  }
+  closeSlotDialog({ skipFocus: true });
+  const other = app.mode === 'paper' ? 'live' : 'paper';
+  const ob = canWrite() ? store.get(botKey(other)) : null;
+  for (const id of r.removed) {
+    manager.forget(id);
+    if (ob?.slots?.[id]) delete ob.slots[id];
+  }
+  if (ob) store.set(botKey(other), ob);
+  saveSettings();
+  manager.sync(settings.slots);
+  updateFeedMarkets();
+  renderLogSlotOptions();
+  renderCopyOptions();
+  renderSelected();
+  renderRows();
+  refreshAccount();
+  pumpCandleLoads();
+}
+
 function renderCopyOptions() {
   const sel = $('copy-from');
   const cur = selected();
@@ -1233,6 +1274,7 @@ function updateButtons() {
   $('remove-slot-btn').disabled = acts.deleteDisabled;
   V.setText($('remove-note'), acts.deleteReason);
   $('halt-btn').disabled = locked;
+  $('del-all-btn').disabled = locked || !settings.slots.some((s) => !engineOf(s.id)?.state.position);
   $('resume-btn').disabled = locked;
   $('reset-paper-btn').disabled = locked || anyRunning;
   $('start-all-btn').disabled = locked || app.starting || !settings.slots.some((s) => !engineOf(s.id)?.running);
@@ -1261,6 +1303,7 @@ function renderBottomBar(anyRunning) {
   btn.disabled = v.disabled;
   btn.classList.toggle('primary', v.primary);
   $('bar-halt-btn').disabled = $('halt-btn').disabled;
+  $('bar-del-btn').disabled = $('del-all-btn').disabled;
 }
 
 /** 조작을 잠글 이유(없으면 ''): 다른 탭이 실행 중, 서버 엔진에 연결 안 됨 등 */
@@ -1857,6 +1900,8 @@ function initBotButtons() {
     $(e.currentTarget.dataset.action === 'stop' ? 'stop-all-btn' : 'start-all-btn').click();
   });
   $('bar-halt-btn').addEventListener('click', () => $('halt-btn').click());
+  $('del-all-btn').addEventListener('click', removeAllSlotsAction);
+  $('bar-del-btn').addEventListener('click', () => $('del-all-btn').click());
   // v2.9.1 계좌 카드 상단 고정: 실거래 띠가 보이면 그 높이만큼 아래에 붙인다(숨기면 0)
   if (typeof ResizeObserver === 'function') {
     const bannerEl = $('live-banner');
