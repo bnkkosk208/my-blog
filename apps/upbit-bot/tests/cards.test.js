@@ -35,7 +35,8 @@ test('cards-2 종목 설정 창 안에 폼·상태·버튼이 있고 안전장�
     assert.ok(dlg.includes(`id="${id}"`), `창 안에 ${id} 없음`);
   }
   assert.ok(!/<details[^>]*slot-safety/.test(html), '안전장치가 <details>');
-  assert.match(dlg, /<section class="slot-safety" id="slot-safety"/);
+  assert.match(dlg, /<section class="slot-safety" id="slot-safety"[^>]*hidden>/); // v2.9.4 화면에서 숨김
+  assert.match(dlg, /<div class="copy-row" hidden>/); // v2.9.4 설정 가져오기 숨김
   assert.ok(!dlg.includes('<details'), '창 안에 접는 칸 없음');
 });
 

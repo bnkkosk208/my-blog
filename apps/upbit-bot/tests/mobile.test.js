@@ -242,3 +242,11 @@ test('v2.9.2 설정 창 현재가: 스크롤 본문 밖(머리글과 본문 사�
   assert.ok(at < dlg.indexOf('class="slot-dialog-body"'));
   assert.match(css, /\.slot-dialog-price \{ flex: none;/);
 });
+
+test('v2.9.3 설정 창 현재가 옆에 전일 종가를 보여 준다', () => {
+  const dlg = block('slot-dialog');
+  const price = dlg.indexOf('id="dlg-price"');
+  const prev = dlg.indexOf('id="dlg-prev-close"');
+  assert.ok(prev > price && prev < dlg.indexOf('class="slot-dialog-body"'));
+  assert.match(fs.readFileSync(path.join(root, 'lib/upbit-public.js'), 'utf8'), /prevClose: Number\(x\.prev_closing_price\)/);
+});

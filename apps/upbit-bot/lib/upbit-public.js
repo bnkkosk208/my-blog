@@ -226,6 +226,7 @@ export function normalizeTicker(x) {
     price: Number(x.trade_price),
     changeRate: Number(x.signed_change_rate),
     changePrice: Number(x.signed_change_price),
+    prevClose: Number(x.prev_closing_price),
     change: x.change,
     accTradePrice24h: Number(x.acc_trade_price_24h),
     ts: x.trade_timestamp || x.timestamp || Date.now()
