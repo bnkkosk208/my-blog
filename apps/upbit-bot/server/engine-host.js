@@ -747,7 +747,8 @@ export function createEngineHost({
     if (route === 'POST /api/engine/slots') return lock(() => addSlotApi(body));
     if (method === 'DELETE' && pathname.startsWith('/api/engine/slots/')) return lock(() => deleteSlotApi(decodeURIComponent(pathname.slice('/api/engine/slots/'.length))));
     if (route === 'POST /api/engine/start') {
-      return lock(() => remoteGate(ctx, body, manager.mode === 'live' ? { pin: true, phrase: CONFIRM_PHRASE } : {}) || doStart(body));
+      // v2.14 오라버니 요청: 원격 실거래 시작도 PIN·확인 문구를 묻지 않는다(화면이 확인 문구를 자동으로 붙여 무장)
+      return lock(() => doStart(body));
     }
     if (route === 'POST /api/engine/stop') return lock(() => doStop(body));
     // "모두 정지"는 줄을 서지 않는다(시작 중이어도 바로 멈춘다). 주문 자체는 매니저 orderLock이 직렬화한다
@@ -755,12 +756,12 @@ export function createEngineHost({
     if (route === 'POST /api/engine/liquidate') {
       return lock(async () => remoteGate(ctx, body, { phrase: LIQUIDATE_PHRASE }) || ok({ results: await manager.liquidateAll() }));
     }
-    // v2.13 오라버니 요청: 실거래 수동 매수·추가 매수·전량 매도는 원격에서도 PIN을 묻지 않는다(실거래 시작·한도 늘리기·키는 계속 PIN)
+    // v2.13·v2.14 오라버니 요청: 실거래 시작·모드 전환·수동 매수·추가 매수·전량 매도는 원격에서도 PIN을 묻지 않는다(한도 늘리기·키는 계속 PIN)
     if (route === 'POST /api/engine/buy') return lock(() => doBuy(body));
     if (route === 'POST /api/engine/sell') return lock(() => doSell(body));
     if (route === 'POST /api/engine/paper/reset') return lock(() => remoteGate(ctx, body, { phrase: RESET_PHRASE }) || doPaperReset());
     if (route === 'POST /api/engine/mode') {
-      return lock(() => remoteGate(ctx, body, body?.mode === 'live' && manager.mode !== 'live' ? { pin: true, phrase: CONFIRM_PHRASE } : {}) || doMode(body));
+      return lock(() => doMode(body));
     }
     return bad(404, 'not_found', '없는 API입니다');
   }

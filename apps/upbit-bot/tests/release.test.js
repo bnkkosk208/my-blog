@@ -29,3 +29,15 @@ test('main.js·style.css 링크와 package.json 버전이 APP_VERSION과 같다'
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   assert.equal(pkg.version, version);
 });
+
+test('v2.14 홈 화면 앱: 매니페스트가 올바르고 아이콘 파일이 있으며 index.html이 연결한다', () => {
+  const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'));
+  assert.equal(mf.display, 'standalone');
+  assert.equal(mf.start_url, './');
+  assert.ok(mf.icons.some((i) => i.sizes === '192x192'));
+  assert.ok(mf.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
+  for (const i of mf.icons) assert.ok(fs.existsSync(path.join(root, i.src)), i.src);
+  assert.ok(html.includes('rel="manifest" href="./manifest.webmanifest"'));
+  assert.ok(html.includes('rel="apple-touch-icon" href="./icons/apple-touch-icon.png"'));
+  assert.ok(fs.existsSync(path.join(root, 'icons/apple-touch-icon.png')));
+});

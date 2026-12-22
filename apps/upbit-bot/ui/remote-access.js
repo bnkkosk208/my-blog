@@ -265,7 +265,7 @@ export function createRemotePanel({ $, call, phone, confirm, onLoggedOut = () =>
         return;
       }
       last = me;
-      $('remote-status').textContent = `● 원격 접속 중 · 이 기기: ${me.device?.name || '-'} · PIN ${me.pinConfigured ? '설정됨' : '없음(실거래 위험 동작은 PC에서만)'}`;
+      $('remote-status').textContent = `● 원격 접속 중 · 이 기기: ${me.device?.name || '-'} · PIN ${me.pinConfigured ? '설정됨' : '없음(한도 늘리기·키 바꾸기는 PC에서만)'}`;
       $('remote-status').className = 'run-where-status ok';
       renderDevices(list.ok ? list.devices.filter((d) => d.current) : []);
       return;
@@ -284,7 +284,7 @@ export function createRemotePanel({ $, call, phone, confirm, onLoggedOut = () =>
       $('remote-status').textContent = '○ 꺼짐 — server/.env에 REMOTE_ENABLED=true, REMOTE_HOSTS=내pc이름.tailXXXX.ts.net, REMOTE_PIN을 넣고 서버를 다시 켜세요(README ⑬)';
       $('remote-status').className = 'run-where-status';
     } else {
-      $('remote-status').textContent = `● 켜짐 · ${st.urls.join(', ')} · PIN ${st.pinConfigured ? '설정됨' : '없음(휴대폰에서 실거래 시작·매수·전량 매도 막힘)'} · 기기 세션 최대 ${st.deviceDays}일(${st.idleDays}일 미사용 시 만료)`;
+      $('remote-status').textContent = `● 켜짐 · ${st.urls.join(', ')} · PIN ${st.pinConfigured ? '설정됨' : '없음(휴대폰에서 한도 늘리기·키 바꾸기 막힘)'} · 기기 세션 최대 ${st.deviceDays}일(${st.idleDays}일 미사용 시 만료)`;
       $('remote-status').className = 'run-where-status ok';
     }
     $('remote-pair-btn').disabled = !st.enabled || busy;
