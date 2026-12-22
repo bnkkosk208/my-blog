@@ -704,7 +704,7 @@ test('ui/keys.js: 상태 줄·보이는 조건·오류 문구', () => {
   assert.match(keyErrorText({ code: 'key_rate_limited', message: 'x' }), /x/);
 });
 
-test('화면: 키 구역 마크업(입력칸 password·autocomplete off·form 아님), 안내 문구, 버전 2.10.0', () => {
+test('화면: 키 구역 마크업(입력칸 password·autocomplete off·form 아님), 안내 문구, 버전 2.10+', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const sec = html.match(/<details class="set-sec" id="sec-keys"[\s\S]*?<\/details>/);
   assert.ok(sec, 'sec-keys 없음');
@@ -720,7 +720,7 @@ test('화면: 키 구역 마크업(입력칸 password·autocomplete off·form �
   const settingsStart = html.indexOf('id="sec-keys"');
   assert.ok(settingsStart > 0 && settingsStart < html.indexOf('id="sec-remote"'));
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
-  assert.match(main, /APP_VERSION = '2\.10\.0'/);
+  assert.match(main, /APP_VERSION = '2\.1\d\.\d+'/);
   assert.ok(!/server\/\.env에 키를 넣고 서버를 다시 시작/.test(main), '옛 안내 문구 바뀜');
   const keysSrc = fs.readFileSync(path.join(root, 'ui', 'keys.js'), 'utf8');
   assert.ok(!/localStorage|store\.set|sessionStorage/.test(keysSrc), '키 입력은 저장소에 안 들어감');

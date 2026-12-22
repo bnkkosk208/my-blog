@@ -625,7 +625,7 @@ body:not(.is-live) .chips:not(:has(> .chip:not([hidden]):not(#server-chip))) { d
 /* 버튼 묶음: 1줄 전체 시작·전체 정지, 2줄 모두 정지, 구분선 뒤 청산(오른쪽, 절반 폭) */
 .acct-buttons .bot-buttons.all-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 0; }
 .acct-buttons #halt-btn { grid-column: 1 / -1; }
-.liquidate-row { display: flex; justify-content: flex-end; margin: 12px 0 0; padding-top: 12px; border-top: 1px dashed var(--border); }
+.liquidate-row { display: flex; justify-content: flex-end; gap: 8px; margin: 12px 0 0; padding-top: 12px; border-top: 1px dashed var(--border); }
 .liquidate-row .btn { width: calc(50% - 4px); padding: 0 8px; }
 /* 959px 이하: 펼쳤을 때만 버튼이 보이고, 순서는 요약 → 시작 진행 → 상세 수치 → 버튼 → 안내 */
 @media (max-width: 959px) {
@@ -646,8 +646,8 @@ body:not(.is-live) .chips:not(:has(> .chip:not([hidden]):not(#server-chip))) { d
   .acct-buttons { flex: none; display: flex; align-items: center; gap: 8px; }
   .acct-buttons .bot-buttons.all-buttons { grid-template-columns: repeat(3, auto); margin: 0; }
   .acct-buttons #halt-btn { grid-column: auto; }
-  .liquidate-row { margin: 0; padding: 0; border: 0; }
-  .liquidate-row .btn { width: 100%; }
+  .liquidate-row { margin: 0; padding: 0; border: 0; gap: 8px; flex-wrap: nowrap; }
+  .liquidate-row .btn { width: auto; }
   .acct-total { margin-left: 8px; }
 }
 
@@ -676,7 +676,8 @@ body.is-live .risk-bar { border-top: 2px solid var(--live); }
   .bar-run { flex: 1 1 auto; min-width: 0; max-width: 220px; padding: 0 8px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; }
   .bar-run-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
   .bar-run-sub { font-size: 0.7rem; font-weight: 500; opacity: 0.85; }
-  .bar-halt { flex: none; padding: 0 10px; white-space: nowrap; }
+  .bar-halt, .bar-del { flex: none; padding: 0 8px; white-space: nowrap; font-size: 0.85rem; }
+  .bar-actions { gap: 6px; }
   /* 바 뒤에 마지막 패널·"+ 종목 추가"가 숨지 않게 */
   .layout { gap: 8px; padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
 
@@ -736,6 +737,12 @@ body.is-remote .pc-only { display: none !important; }
 .pair-input { letter-spacing: 0.2em; font-variant-numeric: tabular-nums; }
 .pair-dialog .btn, .auth-dialog .btn { min-height: 44px; }
 .auth-dialog [hidden] { display: none; }
+/* v2.11 아주 좁은 휴대폰(380px 이하): 모두 삭제가 들어가도 "전체 시작" 글자가 잘리지 않게 여백을 줄인다 */
+@media (max-width: 380px) {
+  .bar-actions { gap: 4px; }
+  .bar-halt, .bar-del { padding: 0 5px; }
+  .risk-bar .risk-more { font-size: 0.64rem; }
+}
 /* 원격 화면: 모두 정지는 하단 바에 늘 보이게(599px 이하는 원래 하단 바, 더 넓으면 바 오른쪽에 하나만) */
 body.is-remote .bar-actions { display: flex; gap: 8px; }
 @media (min-width: 600px) {
