@@ -24,7 +24,7 @@ import { RemoteManager, createEngineApi, REMOTE_HEADERS } from './ui/remote.js';
 import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remoteChipText, remoteFetch } from './ui/remote-access.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.9.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.9.1'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -1838,6 +1838,11 @@ function initBotButtons() {
     $(e.currentTarget.dataset.action === 'stop' ? 'stop-all-btn' : 'start-all-btn').click();
   });
   $('bar-halt-btn').addEventListener('click', () => $('halt-btn').click());
+  // v2.9.1 계좌 카드 상단 고정: 실거래 띠가 보이면 그 높이만큼 아래에 붙인다(숨기면 0)
+  if (typeof ResizeObserver === 'function') {
+    const bannerEl = $('live-banner');
+    new ResizeObserver(() => document.documentElement.style.setProperty('--live-banner-h', `${bannerEl.offsetHeight}px`)).observe(bannerEl);
+  }
   // v2.7 계좌 펼치기(기억하지 않음: 새로고침하면 다시 접힘)
   $('acct-toggle').addEventListener('click', () => {
     const open = $('acct-toggle').getAttribute('aria-expanded') !== 'true';
