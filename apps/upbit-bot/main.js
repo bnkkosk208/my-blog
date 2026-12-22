@@ -11,7 +11,7 @@ import { BotManager } from './lib/bot-manager.js';
 import { createCandleCache } from './lib/candle-cache.js';
 import {
   MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, maxSlotsFor, canReturnToBrowser, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
-  addSlot, removeSlot, removeAllSlots, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY, normalizeSettings2
+  addSlot, removeSlot, removeAllSlots, slotsForMode, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY, normalizeSettings2
 } from './lib/slots.js';
 import * as V from './ui/views.js';
 import { tradePoints, nearestPoint, cardPointLines, buyHitNote, dipPrevClose, dipPriceFromDrop, dipPriceCheck, startBaseCardText, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
@@ -25,7 +25,7 @@ import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remote
 import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.11.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.12.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -2130,7 +2130,18 @@ function renderLiveBanner() {
 
 function setMode(mode) {
   app.mode = mode;
+  // v2.12 모드별 종목 목록(브라우저 실행): 이 모드의 목록으로 바꿔 끼운다. 서버 실행이면 서버가 바꿔서 보내 준다
+  let swapped = false;
+  if (!app.remote) {
+    const states = { paper: store.get(botKey('paper'))?.slots || {}, live: store.get(botKey('live'))?.slots || {} };
+    const prevSlots = settings.slots;
+    if (slotsForMode(settings, mode, states).changed) {
+      saveSettings();
+      swapped = prevSlots !== settings.slots;
+    }
+  }
   manager = makeManager(mode);
+  if (swapped) afterSlotsSwapped();
   app.liveBalance = null;
   const live = mode === 'live';
   document.body.classList.toggle('is-live', live);
@@ -2148,6 +2159,16 @@ function setMode(mode) {
   refreshAccount(true);
   renderIndicators();
   scheduleRows();
+}
+
+// 모드를 바꿔 종목 목록이 바뀐 뒤: 열린 설정 창을 닫고 종목에 딸린 화면을 다시 그린다
+function afterSlotsSwapped() {
+  closeSlotDialog({ skipFocus: true });
+  renderSelected();
+  renderLogSlotOptions();
+  renderCopyOptions();
+  updateFeedMarkets();
+  pumpCandleLoads();
 }
 
 async function requestMode(mode) {

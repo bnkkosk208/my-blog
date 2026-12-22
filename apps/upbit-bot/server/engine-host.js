@@ -11,7 +11,7 @@ import { createCandleCache } from '../lib/candle-cache.js';
 import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
 import {
-  SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser
+  SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser, slotsForMode
 } from '../lib/slots.js';
 import { kstStamp, clampText } from '../lib/notify-format.js';
 import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
@@ -166,6 +166,10 @@ export function createEngineHost({
     const s = normalizeSettings2(store.get(SETTINGS_KEY));
     settings = s && s.slots.length ? s : null;
     if (settings) settings.notify = normalizeNotifySettings(settings.notify);
+  }
+
+  function storedStates() {
+    return Object.fromEntries(MODES.map((m) => [m, store.get(botKey(m))?.slots || {}]));
   }
 
   function loadLogs() {
@@ -325,6 +329,8 @@ export function createEngineHost({
         if (plan) sendKakao(plan);
       } catch (e) { /* 무시 */ }
     });
+    // v2.12 모드별 종목 목록: 이 모드의 목록으로 바꿔 끼운다(처음이면 기본 종목 하나, 그 모드 보유 종목은 유지)
+    if (settings && slotsForMode(settings, mode, storedStates()).changed) store.set(SETTINGS_KEY, settings);
     manager.sync(settings.slots);
     feed = createPriceFeed({
       client,
@@ -599,6 +605,12 @@ export function createEngineHost({
     if (!isObj(raw) || !Array.isArray(raw.slots) || raw.slots.length < 1 || raw.slots.length > MAX_SLOTS_SERVER) return bad(400, 'validation_error', `종목은 1~${MAX_SLOTS_SERVER}개여야 합니다`);
     const next = normalizeSettings2(raw);
     if (!next || !next.slots.length) return bad(400, 'validation_error', '설정 형식 오류');
+    // v2.12 모드별 목록: 화면이 옛 모드 목록을 보내면 거부하고, 다른 모드 목록(parked)은 서버 값을 그대로 둔다
+    if (raw.slotsMode && settings.slotsMode && raw.slotsMode !== settings.slotsMode) return bad(409, 'mode_changed', '모드가 바뀌어 종목 목록이 달라졌어요. 화면을 새로고침한 뒤 다시 해 주세요');
+    if (settings.slotsMode) next.slotsMode = settings.slotsMode;
+    if (settings.parked) next.parked = settings.parked;
+    else delete next.parked;
+    next.nextSlotNo = Math.max(next.nextSlotNo, settings.nextSlotNo || 1);
     if (new Set(next.slots.map((s) => s.market).filter(Boolean)).size !== next.slots.filter((s) => s.market).length) return bad(400, 'validation_error', '같은 마켓을 두 슬롯에 쓸 수 없습니다');
     const states = allStates();
     for (const s of settings.slots) {

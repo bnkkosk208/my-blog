@@ -605,12 +605,18 @@ body:not(.is-live) .chips:not(:has(> .chip:not([hidden]):not(#server-chip))) { d
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 2px 0;
   border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
 }
-.acct-toggle::after {
-  content: ""; flex: none; width: 9px; height: 9px; margin: 0 6px 0 auto;
-  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
-  transform: translateY(-2px) rotate(45deg); transition: transform .15s; opacity: .7;
+/* v2.12 펼침 화살표: 동그란 버튼 모양 + 굵은 파란 화살표로 잘 보이게 */
+.acct-chev {
+  flex: none; position: relative; width: 32px; height: 32px; margin: 0 2px 0 auto;
+  border: 1.5px solid var(--accent); border-radius: 50%; background: var(--bg-subtle); color: var(--accent);
 }
-.acct-toggle[aria-expanded="true"]::after { transform: translateY(2px) rotate(-135deg); }
+.acct-chev::before {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 9px; height: 9px;
+  border-right: 3px solid currentColor; border-bottom: 3px solid currentColor;
+  transform: translate(-50%, -70%) rotate(45deg); transition: transform .15s;
+}
+.acct-toggle[aria-expanded="true"] .acct-chev::before { transform: translate(-50%, -25%) rotate(-135deg); }
+.acct-toggle:hover .acct-chev { background: var(--accent); color: var(--bg); }
 .acct-toggle:hover { color: var(--accent); }
 .acct-lines { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .acct-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; font-size: 1rem; font-weight: 700; }
