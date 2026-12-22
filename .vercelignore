@@ -1,7 +1,0 @@
-# Vercel에는 정적 블로그만 올린다.
-# 업비트 실거래 로컬 서버는 API 키를 다루고 내 PC에서만 돌리는 프로그램이라 올리지 않는다
-# (올리면 Vercel이 server.js를 서버 함수로 실행하려다 500 오류가 난다).
-apps/upbit-bot/server/
-apps/upbit-bot/tests/
-.agents/
-.claude/
