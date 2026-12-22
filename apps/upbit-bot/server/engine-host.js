@@ -108,7 +108,7 @@ const slotSig = (s) => JSON.stringify({ market: s.market, strategyId: s.strategy
  * @param {string} o.localToken 루프백 요청의 X-Local-Token
  * @param {string} o.engineKey 루프백 요청의 X-Engine-Key(서버 시작 때 무작위, 메모리에만)
  * @param {Function} [o.ordersFetch] 루프백 fetch
- * @param {{keyConfigured:boolean, allowedMarkets:string[], dryRun:boolean}} o.serverInfo
+ * @param {{keyConfigured:boolean, allowedMarkets:string[], dryRun:boolean}} o.serverInfo 서버가 넘긴 객체를 그대로 쓴다(복사하지 않음) — v2.10 화면에서 키를 바꾸면 server.js가 keyConfigured를 고친다
  */
 export function createEngineHost({
   file,
@@ -789,16 +789,26 @@ export function createEngineHost({
     return true;
   }
 
+  /** v2.10 업비트 키를 바꾸거나 지우면 실거래 진입 확인을 다시 받는다 */
+  function disarm() {
+    armed = false;
+  }
+
   return {
     handle,
     boot,
     notifyText,
+    disarm,
     shutdown,
     tick,
     get owner() { return meta.owner; },
     get mode() { return meta.mode; },
     get engineKey() { return engineKey; },
     get armed() { return armed; },
+    /** v2.10 서버에서 실거래 종목이 돌고 있는지(키 변경·삭제 거부용) */
+    get runningLive() {
+      return meta.owner === 'server' && !!manager && manager.mode === 'live' && !!settings && settings.slots.some((s) => manager.get(s.id)?.running);
+    },
     get manager() { return manager; },
     get client() { return client; },
     get storage() { return storage; },

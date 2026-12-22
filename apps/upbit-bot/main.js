@@ -22,9 +22,10 @@ import { planCandleLoads, previewBackoff } from './ui/board.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog, verifyToken, CONFIRM_PHRASE } from './ui/live-gate.js';
 import { RemoteManager, createEngineApi, REMOTE_HEADERS } from './ui/remote.js';
 import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remoteChipText, remoteFetch } from './ui/remote-access.js';
+import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.9.4'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.10.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -2033,7 +2034,9 @@ function liveEligibility() {
     return { ok: false, reason: '실거래는 PC에서 로컬 서버(apps/upbit-bot/server)를 실행한 뒤, 서버가 알려 주는 http://127.0.0.1:8787/ 주소에서 이 앱을 열어야 사용할 수 있습니다. API 키는 PC의 server/.env에만 둡니다.' };
   }
   if (!s.reachable) return { ok: false, reason: '로컬 서버에 연결할 수 없습니다. 서버가 실행 중인지 확인하세요.' };
-  if (!s.keyConfigured) return { ok: false, reason: '서버에 API 키가 설정되지 않았습니다. server/.env에 키를 넣고 서버를 다시 시작하세요.' };
+  if (!s.keyConfigured) {
+    return { ok: false, reason: serverHasKeys() ? '서버에 업비트 키가 없어요. 설정 › 업비트 키에서 넣으세요(서버를 다시 켜지 않아도 돼요).' : '서버에 API 키가 설정되지 않았습니다. server/.env에 키를 넣은 뒤 서버를 다시 켜세요.' };
+  }
   return { ok: true };
 }
 
@@ -2173,6 +2176,7 @@ function initModeSwitch() {
         renderRunWhere();
       }
       if (remotePanel) renderRemoteSection();
+      if (keysPanel) renderKeysSection();
       onNotifyServerChange();
     },
     onLost: () => {
@@ -2713,6 +2717,65 @@ function refreshRemotePanel() {
   remotePanel.refresh();
 }
 
+// ---------- v2.10 설정 › 업비트 키(쓰기 전용) ----------
+let keysPanel = null;
+let keysShown = false;
+
+function serverHasKeys() {
+  const s = monitor?.state;
+  return !!(s?.reachable && Array.isArray(s.features) && s.features.includes('keys'));
+}
+
+/** 서버 화면(PC localhost 또는 휴대폰 원격)이고 서버가 keys 기능을 알 때만. 브라우저만 쓰는 화면·옛 서버는 숨김 */
+function keysSectionVisible() {
+  const s = monitor?.state;
+  return keysVisible({ served: servedByServer() && !!s?.reachable, features: s?.features });
+}
+
+function initKeysPanel() {
+  const phone = !!app.remoteAccess;
+  const call = phone ? (m, p, b) => remoteFetch(m, p, b) : createEngineApi({ base: '', getToken: () => app.liveToken });
+  keysPanel = createKeysPanel({
+    $,
+    call,
+    phone,
+    confirm: confirmDialog,
+    askPin: ({ title, lines, message }) => openAuthDialog($('auth-dialog'), { title, lines, need: { pin: true, phrase: null }, message, okLabel: '확인', danger: true }),
+    hasToken: () => !!app.liveToken,
+    browserLiveRunning: () => !app.remote && app.mode === 'live' && !!manager?.runningCount,
+    onChanged: () => {
+      monitor.check();
+      if (app.mode === 'live') refreshAccount(true);
+    }
+  });
+  $('sec-keys').addEventListener('toggle', () => { if ($('sec-keys').open) keysPanel.refresh(); });
+  $('tab-settings').addEventListener('click', () => { if (!$('sec-keys').hidden) keysPanel.refresh(); });
+  $('keys-cta-btn').addEventListener('click', openKeysSection);
+}
+
+function openKeysSection() {
+  const tab = $('tab-settings');
+  if (tab.getAttribute('aria-selected') !== 'true') tab.click();
+  const sec = $('sec-keys');
+  sec.open = true;
+  keysPanel?.refresh();
+  sec.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+function renderKeysSection() {
+  const show = keysSectionVisible();
+  const sec = $('sec-keys');
+  sec.hidden = !show;
+  if (!show) keysPanel?.clear();
+  const noKey = show && !monitor.state.keyConfigured;
+  // 키가 없으면 처음 볼 때 펼쳐 둔다(K10: 계좌 카드에도 바로 가기)
+  if (show && !keysShown) {
+    keysShown = true;
+    if (noKey) sec.open = true;
+  }
+  $('keys-cta').hidden = !noKey || (!!app.remoteAccess && !app.remoteAccess.paired);
+}
+
 /** 폴링 결과 반영: 설정(바뀐 경우만), 시세, 모드, 계좌 */
 function onRemoteState(st) {
   const json = JSON.stringify(st.settings2 || null);
@@ -3049,6 +3112,7 @@ async function init() {
   initSlotDialog();
   initRunWhere();
   initRemotePanel();
+  initKeysPanel();
   $('engine-banner-btn').addEventListener('click', onEngineBannerBtn);
   $('engine-token').addEventListener('keydown', (e) => { if (e.key === 'Enter') onEngineBannerBtn(); });
 
@@ -3062,6 +3126,7 @@ async function init() {
   renderEngineBanner();
   renderRunWhere();
   renderRemoteSection();
+  renderKeysSection();
   if (app.remoteAccess) {
     loadRemoteDevice();
     if (!app.remoteAccess.paired) setTimeout(openPair, 0);

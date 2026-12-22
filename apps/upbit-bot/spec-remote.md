@@ -111,6 +111,7 @@
 | `POST /api/notify/test` | 허용 | 허용(하루 상한 동일) |
 | `/api/remote/pair/start`, `revoke-all` | 허용 | 차단 |
 | `.env` 변경 | API 없음(유지) | API 없음 — **원격에서 .env·DRY_RUN·키·허용 마켓·서버 한도는 절대 못 바꾼다** |
+| 업비트 키 두 줄(v2.10 예외, spec-key-input §7) | `/api/keys*` 로컬 토큰(+PIN 설정 시 PIN) | `/api/keys*` 네 경로만, 등록 기기 + **PIN 필수**. 키 이름 고정·영문숫자만이라 다른 `.env` 줄은 못 바꿈. DRY_RUN·허용 마켓·서버 한도는 여전히 PC/터미널 전용 |
 
 - 서버 최종 한도(`MAX_ORDER_KRW`, `DAILY_MAX_ORDERS`, `ALLOWED_MARKETS`, 장부 초과 매도 금지, DRY_RUN)는 그대로 마지막 방어선.
 - 원격이 owner=browser 상태를 만나면: 조회만 가능, 화면에 "PC에서 [서버에서 실행으로 옮기기]를 먼저 하세요".
