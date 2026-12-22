@@ -234,3 +234,11 @@ test('Review v2.7 실거래 브로커는 10억 변경과 무관(topUp 옵션·�
   assert.ok(!/topUp|PAPER_INITIAL_KRW|initialKrw/.test(live));
   assert.equal(new LiveBroker({ baseUrl: '', getToken: () => '' }).kind, 'live');
 });
+
+test('v2.9.2 설정 창 현재가: 스크롤 본문 밖(머리글과 본문 사이)에 있어 항상 보인다', () => {
+  const dlg = block('slot-dialog');
+  const at = dlg.indexOf('id="dlg-price"');
+  assert.ok(at > dlg.indexOf('id="slot-dialog-x"'));
+  assert.ok(at < dlg.indexOf('class="slot-dialog-body"'));
+  assert.match(css, /\.slot-dialog-price \{ flex: none;/);
+});

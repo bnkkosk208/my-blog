@@ -24,7 +24,7 @@ import { RemoteManager, createEngineApi, REMOTE_HEADERS } from './ui/remote.js';
 import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remoteChipText, remoteFetch } from './ui/remote-access.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.9.1'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.9.2'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -391,6 +391,8 @@ function announcePrice() {
 
 function onFeedStatus(s, info = {}) {
   const [text, cls] = FEED_TEXT[s] || FEED_TEXT.connecting;
+  app.feedStatus = s;
+  renderDialogPrice();
   const chip = $('feed-chip');
   chip.textContent = text;
   chip.className = `chip ${cls}`;
@@ -508,6 +510,18 @@ function renderRsi() {
   if (badge.hidden !== !v.oversold) badge.hidden = !v.oversold;
 }
 
+// ---------- 종목 설정 창의 현재가(v2.9.2) ----------
+// 이미 받은 실시간 시세만 쓴다(새 요청 없음). 등락률은 카드와 같은 전일 종가 대비
+function renderDialogPrice() {
+  const market = selected().market;
+  const t = app.tickers[market];
+  const has = t?.price > 0;
+  const cls = has ? V.trendClass(t.changeRate) : '';
+  V.setText($('dlg-price'), has ? `${V.fmtPrice(t.price)}원` : market ? '불러오는 중…' : '-', cls);
+  V.setText($('dlg-price-chg'), has && Number.isFinite(t.changeRate) ? V.fmtSignedPct(t.changeRate, 2) : '', cls);
+  V.setText($('dlg-price-note'), has && app.feedStatus === 'offline' ? '시세 끊김 · 마지막 가격' : '');
+}
+
 // ---------- 지표 표시(선택 슬롯) ----------
 function renderIndicators() {
   const slot = selected();
@@ -515,6 +529,7 @@ function renderIndicators() {
   const r = slotResult(slot);
   syncDipPriceField();
   renderRsi();
+  renderDialogPrice();
   const line = $('indicator-line');
   if (!r) {
     line.textContent = slotCandles(slot).length ? '-' : cache.isPending(slotUnit(slot), slot.market) || e?.refreshing ? '캔들 불러오는 중…' : '-';
