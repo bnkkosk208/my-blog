@@ -372,7 +372,7 @@ test('서버: /health features, /api/notify/* 로컬 토큰 없으면 401, 업�
   try {
     const h = await s.call('GET', '/health', undefined, null);
     assert.deepEqual(h.body.features, ['notify', 'engine', 'remote', 'keys']);
-    assert.equal(h.body.version, '1.7.0');
+    assert.equal(h.body.version, '1.8.0');
     assert.equal(h.body.keyConfigured, false);
     assert.equal((await s.call('GET', '/api/notify/status', undefined, null)).status, 401);
     assert.equal((await s.call('POST', '/api/notify/send', { id: 'x', text: 'y' }, 'bad')).status, 401);
