@@ -24,7 +24,7 @@ import { RemoteManager, createEngineApi, REMOTE_HEADERS } from './ui/remote.js';
 import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remoteChipText, remoteFetch } from './ui/remote-access.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.9.2'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.9.3'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -519,6 +519,9 @@ function renderDialogPrice() {
   const cls = has ? V.trendClass(t.changeRate) : '';
   V.setText($('dlg-price'), has ? `${V.fmtPrice(t.price)}원` : market ? '불러오는 중…' : '-', cls);
   V.setText($('dlg-price-chg'), has && Number.isFinite(t.changeRate) ? V.fmtSignedPct(t.changeRate, 2) : '', cls);
+  // v2.9.3 전일 종가: 시세의 prev_closing_price, 없으면 이미 받은 일봉에서(새 요청 없음)
+  const pc = t?.prevClose > 0 ? t.prevClose : market ? dipPrevClose(slotCandles(selected()), Date.now()) : 0;
+  V.setText($('dlg-prev-close'), pc > 0 ? `전일 종가 ${V.fmtPrice(pc)}원` : '');
   V.setText($('dlg-price-note'), has && app.feedStatus === 'offline' ? '시세 끊김 · 마지막 가격' : '');
 }
 
