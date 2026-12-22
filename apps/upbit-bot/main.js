@@ -2198,10 +2198,10 @@ async function requestMode(mode) {
     await confirmDialog('실거래 모드 안내', [elig.reason], { cancel: false });
     return;
   }
-  const token = await openLiveDialog($('live-dialog'), { base: serverBase() || '', savedToken: app.liveToken, pinMode: !!app.remoteAccess });
+  // v2.14 오라버니 요청: 원격(휴대폰·Tailscale) 화면은 PIN·"실거래 시작" 입력 없이 바로 실거래로 바꾼다
+  const token = app.remoteAccess ? 'remote' : await openLiveDialog($('live-dialog'), { base: serverBase() || '', savedToken: app.liveToken });
   if (!token) return;
-  // v2.8 휴대폰: 받은 값은 PIN(이번 요청에만 쓰고 저장하지 않음)
-  const pin = app.remoteAccess ? token : '';
+  const pin = '';
   if (!app.remoteAccess) {
     app.liveToken = token;
     tokenStore.set(token);
@@ -2896,12 +2896,10 @@ function fillAccountForm() {
 /** 서버 실행 실거래: 서버를 다시 켰거나 처음이면 실거래 진입 확인(3단계)을 다시 거친다 */
 async function ensureArmed() {
   if (!app.remote || app.mode !== 'live' || manager.armed || manager.confirmPhrase) return true;
-  const token = await openLiveDialog($('live-dialog'), { base: serverBase() || '', savedToken: app.liveToken, pinMode: !!app.remoteAccess });
+  // v2.14 원격 화면은 다시 묻지 않는다(서버를 다시 켠 뒤에도)
+  const token = app.remoteAccess ? 'remote' : await openLiveDialog($('live-dialog'), { base: serverBase() || '', savedToken: app.liveToken });
   if (!token) return false;
-  if (app.remoteAccess) {
-    // 휴대폰: 다음 요청 한 번에만 PIN을 붙인다(저장하지 않음)
-    manager.oncePin = token;
-  } else {
+  if (!app.remoteAccess) {
     app.liveToken = token;
     tokenStore.set(token);
   }

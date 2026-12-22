@@ -1353,7 +1353,7 @@ export function start() {
     for (const w of config.remote.warnings) console.log(`경고: ${w}`);
     if (config.remote.enabled) {
       for (const h of config.remote.hosts) console.log(`원격 접속: https://${h.replace(/:443$/, '')}/ (Tailscale serve 필요 · Funnel은 쓰지 마세요)`);
-      console.log(`원격 PIN: ${config.remote.pinHash ? '설정됨' : '없음 — 휴대폰에서 실거래 시작·수동 매수·실거래 전량 매도는 막힘'} · 등록 기기 ${server.remoteAuth.count}대 · 기기 세션 최대 ${config.remote.deviceDays}일(${config.remote.idleDays}일 미사용 시 만료)`);
+      console.log(`원격 PIN: ${config.remote.pinHash ? '설정됨' : '없음 — 휴대폰에서 한도 늘리기·키 바꾸기는 막힘'} · 등록 기기 ${server.remoteAuth.count}대 · 기기 세션 최대 ${config.remote.deviceDays}일(${config.remote.idleDays}일 미사용 시 만료)`);
     }
     console.log('이 프로그램은 본인 계좌·본인 판단·본인 책임으로 사용하는 도구이며 수익을 보장하지 않습니다.');
     if (!globalThis.WebSocket) console.log('참고: 이 Node에는 내장 WebSocket이 없어 서버 실행 시세를 2초 간격 폴링으로 받습니다(Node 22 이상 권장)');
