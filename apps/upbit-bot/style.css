@@ -547,6 +547,11 @@ fieldset:disabled .base-seg .seg-btn { cursor: not-allowed; opacity: 0.6; }
 .slot-dialog-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--border); }
 .slot-dialog-head h2 { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
 .slot-dialog-head .icon-btn { flex: none; }
+/* v2.9.2 현재가 줄: 머리글 아래 고정(본문만 스크롤) */
+.slot-dialog-price { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+.dlg-price { font-size: 1.5rem; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dlg-price-note { color: var(--warn); }
+.dlg-price-note:empty { display: none; }
 .slot-dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px; }
 .slot-dialog-body .status-box { margin-bottom: 8px; }
 .slot-dialog-body #bot-config { margin: 0; padding: 0; border: 0; min-width: 0; }
@@ -690,12 +695,14 @@ body.is-live .risk-bar { border-top: 2px solid var(--live); }
 .slot-dialog .input { font-size: max(16px, 1rem); }
 .slot-dialog-head { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
 .slot-dialog-body { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+.slot-dialog-price { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
 .sheet-grip { display: none; }
 .slot-dialog.kb-open .slot-dialog-actions { display: none; }
 @media (max-width: 479px) {
   .dialog.slot-dialog { max-height: min(90dvh, calc(var(--vvh, 100dvh) - 8px)); }
   .sheet-grip { display: block; flex: none; width: 36px; height: 4px; margin: 6px auto 0; border-radius: 2px; background: var(--border); }
   .slot-dialog-head { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
+  .slot-dialog-price { padding: 6px max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left)); }
   .slot-dialog-body { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
 }
 
