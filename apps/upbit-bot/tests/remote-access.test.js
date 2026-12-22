@@ -589,14 +589,15 @@ test('원격(실거래): 시작은 문구+PIN(없음 403·틀림 401·맞음 200
     assert.equal(r.status, 200);
     r = await t.remote('POST', '/api/engine/stop', { all: true }, c);
     assert.equal(r.status, 200);
-    // 수동 매수: PIN
+    // v2.13 수동 매수: PIN 없이(오라버니 요청)
     r = await t.remote('POST', '/api/engine/buy', { id: 's1', krw: 10000 }, c);
+    assert.notEqual(r.body.code, 'pin_required');
+    assert.notEqual(r.body.code, 'remote_pin_required');
+    // 전량 매도: PIN 없이, 확인 문구만
+    r = await t.remote('POST', '/api/engine/liquidate', {}, c);
     assert.equal(r.body.code, 'pin_required');
-    assert.deepEqual(r.body.need, { pin: true, phrase: null });
-    // 전량 매도: PIN + 문구
-    r = await t.remote('POST', '/api/engine/liquidate', { pin: PIN }, c);
-    assert.equal(r.body.code, 'pin_required');
-    r = await t.remote('POST', '/api/engine/liquidate', { confirmPhrase: '전량 매도', pin: PIN }, c);
+    assert.deepEqual(r.body.need, { pin: false, phrase: '전량 매도' });
+    r = await t.remote('POST', '/api/engine/liquidate', { confirmPhrase: '전량 매도' }, c);
     assert.equal(r.status, 200, r.text);
     // 개별 매도는 막지 않음(보유분 없으면 검증 오류일 뿐 PIN 요구 없음)
     r = await t.remote('POST', '/api/engine/sell', { id: 's1' }, c);
@@ -662,13 +663,13 @@ test('원격 모드 전환(모의→실거래)은 문구+PIN, PIN 5번 틀리면
   }
 });
 
-test('PIN 미설정: 원격 실거래 시작·매수·전량 매도·모드 전환은 403 remote_pin_required, 조회·모의·정지는 허용', async () => {
+test('PIN 미설정: 원격 실거래 시작·모드 전환은 403 remote_pin_required(v2.13 매수·전량 매도는 PIN 없음), 조회·모의·정지는 허용', async () => {
   const t = await boot({ env: { REMOTE_PIN: '' } });
   try {
     await t.importEngine('live');
     const p = await t.pair();
     const c = { cookie: p.cookie };
-    for (const [u, b] of [['/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작', pin: PIN }], ['/api/engine/buy', { id: 's1', krw: 10000, pin: PIN }], ['/api/engine/liquidate', { confirmPhrase: '전량 매도', pin: PIN }]]) {
+    for (const [u, b] of [['/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작', pin: PIN }]]) {
       const r = await t.remote('POST', u, b, c);
       assert.equal(r.status, 403, u);
       assert.equal(r.body.code, 'remote_pin_required', u);

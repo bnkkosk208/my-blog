@@ -753,9 +753,10 @@ export function createEngineHost({
     // "모두 정지"는 줄을 서지 않는다(시작 중이어도 바로 멈춘다). 주문 자체는 매니저 orderLock이 직렬화한다
     if (route === 'POST /api/engine/halt') { await manager.emergencyStop(); return ok(); }
     if (route === 'POST /api/engine/liquidate') {
-      return lock(async () => remoteGate(ctx, body, { pin: manager.mode === 'live', phrase: LIQUIDATE_PHRASE }) || ok({ results: await manager.liquidateAll() }));
+      return lock(async () => remoteGate(ctx, body, { phrase: LIQUIDATE_PHRASE }) || ok({ results: await manager.liquidateAll() }));
     }
-    if (route === 'POST /api/engine/buy') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' }) || doBuy(body));
+    // v2.13 오라버니 요청: 실거래 수동 매수·추가 매수·전량 매도는 원격에서도 PIN을 묻지 않는다(실거래 시작·한도 늘리기·키는 계속 PIN)
+    if (route === 'POST /api/engine/buy') return lock(() => doBuy(body));
     if (route === 'POST /api/engine/sell') return lock(() => doSell(body));
     if (route === 'POST /api/engine/paper/reset') return lock(() => remoteGate(ctx, body, { phrase: RESET_PHRASE }) || doPaperReset());
     if (route === 'POST /api/engine/mode') {
