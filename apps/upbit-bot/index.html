@@ -25,39 +25,40 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=2.15.0">
+  <link rel="stylesheet" href="./style.css?v=2.16.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=2.15.0",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.15.0",
-    "./lib/bot.js": "./lib/bot.js?v=2.15.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=2.15.0",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.15.0",
-    "./lib/candles.js": "./lib/candles.js?v=2.15.0",
-    "./lib/indicators.js": "./lib/indicators.js?v=2.15.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=2.15.0",
-    "./lib/notify-format.js": "./lib/notify-format.js?v=2.15.0",
-    "./lib/slots.js": "./lib/slots.js?v=2.15.0",
-    "./lib/store.js": "./lib/store.js?v=2.15.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=2.15.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.15.0",
-    "./ui/board.js": "./ui/board.js?v=2.15.0",
-    "./ui/keys.js": "./ui/keys.js?v=2.15.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=2.15.0",
-    "./ui/manual-buy.js": "./ui/manual-buy.js?v=2.15.0",
-    "./ui/notify.js": "./ui/notify.js?v=2.15.0",
-    "./ui/points.js": "./ui/points.js?v=2.15.0",
-    "./ui/remote-access.js": "./ui/remote-access.js?v=2.15.0",
-    "./ui/remote.js": "./ui/remote.js?v=2.15.0",
-    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=2.15.0",
-    "./ui/slots.js": "./ui/slots.js?v=2.15.0",
-    "./ui/views.js": "./ui/views.js?v=2.15.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=2.16.0",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=2.16.0",
+    "./lib/bot.js": "./lib/bot.js?v=2.16.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=2.16.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=2.16.0",
+    "./lib/candles.js": "./lib/candles.js?v=2.16.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=2.16.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=2.16.0",
+    "./lib/notify-format.js": "./lib/notify-format.js?v=2.16.0",
+    "./lib/slots.js": "./lib/slots.js?v=2.16.0",
+    "./lib/store.js": "./lib/store.js?v=2.16.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=2.16.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=2.16.0",
+    "./ui/board.js": "./ui/board.js?v=2.16.0",
+    "./ui/keys.js": "./ui/keys.js?v=2.16.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=2.16.0",
+    "./ui/manual-buy.js": "./ui/manual-buy.js?v=2.16.0",
+    "./ui/market-picker.js": "./ui/market-picker.js?v=2.16.0",
+    "./ui/notify.js": "./ui/notify.js?v=2.16.0",
+    "./ui/points.js": "./ui/points.js?v=2.16.0",
+    "./ui/remote-access.js": "./ui/remote-access.js?v=2.16.0",
+    "./ui/remote.js": "./ui/remote.js?v=2.16.0",
+    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=2.16.0",
+    "./ui/slots.js": "./ui/slots.js?v=2.16.0",
+    "./ui/views.js": "./ui/views.js?v=2.16.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=2.15.0"></script>
+  <script type="module" src="./main.js?v=2.16.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -422,14 +423,19 @@
       <p class="notice small" id="slot-lock-note" role="status"></p>
       <fieldset id="bot-config" class="fieldset">
         <legend class="sr-only">선택 종목 설정</legend>
-        <div class="field">
-          <span class="field-label" id="market-label">마켓</span>
+        <!-- v2.16 종목 검색: 칸 하나에서 찾고 고른다. 목록은 떠 있지 않고 자리를 차지하며 펼쳐진다(ui/market-picker.js) -->
+        <div class="field" id="market-field">
+          <label class="field-label" id="market-label" for="market-search">마켓</label>
           <div class="market-pick">
-            <label class="sr-only" for="market-select">마켓</label>
-            <select id="market-select" class="input"><option value="KRW-BTC">KRW-BTC 비트코인</option></select>
-            <label class="sr-only" for="market-search">마켓 검색</label>
-            <input id="market-search" class="input" type="search" placeholder="검색" autocomplete="off">
+            <button type="button" class="market-go" id="market-go" tabindex="-1" aria-label="종목 검색"><span aria-hidden="true">🔍</span></button>
+            <input id="market-search" class="input" type="search" role="combobox" aria-expanded="false" aria-controls="market-list" aria-autocomplete="list" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="마켓을 고르세요">
           </div>
+          <div class="market-panel" id="market-panel" hidden>
+            <p class="market-note" id="market-note"></p>
+            <ul class="market-list" id="market-list" role="listbox" aria-labelledby="market-label"></ul>
+            <p class="market-empty" id="market-empty" hidden></p>
+          </div>
+          <p class="sr-only" id="market-count" role="status"></p>
           <p class="error small" id="market-error" role="alert"></p>
         </div>
         <div class="field">

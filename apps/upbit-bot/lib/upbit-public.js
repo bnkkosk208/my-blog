@@ -213,6 +213,8 @@ export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = 
     get minIntervalMs() { return minIntervalMs; },
     getMarkets: (opts = {}) => request('/market/all', { isDetails: 'true' }, { priority: 2, ...opts }),
     getTickers: (markets, opts = {}) => request('/ticker', { markets: markets.join(',') }, { priority: 0, ...opts }),
+    // 원화 종목 전체 시세를 1건으로(종목 검색 목록 표시용). 미리보기 캔들(P2, rank 0)보다 뒤
+    getAllTickers: (opts = {}) => request('/ticker/all', { quote_currencies: 'KRW' }, { priority: 2, rank: 1, ...opts }),
     async getCandles(unit, market, count = 200, to, opts = {}) {
       const raw = await request(`/candles/${unit}`, { market, count, to }, opts);
       return normalizeCandles(raw);
