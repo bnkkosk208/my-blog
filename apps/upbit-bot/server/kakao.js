@@ -64,6 +64,7 @@ export function createKakao({
   let lastSentAt = null;
   let lastError = null;
   let chain = Promise.resolve();
+  let gen = 0; // 연결을 끊을 때마다 올린다 — 그 전에 시작한 토큰 받기·갱신이 파일을 되살리지 않게
 
   function readToken() {
     try {
@@ -150,9 +151,11 @@ export function createKakao({
       return { ok: false, status: 400, message: error === 'access_denied' ? '카카오 동의를 취소했습니다. 알림을 쓰려면 앱에서 다시 연결하세요.' : '카카오 로그인에 실패했습니다. 앱에서 다시 시도하세요.' };
     }
     if (typeof code !== 'string' || !code || code.length > 512) return { ok: false, status: 400, message: '인가 코드가 없습니다. 앱에서 다시 시도하세요.' };
+    const g = gen;
     const r = await post(`${KAUTH}/oauth/token`, {
       grant_type: 'authorization_code', client_id: restKey, client_secret: clientSecret, redirect_uri: redirectUri, code
     });
+    if (g !== gen) return { ok: false, status: 409, message: '연결하는 동안 카카오 연결이 초기화됐어요. 앱에서 다시 연결하세요.' };
     if (r.net) return { ok: false, status: 502, message: '카카오 서버에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.' };
     if (!r.ok || !r.data?.access_token) {
       const kc = r.data?.error_code ? ` (${String(r.data.error_code).slice(0, 20)})` : '';
@@ -170,9 +173,11 @@ export function createKakao({
       markReconnect('no_refresh_token');
       return err('reconnect', '카카오 재연결이 필요합니다');
     }
+    const g = gen;
     const r = await post(`${KAUTH}/oauth/token`, {
       grant_type: 'refresh_token', client_id: restKey, client_secret: clientSecret, refresh_token: token.refreshToken
     });
+    if (g !== gen) return err('not_connected', '카카오 연결이 해제되었습니다');
     if (r.net) return err('upstream_unreachable', '카카오 서버에 연결할 수 없습니다', true);
     if (r.status >= 500) return err('upstream_error', `카카오 서버 오류(${r.status})`, true);
     if (!r.ok || !r.data?.access_token) {
@@ -292,11 +297,23 @@ export function createKakao({
     };
   }
 
+  /** v2.17 계정 바꾸기: 연결과 전송 기록을 모두 비운다. 토큰 파일을 못 지우면 throw */
+  function reset() {
+    disconnect();
+    fs.rmSync(tokenFile, { force: true });
+    fs.rmSync(`${tokenFile}.tmp`, { force: true });
+    pendingState = null;
+    sent.clear();
+    daily.count = 0;
+    lastSentAt = null;
+  }
+
   function disconnect() {
+    gen += 1;
     try { fs.rmSync(tokenFile, { force: true }); } catch (e) { /* 무시 */ }
     token = null;
     lastError = null;
   }
 
-  return { configured, createAuthUrl, handleCallback, send, sendTest, status, disconnect, get tokenFile() { return tokenFile; } };
+  return { configured, createAuthUrl, handleCallback, send, sendTest, status, disconnect, reset, get tokenFile() { return tokenFile; } };
 }

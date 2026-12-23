@@ -78,6 +78,19 @@ export function createLedger(file, { log = () => {} } = {}) {
       save();
       return info;
     },
+    /** 체결 확인 중인 주문 [{ uuid, market, side, units, at }] */
+    pendingList() {
+      return Object.entries(data.pending).map(([uuid, v]) => ({ uuid, ...v }));
+    },
+    /** v2.17 계정 바꾸기: 모두 비우고 저장(실패하면 throw) */
+    reset() {
+      data = empty();
+      save();
+    },
+    /** 실거래 장부 { 마켓: 수량(1e-8 단위) } 사본 */
+    liveUnits() {
+      return { ...data.live };
+    },
     snapshot() {
       const fmt = (b) => Object.fromEntries(Object.entries(b).map(([m, u]) => [m, u < 0 ? '알 수 없음' : fromUnits(u)]));
       return { live: fmt(data.live), dry: fmt(data.dry), pending: Object.keys(data.pending).length };

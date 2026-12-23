@@ -5,17 +5,19 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadEnv, setEnvValue, removeEnvKey, setUpbitKeys, clearUpbitKeys, keysFromProcessEnv, UPBIT_KEY_RE } from './env.js';
+import { loadEnv, setEnvValue, removeEnvKey, setUpbitKeys, clearUpbitKeys, scrubEnvBackups, keysFromProcessEnv, UPBIT_KEY_RE } from './env.js';
 import { buildQuery, makeJwt, decodeJwtUnsigned } from './upbit-auth.js';
 import { createLedger, toUnits, fromUnits } from './ledger.js';
 import { createKakao, sanitizeText, ID_RE as NOTIFY_ID_RE } from './kakao.js';
 import { createEngineHost, remoteGate } from './engine-host.js';
+import { SWITCH_PHRASE, PENDING_RECENT_MS, hashAccessKey, newEpoch, dataFiles, createAccount, readMarker, writeMarker, removeMarker, wipeCopies, verifyWiped, finishAccountSwitch } from './account-switch.js';
 import { createRemoteAuth, hashPin, weakPin, PIN_RE, deviceCookie, clearDeviceCookie, cleanDeviceName } from './devices.js';
 
-export const VERSION = '1.8.0';
+export const VERSION = '1.9.0';
 // v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속) · v2.8 remote: 휴대폰·외부에서 접속(Tailscale serve)
 // v2.10 keys: 화면(설정 › 업비트 키)에서 업비트 키 넣기·바꾸기·지우기(쓰기 전용)
-export const FEATURES = ['notify', 'engine', 'remote', 'keys'];
+// v2.17 account-switch: 다른 계정 키로 바꾸면서 기록을 모두 초기화
+export const FEATURES = ['notify', 'engine', 'remote', 'keys', 'account-switch'];
 // 공식 문서 확인 필요(spec 11장 5번): 미체결 조회 경로, 주문 엔드포인트
 const UPBIT_API = 'https://api.upbit.com';
 const OPEN_ORDERS_PATH = '/v1/orders/open';
@@ -34,6 +36,9 @@ const TOKEN_LOCK_MS = 60 * 1000;
 const KEYS_MAX_BODY = 1024;
 const KEYS_RATE_MAX = 5;
 const KEYS_RATE_MS = 10 * 60 * 1000;
+// v2.17 계정 바꾸기: 진행 중 작업을 기다리는 시간, 카카오 알림을 기다리는 시간
+const SWITCH_IDLE_MS = 15 * 1000;
+const SWITCH_NOTIFY_MS = 5 * 1000;
 // 업비트 오류 이름 → 이유(공식 문서 확인 필요)
 const KEY_ERR_REASON = {
   invalid_access_key: 'invalid_key',
@@ -241,7 +246,9 @@ export function createApp(config, {
   devicesFile = path.join(path.dirname(ledgerFile), 'devices.json'),
   auditFile = path.join(path.dirname(ledgerFile), 'remote-audit.log'),
   // v2.10 화면에서 넣은 업비트 키를 쓰는 파일
-  envFile = path.join(SERVER_DIR, '.env')
+  envFile = path.join(SERVER_DIR, '.env'),
+  // v2.17 시험용: 계정 바꾸기의 각 단계 직전에 부른다(throw하면 그 단계가 실패한 것으로 본다)
+  onSwitchStep = () => {}
 } = {}) {
   const hosts = new Set([`127.0.0.1:${config.port}`, `localhost:${config.port}`]);
   const sameOrigins = new Set([...hosts].map((h) => `http://${h}`));
@@ -253,6 +260,14 @@ export function createApp(config, {
   const daily = { date: kstDateKey(), count: 0 };
   const identifiers = new Set();
   const ledger = createLedger(ledgerFile, { log });
+  // v2.17 계정 표시값. 처음 쓰는 버전이면 지금 키를 이 기록의 키로 본다
+  const dataDir = path.dirname(ledgerFile);
+  const switchFiles = { dir: dataDir, ledgerFile, engineFile, devicesFile, auditFile, kakaoTokenFile };
+  const account = createAccount(dataDir, { log });
+  if (config.keyConfigured) account.assume(hashAccessKey(config.accessKey));
+  let ordersInFlight = 0;
+  // busy: 요청 처리 중 · locked: 주문·엔진 조작 거부 · job: 지우다 멈춘 초기화(다시 누르면 이어서)
+  const sw = { busy: false, locked: false, job: null };
   const kakao = createKakao({
     restKey: config.kakaoRestKey,
     clientSecret: config.kakaoClientSecret,
@@ -280,6 +295,7 @@ export function createApp(config, {
     engineKey,
     // 복사본이 아니라 같은 객체 — v2.10 화면에서 키를 바꾸면 keyConfigured를 여기서 함께 고친다
     serverInfo,
+    getEpoch: () => account.epoch,
     now,
     log,
     tickMs: engineTickMs,
@@ -310,7 +326,7 @@ export function createApp(config, {
       return {
         'Access-Control-Allow-Origin': config.pagesOrigin,
         Vary: 'Origin',
-        'Access-Control-Allow-Headers': 'Content-Type, X-Local-Token',
+        'Access-Control-Allow-Headers': 'Content-Type, X-Local-Token, X-Account-Epoch',
         'Access-Control-Allow-Methods': 'GET, POST, DELETE',
         'Access-Control-Allow-Private-Network': 'true'
       };
@@ -515,7 +531,7 @@ export function createApp(config, {
     } else {
       const uuid = out.body.data?.uuid;
       if (uuid) {
-        ledger.addPending(uuid, { market, side: body.side, units, at: Date.now() });
+        ledger.addPending(uuid, { market, side: body.side, units, at: now() });
         confirmOrder(uuid).catch(() => {});
       } else if (body.side === 'bid') {
         log('경고: 주문 번호(uuid)가 없어 매수 체결을 장부에 넣지 못했습니다');
@@ -579,7 +595,15 @@ export function createApp(config, {
         const [code, message] = Array.isArray(err) ? err : ['validation_error', err];
         return fail(res, 400, code, message, cors);
       }
-      return placeOrder(body, res, cors);
+      // v2.17 계정을 바꾸는 중이거나, 화면이 다른 계정의 기록을 갖고 있으면 받지 않는다
+      if (sw.locked) return fail(res, 409, 'switching', '업비트 계정을 바꾸는 중이라 주문을 받지 않습니다', cors);
+      if (!fromEngine(req) && String(req.headers['x-account-epoch'] || '') !== account.epoch) return fail(res, 409, 'account_changed', '업비트 계정이 바뀌어 이 화면의 주문은 받지 않습니다 — 화면을 새로고침하세요', cors);
+      ordersInFlight += 1;
+      try {
+        return await placeOrder(body, res, cors);
+      } finally {
+        ordersInFlight -= 1;
+      }
     } else {
       return fail(res, 404, 'not_found', '없는 API입니다', cors);
     }
@@ -902,12 +926,14 @@ export function createApp(config, {
     };
     const a = await call(API_KEYS_PATH);
     if (!a.ok) return reject(a);
-    const mine = (Array.isArray(a.data) ? a.data : []).find((k) => k && k.access_key === keys.accessKey);
+    const list = (Array.isArray(a.data) ? a.data : []).filter((k) => k && typeof k.access_key === 'string');
+    const mine = list.find((k) => k.access_key === keys.accessKey);
     const expireAt = mine && typeof mine.expire_at === 'string' ? mine.expire_at : null;
     if (expireAt && Date.parse(expireAt) < now()) return { ok: false, code: 'upbit_rejected', reason: 'expired' };
     const b = await call('/v1/accounts');
     if (!b.ok) return reject(b);
-    return { ok: true, code: 'ok', expireAt };
+    // 같은 계정의 키 목록에 이 기록의 키가 있으면 같은 계정(업비트에서 옛 키를 지웠으면 안 보일 수 있어 힌트로만)
+    return { ok: true, code: 'ok', expireAt, sameAccount: !!account.keyHash && list.some((k) => hashAccessKey(k.access_key) === account.keyHash) };
   }
 
   function keyFail(res, v) {
@@ -919,6 +945,7 @@ export function createApp(config, {
   }
 
   function keyBlockedReason(ctx) {
+    if (sw.job) return '계정 바꾸기가 끝나지 않았어요. [다른 계정으로 새로 시작]을 다시 눌러 마무리해 주세요.';
     if (config.keySource === 'env') return '서버 실행 설정(환경변수)에 키가 들어 있어 화면에서 바꿀 수 없어요. 서버 관리자가 실행 설정에서 키를 빼야 해요.';
     if (ctx.channel === 'remote' && !remoteAuth.pinConfigured) return '원격 PIN이 없어 휴대폰에서는 키를 넣을 수 없어요. 서버의 upbit 메뉴나 .env로 PIN을 먼저 정하세요.';
     if (engine.runningLive) return '실거래 봇이 돌고 있어요. 먼저 [모두 정지] 하세요.';
@@ -936,6 +963,11 @@ export function createApp(config, {
       lastCheck: keyState.lastCheck,
       changedAt: keyState.changedAt,
       changedBy: keyState.changedBy,
+      // v2.17 처음 설치(키도 기록도 없음)가 아니면 화면이 [다른 계정으로 새로 시작]·[같은 계정 키 재발급]을 보여 준다
+      switchSupported: true,
+      hasRecords: hasAnyRecords(),
+      incomplete: !!sw.job,
+      accountWarning: accountWarning(),
       canEdit: !blocked,
       blockedReason: blocked,
       pinRequired: ctx.channel === 'remote' || remoteAuth.pinConfigured
@@ -972,6 +1004,252 @@ export function createApp(config, {
     return holds ? ['실거래 보유 장부가 있어요. 같은 업비트 계정의 키가 아니면 봇이 그 코인을 팔 수 없어요.'] : [];
   }
 
+  /** 본문의 두 키를 다듬고 형식을 본다 → { access, secret } 또는 { error } */
+  function readKeyPair(body) {
+    const access = typeof body.accessKey === 'string' ? body.accessKey.trim() : '';
+    const secret = typeof body.secretKey === 'string' ? body.secretKey.trim() : '';
+    const bad = (field, message) => ({ error: { ok: false, status: 400, code: 'key_format', field, message } });
+    if (!UPBIT_KEY_RE.test(access)) return bad('access', access ? 'Access Key는 영문·숫자 20~100자예요(공백·기호 없이)' : 'Access Key를 넣어 주세요');
+    if (!UPBIT_KEY_RE.test(secret)) return bad('secret', secret ? 'Secret Key는 영문·숫자 20~100자예요(공백·기호 없이)' : 'Secret Key를 넣어 주세요');
+    if (access === secret) return bad('secret', '두 칸에 같은 값을 넣었어요');
+    return { access, secret };
+  }
+
+  // ---------- v2.17 다른 계정으로 새로 시작 ----------
+  // 순서: 확인 → 잠금 → 표시 → 옛 키 비움 → 기록 지움 → 새 표시값 → 새 키. 새 키가 있는 순간에는 옛 기록이 없다
+
+  /** 실거래 기록(이 기록을 만든 계정에서만 뜻이 있는 것)이 있는지 */
+  function hasLiveRecords() {
+    const r = engine.records();
+    return Object.values(ledger.liveUnits()).some((u) => u > 0) || ledger.pendingList().length > 0 || r.held.some((h) => h.mode === 'live') || r.trades.live;
+  }
+
+  function hasAnyRecords() {
+    return hasLiveRecords() || engine.records().trades.paper;
+  }
+
+  function accountWarning() {
+    if (!config.keyConfigured || !account.keyHash || hashAccessKey(config.accessKey) === account.keyHash || !hasLiveRecords()) return '';
+    return '지금 업비트 키가 실거래 기록을 만든 키와 달라요(.env를 직접 바꿨을 수 있음). 다른 계정의 키라면 설정 › 업비트 키의 [다른 계정으로 새로 시작]으로 기록을 초기화하세요';
+  }
+
+  /** 켤 때 한 번: 지금 키가 기록의 키와 다르면 경고만 한다. 실거래 기록이 없으면 지금 키를 기록의 키로 바꾼다 */
+  function checkAccountAtStart() {
+    const w = accountWarning();
+    if (!w && config.keyConfigured) saveKeyHash(config.accessKey);
+    return w;
+  }
+
+  function saveKeyHash(access) {
+    try {
+      account.save({ keyHash: hashAccessKey(access) });
+    } catch (e) {
+      log(`경고: 계정 표시 파일을 저장하지 못했습니다(${e && e.code ? e.code : 'error'})`);
+    }
+  }
+
+  /** 시작 전에 취소된 바꾸기의 표시가 남아 있으면 먼저 지운다(키가 바뀐 뒤 켜면 '마무리'로 오해해 기록을 지우므로) */
+  function clearStaleMarker() {
+    if (!sw.job && readMarker(dataDir)) removeMarker(dataDir);
+  }
+
+  const pendingRecent = (p) => now() - (Number(p.at) || 0) < PENDING_RECENT_MS;
+
+  /** 10분 넘게 확인되지 않은 주문: 옛 키로 한 번 더 조회해 정리한다(모르면 그대로 둔다) */
+  async function settleOldPending() {
+    if (!config.keyConfigured) return;
+    for (const p of ledger.pendingList().filter((x) => !pendingRecent(x)).slice(0, 10)) {
+      const r = await upbit('GET', '/v1/order', { uuid: p.uuid });
+      if (r.status === 200 && isFinal(r.body.data)) settle(p.uuid, r.body.data);
+    }
+  }
+
+  /** 옛 계정에 남는 진짜 코인: 실거래 장부 + 실거래 봇 보유(DRY-RUN 보유분은 뺀다) */
+  function switchHoldings() {
+    const units = {};
+    for (const [m, u] of Object.entries(ledger.liveUnits())) if (u > 0) units[m] = u;
+    for (const h of engine.records().held) {
+      if (h.mode === 'live' && !h.dryRun && h.market) units[h.market] = Math.max(units[h.market] || 0, toUnits(h.qty));
+    }
+    const holdings = Object.keys(units).sort().map((market) => ({ market, qty: fromUnits(units[market]) }));
+    const unknown = ledger.pendingList().filter((p) => !pendingRecent(p)).map((p) => p.uuid).sort();
+    // 화면에서 본 목록과 지우기 직전 목록이 같은지 비교하는 값
+    const tag = crypto.createHash('sha256').update(JSON.stringify([holdings, unknown])).digest('hex').slice(0, 16);
+    return { holdings, unknownOrders: unknown.length, tag };
+  }
+
+  /** 지금 바꿀 수 없는 이유 { code, message } 또는 null */
+  function switchBusyReason() {
+    const run = engine.runningMarkets;
+    if (run.length) return { code: 'running', message: `실행 중인 종목이 있어요(${run.join(', ')}). 먼저 [모두 정지] 하세요` };
+    if (ordersInFlight > 0 || ledger.pendingList().some(pendingRecent)) return { code: 'order_pending', message: '주문을 보내는 중이거나 체결을 확인하는 중이에요. 잠시 뒤에 다시 하세요(최대 10분)' };
+    return null;
+  }
+
+  async function switchPreview(ctx) {
+    if (!sw.busy && !sw.job) await settleOldPending();
+    const h = switchHoldings();
+    const busy = sw.job ? null : switchBusyReason();
+    const env = config.keySource === 'env' || (ctx.channel === 'remote' && !remoteAuth.pinConfigured) ? keyBlockedReason({ ...ctx }) : '';
+    const blockedReason = sw.busy ? '이미 계정을 바꾸는 중이에요' : env || busy?.message || '';
+    return {
+      ok: true,
+      running: engine.runningMarkets,
+      pending: ledger.pendingList().filter(pendingRecent).length,
+      holdings: h.holdings,
+      unknownOrders: h.unknownOrders,
+      holdingsTag: h.tag,
+      hasRecords: hasAnyRecords(),
+      incomplete: !!sw.job,
+      canSwitch: !blockedReason,
+      blockedReason,
+      phrase: SWITCH_PHRASE,
+      pinRequired: ctx.channel === 'remote' || remoteAuth.pinConfigured
+    };
+  }
+
+  function lockForSwitch(v) {
+    sw.locked = v;
+    engine.setLocked(v);
+  }
+
+  async function handleSwitch(res, ctx, body) {
+    const stop = (status, code, message, extra = {}) => {
+      keyAudit(ctx, 'keys_switch', code);
+      return send(res, status, { ok: false, status, code, message, ...extra });
+    };
+    if (config.keySource === 'env') return stop(409, 'key_from_env', '서버 실행 설정(환경변수)에 키가 박혀 있어 화면에서 바꿀 수 없어요');
+    const g = keyPinGate(ctx, body);
+    if (g) {
+      keyAudit(ctx, 'keys_switch', g.body.code);
+      return send(res, g.status, g.body);
+    }
+    if (typeof body.confirmPhrase !== 'string' || body.confirmPhrase.trim() !== SWITCH_PHRASE) return stop(403, 'confirm_required', `확인 문구 "${SWITCH_PHRASE}"를 그대로 입력해 주세요`);
+    const k = readKeyPair(body);
+    if (k.error) {
+      keyAudit(ctx, 'keys_switch', 'key_format');
+      return send(res, 400, k.error);
+    }
+    if (!sw.job) {
+      const b = switchBusyReason();
+      if (b) return stop(409, b.code, b.message);
+    }
+    const v = await verifyKeys({ accessKey: k.access, secretKey: k.secret });
+    if (!v.ok) {
+      if (v.code === 'upbit_unreachable') return stop(502, 'upbit_unreachable', '업비트에 연결하지 못해 새 키를 확인하지 못했어요. 아무것도 지우지 않았어요. 잠시 뒤 다시 하세요');
+      keyAudit(ctx, 'keys_switch', v.reason);
+      return keyFail(res, v);
+    }
+    if (!sw.job) {
+      if ((v.sameAccount || hashAccessKey(k.access) === account.keyHash) && body.sameAccountOk !== true) {
+        return stop(409, 'same_account', '지금과 같은 업비트 계정의 키 같아요. 기록을 유지하려면 [같은 계정 키 재발급]을 쓰세요');
+      }
+      // 여기부터 새 조작·주문을 받지 않고, 이미 받은 것이 끝난 뒤 다시 검사한다
+      lockForSwitch(true);
+      let begun = false;
+      try {
+        const idle = await engine.whenIdle(SWITCH_IDLE_MS);
+        const b = switchBusyReason() || (idle ? null : { code: 'order_pending', message: '진행 중인 작업이 끝나지 않았어요. 잠시 뒤에 다시 하세요' });
+        if (b) return stop(409, b.code, b.message);
+        await settleOldPending();
+        if (body.holdingsSeen !== switchHoldings().tag) return stop(409, 'holdings_changed', '보유 목록이 화면에서 본 것과 달라졌어요. 다시 확인해 주세요');
+        const owner = ctx.channel === 'remote' || engine.owner === 'server' ? 'server' : 'none';
+        const job = { epoch: newEpoch(), oldKeyHash: config.keyConfigured ? hashAccessKey(config.accessKey) : '', keepDeviceId: ctx.device?.id || '', owner, at: now() };
+        try {
+          onSwitchStep('marker');
+          writeMarker(dataDir, { ...job, phase: 'prepared' });
+          onSwitchStep('clear-key');
+          clearUpbitKeys(envFile);
+        } catch (e) {
+          try { removeMarker(dataDir); } catch (e2) { /* 옛 키 그대로라 다음에 켤 때 취소된다 */ }
+          log(`경고: 계정 바꾸기를 시작하지 못했습니다(${e && e.code ? e.code : 'error'})`);
+          return stop(500, 'env_write_failed', '서버 파일에 쓰지 못했어요. 아무것도 지우지 않았어요(이전 키·기록 그대로)');
+        }
+        begun = true;
+        sw.job = { ...job, notified: false };
+        engine.freezeStorage();
+        config.accessKey = '';
+        config.secretKey = '';
+        config.keyConfigured = false;
+        config.keyExpireAt = null;
+        config.keySource = 'none';
+        serverInfo.keyConfigured = false;
+        engine.disarm();
+      } finally {
+        if (!begun) lockForSwitch(false);
+      }
+    }
+    const job = sw.job;
+    const who = keyWho(ctx);
+    const warnings = [];
+    try {
+      if (!job.notified) {
+        job.notified = true;
+        await engine.notifyAndWait(`keys:switch:${job.epoch}`, `🔑 업비트 계정 바꾸기를 시작했어요(${who.label}). 기록을 모두 지우고 이 카카오 연결도 끊어요. 본인이 아니면 업비트 › Open API 관리에서 키를 삭제하세요`, SWITCH_NOTIFY_MS);
+      }
+      // 이어서 할 때 다른 기기로 누를 수 있다 — 남길 기기는 지금 누른 기기
+      job.keepDeviceId = ctx.device?.id || '';
+      if (ctx.channel === 'remote') job.owner = 'server';
+      writeMarker(dataDir, { epoch: job.epoch, oldKeyHash: job.oldKeyHash, keepDeviceId: job.keepDeviceId, owner: job.owner, at: job.at, phase: 'wiping' });
+      onSwitchStep('kakao');
+      kakao.reset();
+      onSwitchStep('engine');
+      engine.resetForNewAccount(job.owner);
+      onSwitchStep('ledger');
+      ledger.reset();
+      daily.date = kstDateKey();
+      daily.count = 0;
+      identifiers.clear();
+      requestIds.clear();
+      onSwitchStep('devices');
+      remoteAuth.removeAllExcept(job.keepDeviceId);
+      onSwitchStep('copies');
+      wipeCopies(switchFiles);
+      const failed = scrubEnvBackups(envFile);
+      if (failed) warnings.push(`.env 백업 ${failed}개에서 옛 키를 지우지 못했어요. 서버에서 직접 지워 주세요.`);
+      onSwitchStep('verify');
+      verifyWiped(switchFiles, { keepDeviceId: job.keepDeviceId });
+      onSwitchStep('epoch');
+      account.save({ epoch: job.epoch, keyHash: '' });
+      onSwitchStep('unmark');
+      removeMarker(dataDir);
+    } catch (e) {
+      log(`경고: 계정 바꾸기 중 기록을 다 지우지 못했습니다(${e && e.code ? e.code : 'error'}) — 봇을 잠가 두었습니다`);
+      return stop(500, 'switch_incomplete', '기록을 다 지우지 못해 멈췄어요. 키를 비우고 봇을 잠가 두었어요. 다시 누르거나 서버를 다시 켜면 이어서 마무리해요');
+    }
+    sw.job = null;
+    Object.assign(keyState, { lastCheck: null, changedAt: now(), changedBy: who.tag });
+    let saved = true;
+    try {
+      onSwitchStep('new-key');
+      setUpbitKeys(envFile, k.access, k.secret);
+    } catch (e) {
+      saved = false;
+      log(`경고: 새 업비트 키를 .env에 쓰지 못했습니다(${e && e.code ? e.code : 'error'})`);
+    }
+    if (saved) {
+      config.accessKey = k.access;
+      config.secretKey = k.secret;
+      config.keyConfigured = true;
+      config.keySource = 'file';
+      config.keyExpireAt = v.expireAt;
+      serverInfo.keyConfigured = true;
+      keyState.lastCheck = { ok: true, code: 'ok', at: now() };
+      saveKeyHash(k.access);
+    }
+    lockForSwitch(false);
+    try {
+      engine.startFresh();
+    } catch (e) {
+      log(`경고: 새 계정 상태로 엔진을 켜지 못했습니다(${e && e.name})`);
+      warnings.push('봇 화면을 켜지 못했어요. 서버를 다시 켜 주세요.');
+    }
+    if (!saved) return stop(500, 'key_save_failed', '기록 초기화는 끝났는데 새 키를 저장하지 못했어요. [키 넣기]로 키만 다시 넣어 주세요', { accountEpoch: account.epoch });
+    keyAudit(ctx, 'keys_switch', 'ok');
+    log(`업비트 계정을 바꾸고 기록을 모두 초기화했습니다(${who.tag})`);
+    return send(res, 200, { ok: true, configured: true, accountEpoch: account.epoch, owner: job.owner, expireAt: config.keyExpireAt || null, check: keyState.lastCheck, warnings });
+  }
+
   async function handleKeys(req, res, url, ctx) {
     const route = `${req.method} ${url.pathname}`;
     const remote = ctx.channel === 'remote';
@@ -980,11 +1258,13 @@ export function createApp(config, {
     // 키는 본문으로만(주소는 로그에 남을 수 있다)
     if (url.search) return fail(res, 400, 'key_in_query', '주소에 값을 넣지 마세요(본문으로만 받아요)');
     if (route === 'GET /api/keys/status') return send(res, 200, keyStatus(ctx));
+    if (route === 'GET /api/keys/switch') return send(res, 200, await switchPreview(ctx));
+    const isSwitch = route === 'POST /api/keys/switch';
     const isSave = route === 'POST /api/keys';
     const isDelete = route === 'DELETE /api/keys';
     const isCheck = route === 'POST /api/keys/check';
-    if (!isSave && !isDelete && !isCheck) return fail(res, 404, 'not_found', '없는 API입니다');
-    const action = isSave ? 'keys_set' : isDelete ? 'keys_delete' : 'keys_check';
+    if (!isSave && !isDelete && !isCheck && !isSwitch) return fail(res, 404, 'not_found', '없는 API입니다');
+    const action = isSave ? 'keys_set' : isDelete ? 'keys_delete' : isSwitch ? 'keys_switch' : 'keys_check';
     if (!takeKeyAttempt(`${ctx.channel}:${isCheck ? 'check' : 'write'}`)) {
       keyAudit(ctx, action, 'key_rate_limited');
       return fail(res, 429, 'key_rate_limited', '키 저장 시도가 너무 많아요. 10분 뒤에 다시 하세요');
@@ -1000,6 +1280,11 @@ export function createApp(config, {
         return fail(res, 400, 'validation_error', 'JSON 형식 오류');
       }
       if (!body || typeof body !== 'object' || Array.isArray(body)) body = {};
+    }
+    if (isSwitch) {
+      if (sw.busy) return fail(res, 409, 'switching', '이미 계정을 바꾸는 중이에요. 잠시 기다려 주세요');
+      sw.busy = true;
+      return keyLock(() => handleSwitch(res, ctx, body)).finally(() => { sw.busy = false; });
     }
     if (isCheck) {
       return keyLock(async () => {
@@ -1019,6 +1304,10 @@ export function createApp(config, {
         done('key_from_env');
         return fail(res, 409, 'key_from_env', '서버 실행 설정(환경변수)에 키가 박혀 있어 화면에서 바꿀 수 없어요');
       }
+      if (sw.job) {
+        done('switch_incomplete');
+        return fail(res, 409, 'switch_incomplete', '계정 바꾸기가 끝나지 않았어요. [다른 계정으로 새로 시작]을 다시 눌러 마무리해 주세요');
+      }
       const g = keyPinGate(ctx, body);
       if (g) {
         done(g.body.code);
@@ -1027,15 +1316,12 @@ export function createApp(config, {
       let access = '';
       let secret = '';
       if (isSave) {
-        access = typeof body.accessKey === 'string' ? body.accessKey.trim() : '';
-        secret = typeof body.secretKey === 'string' ? body.secretKey.trim() : '';
-        const bad = (field, message) => {
+        const k = readKeyPair(body);
+        if (k.error) {
           done('key_format');
-          return send(res, 400, { ok: false, status: 400, code: 'key_format', field, message });
-        };
-        if (!UPBIT_KEY_RE.test(access)) return bad('access', access ? 'Access Key는 영문·숫자 20~100자예요(공백·기호 없이)' : 'Access Key를 넣어 주세요');
-        if (!UPBIT_KEY_RE.test(secret)) return bad('secret', secret ? 'Secret Key는 영문·숫자 20~100자예요(공백·기호 없이)' : 'Secret Key를 넣어 주세요');
-        if (access === secret) return bad('secret', '두 칸에 같은 값을 넣었어요');
+          return send(res, 400, k.error);
+        }
+        ({ access, secret } = k);
       }
       if (engine.runningLive) {
         done('live_running');
@@ -1044,6 +1330,9 @@ export function createApp(config, {
       const who = keyWho(ctx);
       if (isDelete) {
         try {
+          clearStaleMarker();
+          // 지운 뒤 다른 계정의 키를 넣는 것을 알아보도록, 이 기록의 키(해시)를 남긴다
+          account.save();
           clearUpbitKeys(envFile);
         } catch (e) {
           done('env_write_failed');
@@ -1073,7 +1362,14 @@ export function createApp(config, {
         done('live_running');
         return fail(res, 409, 'live_running', '실거래 봇이 돌고 있어요. 먼저 [모두 정지] 하세요');
       }
+      // v2.17 실거래 기록이 있는데 같은 계정의 키인지 모르면 저장 전에 한 번 묻는다("새 키 + 옛 기록" 방지)
+      const same = !!v.sameAccount || (!!account.keyHash && hashAccessKey(access) === account.keyHash);
+      if (!same && hasLiveRecords() && body.sameAccountConfirmed !== true) {
+        done('account_unsure');
+        return fail(res, 409, 'account_unsure', '지금까지의 실거래 기록과 같은 업비트 계정의 키인지 알 수 없어요. 다른 계정이면 [다른 계정으로 새로 시작]을 쓰세요');
+      }
       try {
+        clearStaleMarker();
         setUpbitKeys(envFile, access, secret);
       } catch (e) {
         done('env_write_failed');
@@ -1085,6 +1381,7 @@ export function createApp(config, {
       config.keyConfigured = true;
       config.keySource = 'file';
       config.keyExpireAt = v.ok ? v.expireAt : null;
+      saveKeyHash(access);
       serverInfo.keyConfigured = true;
       engine.disarm();
       const check = { ok: !!v.ok, code: v.ok ? 'ok' : 'unchecked', at: now() };
@@ -1094,7 +1391,7 @@ export function createApp(config, {
       done(v.ok ? 'ok' : 'ok_unchecked');
       log(`업비트 키를 바꿨습니다(${who.tag}${v.ok ? '' : ' · 업비트 확인 없이 저장'})`);
       engine.notifyText(`keys:set:${now()}`, `🔑 업비트 키가 바뀌었어요(${who.label}). 본인이 아니면 업비트 › Open API 관리에서 키를 삭제하세요`);
-      return send(res, 200, { ok: true, configured: true, expireAt: config.keyExpireAt || null, check, warnings: liveHoldingWarning() });
+      return send(res, 200, { ok: true, configured: true, expireAt: config.keyExpireAt || null, check, warnings: same ? [] : liveHoldingWarning() });
     });
   }
 
@@ -1225,6 +1522,8 @@ export function createApp(config, {
           allowedMarkets: config.allowedMarkets,
           allowPagesOrigin: config.allowPagesOrigin,
           keyExpireAt: config.keyExpireAt || null,
+          // v2.17 뜻 없는 무작위 값: 브라우저에 남은 기록이 이 계정의 것인지 비교용('' = 계정을 바꾼 적 없음)
+          accountEpoch: account.epoch,
           features: FEATURES,
           // v2.5 화면이 로그인(토큰) 전에 원격 보기 여부를 알도록 실행 주체만 알린다
           engine: { owner: engine.owner, mode: engine.mode },
@@ -1250,6 +1549,8 @@ export function createApp(config, {
   server.engine = engine;
   server.remoteAuth = remoteAuth;
   server.serverInfo = serverInfo;
+  server.account = account;
+  server.checkAccountAtStart = checkAccountAtStart;
   server.on('close', () => engine.shutdown());
   return server;
 }
@@ -1307,6 +1608,15 @@ export function start() {
     process.exitCode = 0;
     return null;
   }
+  // v2.17 계정 바꾸기가 중간에 멈췄으면 .env·장부를 읽기 전에 취소하거나 마무리한다. 못 하면 시작하지 않는다
+  try {
+    finishAccountSwitch({ envFile, files: dataFiles(path.join(SERVER_DIR, 'data')), log: (m) => console.log(m) });
+  } catch (e) {
+    console.log(`업비트 계정 바꾸기를 마무리하지 못해 서버를 시작하지 않습니다(${e.code || e.name}).`);
+    console.log(`  ${path.join(SERVER_DIR, 'data')} 폴더와 .env에 쓸 수 있는지 확인한 뒤 다시 켜 주세요. 옛 기록으로 새 계정이 매매하는 것을 막기 위한 멈춤입니다.`);
+    process.exitCode = 1;
+    return null;
+  }
   const env = loadEnv(envFile);
   let newToken = false;
   if (!env.LOCAL_TOKEN) {
@@ -1348,6 +1658,8 @@ export function start() {
     console.log(`API 키 설정: ${config.keyConfigured ? '예' : '아니오'} · 허용 마켓: ${config.allowedMarkets.join(', ')} · 1회 최대 ${config.maxOrderKrw}원 · 하루 ${config.dailyMaxOrders}회`);
     if (config.keySource === 'env') console.log('경고: 업비트 키가 서버 실행 환경(환경변수)에 들어 있어 .env·화면(설정 › 업비트 키)으로 바꿔도 무시됩니다. 실행 설정(systemd Environment= 등)에서 키를 빼세요');
     else console.log('업비트 키는 화면(설정 › 업비트 키)에서도 넣고 바꿀 수 있어요(서버 재시작 불필요)');
+    const accWarn = server.checkAccountAtStart();
+    if (accWarn) console.log(`경고: ${accWarn}`);
     if (config.pagesOrigin) console.log(`추가 허용 출처: ${config.pagesOrigin}`);
     if (config.kakaoRestKey && config.kakaoClientSecret) console.log(`카카오톡 알림: 키 설정됨 · 리다이렉트 ${config.kakaoRedirectUri} · 하루 최대 ${config.notifyDailyMax}건`);
     for (const w of config.remote.warnings) console.log(`경고: ${w}`);

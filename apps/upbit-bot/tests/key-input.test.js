@@ -577,7 +577,12 @@ test('실거래 실행 중이면 저장·지우기 409 live_running, 정지 뒤 
     await t.local('POST', '/api/engine/stop', { all: true });
     assert.equal(t.server.engine.runningLive, false);
     assert.equal(t.server.engine.armed, true);
+    // v2.17: 보유 기록이 있는데 같은 계정인지 모르면 먼저 묻는다(account_unsure) → 확인하면 저장 + 경고
     r = await t.local('POST', '/api/keys', { accessKey: NEW_A, secretKey: NEW_S });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.code, 'account_unsure');
+    assert.equal(t.readEnv(), ENV_TEXT);
+    r = await t.local('POST', '/api/keys', { accessKey: NEW_A, secretKey: NEW_S, sameAccountConfirmed: true });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.body.warnings.length, 1);
     assert.match(r.body.warnings[0], /같은 업비트 계정/);
