@@ -144,8 +144,8 @@ function buildCard(r, { onSelect, onToggle, onBuy, onSettings, onSell }) {
   // v2.2 지금 매수 / 추가 매수(보유 중이면 "추가")
   const buy = el('button', { type: 'button', class: 'slot-buy' });
   buy.addEventListener('click', () => onBuy?.(r.id));
-  // v2.6 카드 아래 버튼 줄: ⚙ 설정(종목 설정 창), 매도(보유 중일 때만). 본문 버튼 밖에 둔다(버튼 안 버튼 금지)
-  const settingsBtn = el('button', { type: 'button', class: 'btn small card-settings', text: '⚙ 설정' });
+  // v2.6 카드 아래 버튼 줄: ⚙ 매매설정(종목 설정 창), 매도(보유 중일 때만). 본문 버튼 밖에 둔다(버튼 안 버튼 금지)
+  const settingsBtn = el('button', { type: 'button', class: 'btn small card-settings', text: '⚙ 매매설정' });
   settingsBtn.addEventListener('click', () => onSettings?.(r.id, settingsBtn));
   const sell = el('button', { type: 'button', class: 'btn small card-sell', text: '매도', hidden: true });
   sell.addEventListener('click', () => onSell?.(r.id, sell));
@@ -268,7 +268,7 @@ function updateCard(li, r) {
 
   const who = r.name || r.code;
   const gear = li.querySelector('.card-settings');
-  if (gear) setAria(gear, 'aria-label', `${who} 종목 설정 열기`);
+  if (gear) setAria(gear, 'aria-label', `${who} 매매설정 열기`);
   const sell = li.querySelector('.card-sell');
   if (sell) {
     if (sell.hidden !== !r.sellVisible) sell.hidden = !r.sellVisible;

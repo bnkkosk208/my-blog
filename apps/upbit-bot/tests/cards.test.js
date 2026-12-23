@@ -78,10 +78,10 @@ test('cards-4 acctDiffView: 모의·같은 수량은 없음, 다르면 배지와
   assert.equal(v.text, '계좌 보유(전체) 0.0012 BTC · 봇 보유 0.0007 BTC — 봇은 자기가 산 수량만 매도합니다');
 });
 
-test('cards-5 설정 문구: 계좌 한도 설명은 ⚙ 설정을 가리키고 봇 탭 표현 없음', () => {
+test('cards-5 설정 문구: 계좌 한도 설명은 ⚙ 매매설정을 가리키고 봇 탭 표현 없음', () => {
   assert.ok(!html.includes('봇 탭'));
   const acc = html.slice(html.indexOf('id="account-config"'), html.indexOf('</fieldset>', html.indexOf('id="account-config"')));
-  assert.ok(acc.includes('⚙ 설정'));
+  assert.ok(acc.includes('⚙ 매매설정'));
   assert.ok(html.includes('aria-label="종목 카드 · 눌러서 로그·백테스트 대상 선택"'));
 });
 
