@@ -31,9 +31,10 @@ test('cards-2 종목 설정 창 안에 폼·상태·버튼이 있고 안전장�
   const dlg = html.slice(start, html.indexOf('</dialog>', start));
   assert.match(dlg, /aria-labelledby="slot-dialog-title"/);
   for (const id of ['slot-dialog-title', 'slot-edit-name', 'bot-config', 'start-btn', 'stop-btn', 'remove-slot-btn', 'remove-note', 'slot-dialog-close',
-    'bot-status', 'bot-rsi', 'next-eval', 'indicator-line', 'queue-wait', 'acct-diff', 'slot-server-note', 'market-select', 'sl-on', 'tp-on', 'live-max-warning']) {
+    'bot-status', 'bot-rsi', 'next-eval', 'indicator-line', 'queue-wait', 'acct-diff', 'slot-server-note', 'market-search', 'sl-on', 'tp-on', 'live-max-warning']) {
     assert.ok(dlg.includes(`id="${id}"`), `창 안에 ${id} 없음`);
   }
+  assert.ok(!html.includes('market-select'), 'v2.16 선택 상자 제거');
   assert.ok(!/<details[^>]*slot-safety/.test(html), '안전장치가 <details>');
   assert.match(dlg, /<section class="slot-safety" id="slot-safety"[^>]*hidden>/); // v2.9.4 화면에서 숨김
   assert.match(dlg, /<div class="copy-row" hidden>/); // v2.9.4 설정 가져오기 숨김

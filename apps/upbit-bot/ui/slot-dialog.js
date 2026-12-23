@@ -61,7 +61,7 @@ export function closeSlotDialog({ skipFocus = false } = {}) {
 function focusFirst(dlg) {
   const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
   // 삭제 버튼에는 처음 포커스를 주지 않는다(위험 동작)
-  const ids = coarse ? ['#slot-dialog-x'] : ['#market-select', '#stop-btn', '#start-btn', '#slot-dialog-close'];
+  const ids = coarse ? ['#slot-dialog-x'] : ['#market-search', '#stop-btn', '#start-btn', '#slot-dialog-close'];
   const candidates = ids.map((s) => dlg.querySelector(s));
   const t = candidates.find((n) => n && !n.disabled && !n.hidden && !n.closest('fieldset:disabled'));
   t?.focus();
@@ -77,6 +77,15 @@ const isTextInput = (n) => !!n && (n.tagName === 'TEXTAREA' || (n.tagName === 'I
 /** .kb-open 붙이기/떼기(키보드가 열리면 아래 버튼 줄을 숨겨 입력 공간 확보. 헤더 ✕는 남음) */
 export function setSheetKeyboard(dlg, open) {
   dlg.classList.toggle('kb-open', !!open);
+}
+
+/** v2.16 종목 검색 목록이 열려 있으면 검색칸을 본문 맨 위로 맞춰 아래 목록 자리를 넓힌다 */
+export function alignMarketSearch(dlg) {
+  if (!dlg.classList.contains('picking')) return;
+  const body = dlg.querySelector('.slot-dialog-body');
+  const input = dlg.querySelector('#market-search');
+  // scrollIntoView는 overflow:hidden인 창 자체까지 밀어 머리글이 사라지므로 본문만 스크롤한다
+  if (body && input) body.scrollTop += input.getBoundingClientRect().top - body.getBoundingClientRect().top - 6;
 }
 
 /**
@@ -95,7 +104,9 @@ export function initSheetKeyboard(dlg) {
   body?.addEventListener('focusin', (e) => {
     if (!isTextInput(e.target)) return;
     requestAnimationFrame(() => {
-      e.target.scrollIntoView?.({ block: 'center', behavior: reduce() ? 'auto' : 'smooth' });
+      // 종목 검색칸은 가운데 대신 위쪽(목록이 열려 있을 때만)
+      if (e.target.id === 'market-search') alignMarketSearch(dlg);
+      else e.target.scrollIntoView?.({ block: 'center', behavior: reduce() ? 'auto' : 'smooth' });
       sync();
     });
   });
@@ -103,6 +114,6 @@ export function initSheetKeyboard(dlg) {
   body?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && isTextInput(e.target) && e.target.type !== 'search' && !e.isComposing) e.target.blur();
   });
-  vv?.addEventListener('resize', sync);
+  vv?.addEventListener('resize', () => { sync(); alignMarketSearch(dlg); });
   dlg.addEventListener('close', () => setSheetKeyboard(dlg, false));
 }

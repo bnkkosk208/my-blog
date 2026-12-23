@@ -325,10 +325,41 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 
 /* ========== 패널(선택 종목 설정·백테스트·로그) ========== */
 .slot-edit-title { margin-top: 0; }
-.market-pick { display: flex; gap: 6px; }
-.market-pick #market-select { flex: 1 1 auto; min-width: 0; font-weight: 600; }
-.market-pick #market-search { flex: 0 1 110px; min-width: 0; }
-.field .market-pick .input { width: auto; }
+/* v2.16 종목 검색 콤보박스: 목록은 입력칸 아래에 자리를 차지하며 펼치고 목록만 스크롤 */
+.market-pick { position: relative; }
+.market-go {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 44px; padding: 0; border: 0; background: none;
+  color: var(--text); font-size: 1rem; cursor: pointer;
+}
+.market-go:disabled { opacity: 0.6; cursor: not-allowed; }
+.market-pick #market-search { padding-left: 44px; font-weight: 600; text-overflow: ellipsis; }
+.market-panel { margin-top: 4px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.market-note { margin: 0; padding: 4px 10px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); color: var(--text-muted); font-size: 0.75rem; }
+.market-list {
+  position: relative; list-style: none; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain;
+  max-height: min(360px, max(104px, calc(var(--vvh, 100dvh) - 290px)));
+}
+.slot-dialog.kb-open.picking .market-list { max-height: min(360px, max(104px, calc(var(--vvh, 100dvh) - 160px))); }
+.slot-dialog.kb-open.picking .slot-dialog-price { display: none; }
+.mk-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; gap: 0 10px;
+  box-sizing: border-box; min-height: 52px; padding: 5px 10px; line-height: 1.35; cursor: pointer;
+}
+.mk-row + .mk-row { border-top: 1px solid var(--border); }
+.mk-row.active { background: var(--bg-subtle); box-shadow: inset 3px 0 0 var(--accent); }
+@media (hover: hover) { .mk-row:not(.used):hover { background: var(--bg-subtle); } }
+.mk-row.used { cursor: not-allowed; }
+.mk-row.used > * { opacity: 0.55; }
+.mk-name { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.mk-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.mk-warn, .mk-current { flex: none; font-size: 0.75rem; font-weight: 600; }
+.mk-warn { color: var(--warn); }
+.mk-current { color: var(--accent); }
+.mk-code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 0.8rem; }
+.mk-price, .mk-chg { text-align: right; white-space: nowrap; }
+.mk-price { font-weight: 600; }
+.mk-chg { font-size: 0.8rem; }
+.market-empty { margin: 0; padding: 14px 10px; color: var(--text-muted); overflow-wrap: anywhere; }
 .slot-safety { margin: 4px 0 10px; border: 1px solid var(--border); border-radius: var(--radius); padding: 0 10px 8px; }
 .slot-safety > .sub-title { margin: 10px 0 6px; font-size: 0.9rem; }
 .copy-row { display: flex; gap: 6px; margin: 6px 0; }

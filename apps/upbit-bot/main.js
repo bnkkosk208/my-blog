@@ -17,7 +17,8 @@ import * as V from './ui/views.js';
 import { tradePoints, nearestPoint, cardPointLines, buyHitNote, dipPrevClose, dipPriceFromDrop, dipPriceCheck, startBaseCardText, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
 import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, minPositive } from './ui/manual-buy.js';
 import { renderBoard, renderAccountSummary, holdingView, cardActionsView, acctDiffView, barRunView } from './ui/slots.js';
-import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote, initSheetKeyboard } from './ui/slot-dialog.js';
+import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote, initSheetKeyboard, alignMarketSearch } from './ui/slot-dialog.js';
+import { createMarketPicker } from './ui/market-picker.js';
 import { planCandleLoads, previewBackoff } from './ui/board.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog, verifyToken, CONFIRM_PHRASE } from './ui/live-gate.js';
 import { RemoteManager, createEngineApi, REMOTE_HEADERS } from './ui/remote.js';
@@ -25,7 +26,7 @@ import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remote
 import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.15.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.16.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -121,6 +122,7 @@ let manager = null;
 let feed = null;
 let monitor = null;
 let notifier = null;
+let picker = null; // 종목 검색 콤보박스(v2.16)
 
 function showDataNotice(msg) {
   const el = $('feed-reason');
@@ -307,7 +309,7 @@ async function loadMarkets() {
       setTimeout(loadMarkets, 30000);
     }
   }
-  renderMarketOptions($('market-search').value);
+  picker?.refresh();
   renderSelectedHeader();
   renderLogSlotOptions();
   renderCopyOptions();
@@ -316,31 +318,13 @@ async function loadMarkets() {
   scheduleRows();
 }
 
-// 슬롯 편집 폼의 마켓 선택: 다른 슬롯이 쓰는 마켓은 고를 수 없다
-function renderMarketOptions(query = '') {
-  const slot = selected();
-  const sel = $('market-select');
-  const q = query.trim().toLowerCase();
-  let list = app.markets.length ? app.markets : [marketInfo(slot.market)];
-  if (q) list = list.filter((m) => m.market.toLowerCase().includes(q) || m.korean.toLowerCase().includes(q) || m.english.toLowerCase().includes(q));
-  if (slot.market && !list.some((m) => m.market === slot.market)) list = [marketInfo(slot.market), ...list];
-  V.clear(sel);
-  if (!slot.market) sel.append(V.el('option', { value: '', text: '마켓을 고르세요' }));
-  for (const m of list) {
-    const usedBy = settings.slots.findIndex((s) => s.id !== slot.id && s.market === m.market);
-    const text = `${m.korean ? `${m.korean} ` : ''}${m.market}${m.warning ? ' [유의]' : ''}${usedBy >= 0 ? ` (슬롯 ${usedBy + 1} 사용 중)` : ''}`;
-    sel.append(V.el('option', { value: m.market, text, disabled: usedBy >= 0 }));
-  }
-  sel.value = slot.market;
-}
-
 function changeMarket(market) {
   const slot = selected();
   const e = engineOf(slot.id);
   if (e?.running) return;
   const r = canChangeMarket(settings, slot.id, market, allStates());
   if (!r.ok) {
-    $('market-select').value = slot.market;
+    picker?.refresh();
     confirmDialog('마켓 변경', [r.error], { cancel: false });
     return;
   }
@@ -352,7 +336,7 @@ function changeMarket(market) {
   app.backtest = null;
   app.previewRetryAt = 0;
   V.renderBacktest($('backtest-result'), null);
-  renderMarketOptions($('market-search').value);
+  picker?.refresh();
   renderSelected();
   renderLogSlotOptions();
   renderCopyOptions();
@@ -728,6 +712,7 @@ function scheduleRows() {
 
 function selectSlot(id) {
   if (id === settings.selectedSlotId) return;
+  picker?.close();
   settings.selectedSlotId = id;
   saveSettings();
   app.backtest = null;
@@ -913,7 +898,7 @@ function renderSelectedHeader() {
 function renderSelected() {
   const slot = selected();
   renderSelectedHeader();
-  renderMarketOptions($('market-search').value);
+  picker?.refresh();
   renderStrategy();
   fillForm();
   renderCopyOptions();
@@ -1212,8 +1197,20 @@ function initForms() {
   $('dl-on').checked = !!acc.dailyLossLimit.on;
   $('dl-on').addEventListener('change', (e) => { acc.dailyLossLimit.on = e.target.checked; saveSettings(); validateForm(); });
 
-  $('market-search').addEventListener('input', (e) => renderMarketOptions(e.target.value));
-  $('market-select').addEventListener('change', (e) => changeMarket(e.target.value));
+  // 목록 시세(fetchAll)는 표시 전용이라 picker 안에만 둔다. 실시간 시세는 읽기만 한다
+  picker = createMarketPicker({
+    els: {
+      dlg: $('slot-dialog'), root: $('market-field'), input: $('market-search'), go: $('market-go'), panel: $('market-panel'),
+      note: $('market-note'), list: $('market-list'), empty: $('market-empty'), count: $('market-count')
+    },
+    getMarkets: () => app.markets,
+    getState: () => ({ slot: selected(), slots: settings.slots }),
+    getLive: (market) => app.tickers[market] || null,
+    isFeedLive: () => app.feedStatus === 'live',
+    fetchAll: () => client.getAllTickers(),
+    onPick: changeMarket,
+    align: () => alignMarketSearch($('slot-dialog'))
+  });
   $('copy-slot-btn').addEventListener('click', copyFromAction);
   $('add-slot-btn').addEventListener('click', addSlotAction);
   $('remove-slot-btn').addEventListener('click', removeSlotAction);
@@ -1263,6 +1260,7 @@ function updateButtons() {
   const anyRunning = manager.runningCount > 0;
   const locked = !!lockReason();
   $('bot-config').disabled = running || locked;
+  picker?.syncLock();
   // v2.6 종목 설정 창 아래 줄: 시작/정지 중 하나만, 삭제 불가 이유 한 줄, 위쪽에 실행 중·잠금 안내
   $('start-btn').hidden = running;
   $('stop-btn').hidden = !running;
@@ -1882,7 +1880,9 @@ function initBotButtons() {
     // 정지 버튼이 숨겨지므로 포커스를 다시 켜진 폼(마켓)으로 옮긴다
     renderStatus();
     if (isSlotDialogOpen() && (document.activeElement === $('stop-btn') || document.activeElement === document.body)) {
-      const t = [$('market-select'), $('start-btn'), $('slot-dialog-close')].find((n) => !n.disabled && !n.hidden && !n.closest('fieldset:disabled'));
+      // 터치 기기는 검색칸에 포커스하면 키보드가 올라오므로 시작 버튼으로
+      const coarse = window.matchMedia('(pointer: coarse)').matches;
+      const t = [...(coarse ? [] : [$('market-search')]), $('start-btn'), $('slot-dialog-close')].find((n) => !n.disabled && !n.hidden && !n.closest('fieldset:disabled'));
       t?.focus();
     }
   });
