@@ -11,7 +11,7 @@ import { BotManager } from './lib/bot-manager.js';
 import { createCandleCache } from './lib/candle-cache.js';
 import {
   MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, maxSlotsFor, canReturnToBrowser, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
-  addSlot, removeSlot, removeAllSlots, slotsForMode, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY, normalizeSettings2
+  addSlot, removeSlot, removeAllSlots, slotsForMode, canChangeMarket, copySlotSettings, freshAccountState, STRATEGY_NOTICE_KEY, normalizeSettings2, defaultSettings2
 } from './lib/slots.js';
 import * as V from './ui/views.js';
 import { tradePoints, nearestPoint, cardPointLines, buyHitNote, dipPrevClose, dipPriceFromDrop, dipPriceCheck, startBaseCardText, rsiView, startSellWarning, feeWarning, smallDropNote, pctCommaError } from './ui/points.js';
@@ -26,7 +26,7 @@ import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remote
 import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '2.16.2'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '2.17.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -57,6 +57,7 @@ const store = createStore();
 // v1 저장값(settings·bot:*)이 있으면 처음 한 번 v2로 옮긴다(옛 키는 남겨 둠)
 const settings = loadSlotsSettings(store, { debug: DEBUG, maxLogs: MAX_LOGS });
 settings.notify = normalizeNotifySettings(settings.notify);
+const ACCOUNT_EPOCH_KEY = 'accountEpoch';
 const saveLocalSettings = () => store.set(SETTINGS_KEY, settings);
 saveLocalSettings();
 
@@ -111,6 +112,10 @@ const app = {
   // v2.8 휴대폰 원격 화면(https://<내pc>.ts.net): { paired } — 이때 인증은 기기 쿠키(LOCAL_TOKEN 없음)
   remoteAccess: null,
   remoteDevice: null,
+  // v2.17 이 브라우저 기록이 속한 계정 표시값(빈 값 = 계정을 바꾼 적 없음). 서버 값과 다르면 accountMismatch
+  accountEpoch: store.get(ACCOUNT_EPOCH_KEY, '') || '',
+  accountMismatch: false,
+  wiped: false,
   errors: { market: [], params: [], invest: [], safety: [], account: [] }
 };
 
@@ -1317,12 +1322,13 @@ function lockReason() {
   }
   if (app.tabRole !== 'primary') return '다른 탭에서 실행 중';
   if (app.engineUncertain) return '서버 상태 확인 불가';
+  if (app.accountMismatch && app.mode === 'live') return '다른 계정의 기록';
   return '';
 }
 
 /** 저장소에 써도 되는지: 원격 보기(서버가 실행 주체)나 보기 전용 탭은 쓰지 않는다 */
 function canWrite() {
-  return !app.remote && app.tabRole === 'primary';
+  return !app.remote && app.tabRole === 'primary' && !app.wiped;
 }
 
 function renderServerNotes() {
@@ -1429,7 +1435,7 @@ function makeBroker(mode) {
       topUp: true
     });
   }
-  return new LiveBroker({ baseUrl: serverBase() || '', getToken: () => app.liveToken, botId: 'upbitbot' });
+  return new LiveBroker({ baseUrl: serverBase() || '', getToken: () => app.liveToken, getEpoch: () => app.accountEpoch, botId: 'upbitbot' });
 }
 
 function makeManager(mode) {
@@ -2193,6 +2199,10 @@ async function requestMode(mode) {
     return;
   }
   await monitor.check();
+  if (app.accountMismatch) {
+    await confirmDialog('실거래 모드 안내', [`${MISMATCH_TEXT} 위 안내의 [이 브라우저 기록 지우기]를 먼저 눌러 주세요.`], { cancel: false });
+    return;
+  }
   const elig = liveEligibility();
   if (!elig.ok) {
     await confirmDialog('실거래 모드 안내', [elig.reason], { cancel: false });
@@ -2238,6 +2248,7 @@ function initModeSwitch() {
     onChange: (st) => {
       if (manager) {
         guardEngineOwner(st);
+        checkAccountEpoch(st);
         renderServerChip();
         renderRunWhere();
       }
@@ -2662,6 +2673,76 @@ function guardEngineOwner(st) {
   }
 }
 
+// ---------- v2.17 업비트 계정 바꾸기: 이 브라우저에 남은 기록 ----------
+const MISMATCH_TEXT = '이 브라우저에 다른 계정의 기록이 있어요.';
+
+/** 이 브라우저에 매매 기록(보유·실현손익·체결 로그)이 있는지 */
+function hasLocalRecords() {
+  const states = allStates();
+  const held = ['paper', 'live'].some((m) => Object.values(states[m] || {}).some((s) => s?.position || s?.realizedPnl));
+  return held || ['paper', 'live'].some((m) => (app.logs[m] || []).some((l) => l.kind === 'buy' || l.kind === 'sell'));
+}
+
+/**
+ * 서버의 계정 표시값과 이 브라우저 기록의 표시값을 비교한다. 다른데 기록이 있으면 실거래와 서버로 옮기기를 막고 안내한다.
+ * 자동으로 지우지 않는다: PC 봇과 SSH 터널로 연 AWS 봇은 주소가 같아 관계없는 기록을 지울 수 있다
+ */
+function checkAccountEpoch(st) {
+  if (app.remote || app.wiped || app.tabRole !== 'primary' || !st?.reachable || typeof st.accountEpoch !== 'string') return;
+  let mismatch = st.accountEpoch !== app.accountEpoch;
+  if (mismatch && !hasLocalRecords()) {
+    app.accountEpoch = st.accountEpoch;
+    store.set(ACCOUNT_EPOCH_KEY, st.accountEpoch);
+    mismatch = false;
+  }
+  if (mismatch === app.accountMismatch) return;
+  app.accountMismatch = mismatch;
+  if (mismatch && app.mode === 'live' && manager.runningCount) manager.stopAll('업비트 계정이 바뀌어 실거래 종목을 모두 정지했습니다(매도 없음)', 'error');
+  renderEngineBanner();
+  updateButtons();
+  scheduleRows();
+}
+
+/** 이 브라우저의 봇 기록(설정·보유·모의 계좌·로그)을 지우고 새 표시값을 적는다. 뒤에 꼭 새로고침한다 */
+function clearLocalRecords(epoch) {
+  app.wiped = true; // 새로고침 전까지 아무것도 다시 저장하지 않는다
+  const base = settings.serverBase;
+  for (const k of [SETTINGS_KEY, 'settings', 'bot:paper', 'bot:live', botKey('paper'), botKey('live'), 'paper', 'logs:paper', 'logs:live', ENGINE_OWNER_KEY, STRATEGY_NOTICE_KEY, 'engineMoveNote']) store.remove(k);
+  if (base) store.set(SETTINGS_KEY, { ...defaultSettings2(), serverBase: base });
+  store.set(ACCOUNT_EPOCH_KEY, epoch || '');
+}
+
+async function clearMismatchedRecords() {
+  if (manager.runningCount) {
+    await confirmDialog('이 브라우저 기록 지우기', ['실행 중인 종목을 모두 정지한 뒤에 지울 수 있어요.'], { cancel: false });
+    return;
+  }
+  const ok = await confirmDialog('이 브라우저 기록 지우기', ['이 브라우저에 저장된 종목 설정·보유 기록·모의 계좌·로그를 지우고 새로고침해요. 되돌릴 수 없어요.', '서버의 기록과 업비트 계정의 코인은 그대로예요. 다른 서버(예: 다른 PC·AWS)를 같은 주소로 열어 쓰는 중이라면 그 기록일 수 있으니 확인하세요.'], { okLabel: '지우기', danger: true });
+  if (!ok) return;
+  const st = await monitor.check();
+  if (!st.reachable || typeof st.accountEpoch !== 'string') {
+    await confirmDialog('이 브라우저 기록 지우기', ['서버에 연결할 수 없어 지우지 않았어요. 잠시 뒤 다시 하세요.'], { cancel: false });
+    return;
+  }
+  clearLocalRecords(st.accountEpoch);
+  location.reload();
+}
+
+/** 계정 바꾸기가 끝난 뒤: 바꾼 계정의 기록이면 이 브라우저 기록도 지우고 새로고침 */
+async function onAccountSwitched({ before, epoch, lines }) {
+  if (before !== null && app.accountEpoch === before) clearLocalRecords(epoch);
+  if (app.remote) manager.stopPolling();
+  await confirmDialog('업비트 계정 바꾸기', lines, { cancel: false });
+  location.reload();
+}
+
+function switchBlockedHere() {
+  if (app.remote) return '';
+  if (app.tabRole !== 'primary') return '이 앱이 다른 탭에서 실행 중이에요. 다른 탭을 닫고 이 화면을 새로고침한 뒤 다시 하세요.';
+  if (manager?.runningCount || app.starting || app.buying) return '이 브라우저에서 봇이 돌고 있어요. 먼저 [모두 정지] 하세요.';
+  return '';
+}
+
 function startRemote(mode) {
   app.remote = true;
   const call = app.remoteAccess
@@ -2802,12 +2883,20 @@ function keysSectionVisible() {
 function initKeysPanel() {
   const phone = !!app.remoteAccess;
   const call = phone ? (m, p, b) => remoteFetch(m, p, b) : createEngineApi({ base: '', getToken: () => app.liveToken });
+  const askAuth = ({ title, lines, message, need }) => openAuthDialog($('auth-dialog'), { title, lines, need, message, okLabel: '확인', danger: true });
   keysPanel = createKeysPanel({
     $,
     call,
     phone,
     confirm: confirmDialog,
-    askPin: ({ title, lines, message }) => openAuthDialog($('auth-dialog'), { title, lines, need: { pin: true, phrase: null }, message, okLabel: '확인', danger: true }),
+    askPin: (o) => askAuth({ ...o, need: { pin: true, phrase: null } }),
+    askSwitch: askAuth,
+    switchBlocked: switchBlockedHere,
+    serverEpoch: async () => {
+      const st = await monitor.check();
+      return st.reachable && typeof st.accountEpoch === 'string' ? st.accountEpoch : null;
+    },
+    onSwitched: onAccountSwitched,
     hasToken: () => !!app.liveToken,
     browserLiveRunning: () => !app.remote && app.mode === 'live' && !!manager?.runningCount,
     onChanged: () => {
@@ -2973,6 +3062,10 @@ async function tokenForMove() {
 /** 브라우저 → 서버: 모두 정지(매도 없음) → 저장 → 서버로 보냄 → 서버가 기억한 종목을 시작 → 새로고침해 원격 보기 */
 async function moveToServer() {
   V.setText($('run-where-msg'), '');
+  if (app.accountMismatch) {
+    V.setText($('run-where-msg'), `${MISMATCH_TEXT} 지운 뒤에 서버로 옮길 수 있어요.`);
+    return;
+  }
   const token = await tokenForMove();
   if (!token) return;
   const live = app.mode === 'live';
@@ -3005,6 +3098,7 @@ async function moveToServer() {
     paper: store.get('paper'),
     logs: { paper: app.logs.paper.slice(0, MAX_LOGS), live: app.logs.live.slice(0, MAX_LOGS) },
     resume: ids,
+    accountEpoch: app.accountEpoch,
     ...(live && app.liveConfirmed ? { confirmPhrase: CONFIRM_PHRASE } : {})
   });
   if (!r.ok) {
@@ -3029,7 +3123,11 @@ async function moveToBrowser() {
     await confirmDialog('브라우저로 되돌리기', [can.error], { cancel: false });
     return;
   }
+  // 서버가 계정을 바꾼 뒤라면 이 브라우저에 남은 옛 계정 기록과 섞이지 않게 먼저 지운다
+  const epoch = manager.accountEpoch || '';
+  const other = epoch !== app.accountEpoch;
   const ok = await confirmDialog('브라우저로 되돌리기', [
+    ...(other ? ['⚠ 이 브라우저에 남아 있는 옛 계정의 기록은 지우고 서버의 기록으로 바꿔요.'] : []),
     '서버 실행을 멈추고 이 브라우저 탭에서 실행하도록 되돌립니다(매도하지 않음).',
     '실행 중이던 종목은 정지 상태로 돌아오고, [재개]를 눌러야 다시 시작해요. 이후에는 탭을 닫으면 멈춰요.'
   ], { okLabel: '되돌리기' });
@@ -3040,6 +3138,7 @@ async function moveToBrowser() {
     return;
   }
   const d = r.data;
+  if (other) clearLocalRecords(epoch);
   if (d.settings2) store.set(SETTINGS_KEY, d.settings2);
   for (const mode of ['paper', 'live']) {
     if (d.bot2?.[mode]) store.set(botKey(mode), d.bot2[mode]);
@@ -3099,6 +3198,9 @@ function renderEngineBanner() {
   } else if (app.engineUncertain) {
     msg = '서버 상태를 확인할 수 없어요(서버가 엔진을 돌리고 있을 수 있음). 그래서 시작·재개를 잠갔어요.';
     btnText = '그래도 브라우저에서 실행(모의)';
+  } else if (app.accountMismatch) {
+    msg = `${MISMATCH_TEXT} 지우기 전에는 실거래와 서버로 옮기기를 할 수 없어요(모의는 계속 돼요).`;
+    btnText = '이 브라우저 기록 지우기';
   }
   band.hidden = !msg;
   V.setText(text, msg);
@@ -3142,7 +3244,9 @@ async function onEngineBannerBtn() {
     renderRunWhere();
     updateButtons();
     scheduleRows();
+    return;
   }
+  if (app.accountMismatch) await clearMismatchedRecords();
 }
 
 // ---------- 시작 ----------
@@ -3184,6 +3288,7 @@ async function init() {
   // 실행 주체 정하기: 로컬 서버가 엔진을 돌리는 중이면 원격 보기, 아니면 이 탭(다른 탭이 실행 중이면 보기 전용)
   const remoteMode = await decideEngine();
   setMode(remoteMode || 'paper');
+  checkAccountEpoch(monitor.state);
   renderStrategyBanner();
   renderLogSlotOptions();
   renderSelected();

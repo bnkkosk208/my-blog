@@ -803,9 +803,22 @@ body.is-remote .bar-actions { display: flex; gap: 8px; }
 .keys-buttons .btn { min-height: 44px; }
 .keys-sub { margin-top: 6px; }
 .keys-sub .btn { min-height: 44px; }
+.keys-choice { display: flex; flex-wrap: wrap; gap: 10px; }
+.keys-choice[hidden], .keys-choice-item[hidden] { display: none; }
+.keys-choice-item { flex: 1 1 220px; min-width: 0; }
+.keys-choice-item .btn { width: 100%; min-height: 44px; }
+.keys-choice-item p { margin: 4px 0 0; }
+.keys-guide { display: grid; gap: 8px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: var(--radius); background: var(--bg-subtle); }
+.keys-guide[hidden] { display: none; }
+.keys-guide p { margin: 0; overflow-wrap: anywhere; }
+.keys-guide-title { margin: 0; font-size: 0.95rem; }
+.keys-guide-title:focus { outline: none; }
+.keys-guide ul { margin: 2px 0 0; padding-left: 1.2em; }
+.keys-guide .bot-buttons { margin-top: 8px; }
 .keys-cta { margin: 6px 0 0; }
 .keys-cta .link-btn { padding: 0; }
 @media (max-width: 600px) {
   .keys-buttons { display: grid; grid-template-columns: 1fr; gap: 8px; }
   .keys-buttons .btn { width: 100%; }
+  .keys-choice-item { flex-basis: 100%; }
 }

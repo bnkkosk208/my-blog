@@ -16,6 +16,7 @@ export function createFileStorage(file, {
   let items = {};
   let broken = false;
   let dirty = false;
+  let frozen = false;
   let timer = null;
   let lastWrite = 0;
   let lastSave = null;
@@ -36,7 +37,7 @@ export function createFileStorage(file, {
   function write() {
     clearTimer(timer);
     timer = null;
-    if (!dirty) return;
+    if (!dirty || frozen) return;
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ version: 1, items }), { mode: 0o600 });
@@ -75,6 +76,17 @@ export function createFileStorage(file, {
       if (!Object.prototype.hasOwnProperty.call(items, k)) return;
       delete items[k];
       schedule();
+    },
+    /** v2.17 계정 바꾸기: 모든 값을 비운다(파일에는 flush 때) */
+    clear() {
+      items = {};
+      broken = false;
+      frozen = false;
+      schedule();
+    },
+    /** 지우기로 정한 값을 더는 파일에 쓰지 않는다(clear까지). 지우다 멈춘 채 다른 프로세스가 마무리해도 옛 값을 되살리지 않게(Review) */
+    freeze() {
+      frozen = true;
     },
     /** 묶어 둔 쓰기를 지금 파일에 쓴다(종료 신호·이전 직후) */
     flush() {

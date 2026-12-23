@@ -105,6 +105,35 @@ export function setUpbitKeys(file, access, secret) {
   writeFileAtomic(file, replaceLines(readOr(file), [['UPBIT_ACCESS_KEY', access], ['UPBIT_SECRET_KEY', secret]]));
 }
 
+/**
+ * v2.17 .env 백업(<.env>.bak*)에 남은 옛 업비트 키 두 줄만 처음 상태로 비운다(다른 줄·파일은 그대로, 없는 줄은 만들지 않음)
+ * @returns {number} 고치지 못한 파일 수
+ */
+export function scrubEnvBackups(file) {
+  const dir = path.dirname(file);
+  const base = `${path.basename(file)}.bak`;
+  let failed = 0;
+  let names = [];
+  try {
+    const found = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.name.startsWith(base));
+    names = found.filter((d) => d.isFile()).map((d) => d.name);
+    failed = found.length - names.length; // 폴더·링크는 고치지 않고 '못 지움'으로 알린다(Review)
+  } catch (e) {
+    return 0;
+  }
+  for (const n of names) {
+    const f = path.join(dir, n);
+    try {
+      const text = fs.readFileSync(f, 'utf8');
+      const next = UPBIT_KEY_NAMES.reduce((t, k) => t.replace(new RegExp(`^[ \\t]*${k}[ \\t]*=.*$`, 'gm'), () => `${k}=${KEY_PLACEHOLDERS[k]}`), text);
+      if (next !== text) writeFileAtomic(f, next);
+    } catch (e) {
+      failed += 1;
+    }
+  }
+  return failed;
+}
+
 /** v2.10 업비트 키 두 줄을 처음 상태(여기에_…)로 되돌린다 */
 export function clearUpbitKeys(file) {
   writeFileAtomic(file, replaceLines(readOr(file), UPBIT_KEY_NAMES.map((k) => [k, KEY_PLACEHOLDERS[k]])));

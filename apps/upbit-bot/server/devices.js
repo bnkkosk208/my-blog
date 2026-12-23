@@ -106,13 +106,17 @@ export function createRemoteAuth({ devicesFile, auditFile, pinHash = '', deviceD
     }
   }
 
+  function write(list) {
+    fs.mkdirSync(path.dirname(devicesFile), { recursive: true });
+    const tmp = `${devicesFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, devices: list }, null, 1), { mode: 0o600 });
+    fs.renameSync(tmp, devicesFile);
+    try { fs.chmodSync(devicesFile, 0o600); } catch (e) { /* Windows */ }
+  }
+
   function save() {
     try {
-      fs.mkdirSync(path.dirname(devicesFile), { recursive: true });
-      const tmp = `${devicesFile}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ version: 1, devices }, null, 1), { mode: 0o600 });
-      fs.renameSync(tmp, devicesFile);
-      try { fs.chmodSync(devicesFile, 0o600); } catch (e) { /* Windows */ }
+      write(devices);
     } catch (e) {
       log(`경고: 기기 목록을 저장하지 못했습니다(${e && e.code})`);
     }
@@ -259,6 +263,16 @@ export function createRemoteAuth({ devicesFile, auditFile, pinHash = '', deviceD
     return n;
   }
 
+  /** v2.17 계정 바꾸기: 이 기기만 남기고(''이면 모두) 해제, 발급한 등록 코드도 폐기. 저장 실패는 throw */
+  function removeAllExcept(id = '') {
+    const next = devices.filter((d) => id && d.id === id);
+    const removed = devices.length - next.length;
+    write(next);
+    devices = next;
+    pair = null;
+    return removed;
+  }
+
   // ---------- PIN ----------
   /** @returns {'ok'|'unset'|'missing'|'bad'|'locked'} 'bad'이면 justLocked로 막 잠겼는지 알린다 */
   function checkPin(pin) {
@@ -287,6 +301,7 @@ export function createRemoteAuth({ devicesFile, auditFile, pinHash = '', deviceD
     list,
     remove,
     removeAll,
+    removeAllExcept,
     checkPin,
     audit,
     remoteLocked,

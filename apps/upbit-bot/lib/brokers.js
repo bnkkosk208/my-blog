@@ -131,6 +131,8 @@ const ERROR_TEXT = {
   out_of_scope: 'API 키 권한이 부족합니다',
   validation_error: '요청 값 오류',
   local_token: '로컬 토큰 인증 실패',
+  account_changed: '업비트 계정이 바뀌어 이 화면의 주문은 받지 않습니다 — 화면을 새로고침하세요',
+  switching: '업비트 계정을 바꾸는 중이라 주문을 받지 않습니다',
   locked: '토큰 인증 실패가 반복되어 잠시 잠겼습니다',
   key_not_configured: '서버에 API 키가 설정되지 않았습니다',
   market_not_allowed: '서버 허용 마켓이 아닙니다',
@@ -147,12 +149,14 @@ export function describeError(code, fallback) {
 
 export class LiveBroker {
   /**
-   * @param {{baseUrl?:string, getToken:()=>string, fetchImpl?, sleep?, now?, pollMs?, pollMax?}} opts
+   * getEpoch: 이 화면의 기록이 속한 계정 표시값(v2.17). 비어 있으면 헤더를 보내지 않는다(옛 서버와 호환)
+   * @param {{baseUrl?:string, getToken:()=>string, getEpoch?:()=>string, fetchImpl?, sleep?, now?, pollMs?, pollMax?}} opts
    */
-  constructor({ baseUrl = '', getToken, fetchImpl, sleep, now = () => Date.now(), pollMs = 1000, pollMax = 10, botId = 'bot' }) {
+  constructor({ baseUrl = '', getToken, fetchImpl, sleep, now = () => Date.now(), pollMs = 1000, pollMax = 10, botId = 'bot', getEpoch = () => '' }) {
     this.kind = 'live';
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.getToken = getToken;
+    this.getEpoch = getEpoch;
     this.fetchImpl = fetchImpl || ((...a) => globalThis.fetch(...a));
     this.sleep = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = now;
@@ -164,10 +168,11 @@ export class LiveBroker {
 
   async api(method, path, body) {
     let res;
+    const epoch = this.getEpoch();
     try {
       res = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method,
-        headers: { 'Content-Type': 'application/json', 'X-Local-Token': this.getToken() || '' },
+        headers: { 'Content-Type': 'application/json', 'X-Local-Token': this.getToken() || '', ...(epoch ? { 'X-Account-Epoch': epoch } : {}) },
         body: body ? JSON.stringify(body) : undefined
       });
     } catch (e) {

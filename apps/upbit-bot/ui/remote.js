@@ -30,7 +30,7 @@ export const REMOTE_HEADERS = Object.freeze({ 'X-Requested-With': 'upbit-bot' })
  * @param {Function} [o.onDeviceAuth] 기기 인증이 풀렸을 때(401 device_auth)
  */
 export function createEngineApi({ base = '', getToken = () => '', fetchImpl = (...a) => globalThis.fetch(...a), auth = 'token', onDeviceAuth = () => {} }) {
-  return async function call(method, path, body) {
+  return async function call(method, path, body, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
     let res;
     const authHeaders = auth === 'device' ? REMOTE_HEADERS : { 'X-Local-Token': getToken() || '' };
     try {
@@ -40,7 +40,7 @@ export function createEngineApi({ base = '', getToken = () => '', fetchImpl = (.
         credentials: 'same-origin',
         headers: { ...authHeaders, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : undefined
+        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined
       });
     } catch (e) {
       return { ok: false, status: 0, code: 'network', message: '로컬 서버에 연결할 수 없습니다' };
@@ -121,6 +121,9 @@ export class RemoteManager extends EventTarget {
     this.stopped = false;
     this.tail = Promise.resolve();
     this.pendingSettings = null;
+    // v2.17 서버의 계정 표시값과, 저장 대기 중인 설정을 고친 때의 값(계정이 바뀌면 옛 설정을 보내지 않게)
+    this.accountEpoch = '';
+    this.pendingEpoch = '';
     this.putTimer = null;
     this.lastSettingsError = '';
     this.allowPartial = false;
@@ -232,6 +235,11 @@ export class RemoteManager extends EventTarget {
   }
 
   apply(st) {
+    const epoch = st.accountEpoch || '';
+    if (epoch !== this.accountEpoch) {
+      if (this.loaded) this.pendingSettings = null;
+      this.accountEpoch = epoch;
+    }
     if (st.owner !== 'server') {
       const prev = this.owner;
       this.owner = st.owner;
@@ -339,6 +347,7 @@ export class RemoteManager extends EventTarget {
   /** 설정 저장(입력 300ms 디바운스). 서버가 거부하면 lastSettingsError + 'settings-error' 이벤트 */
   queueSettings(settings2) {
     this.pendingSettings = structuredClone(settings2);
+    this.pendingEpoch = this.accountEpoch;
     this.clearTimer(this.putTimer);
     this.putTimer = this.setTimer(() => {
       this.putTimer = null;
@@ -356,7 +365,7 @@ export class RemoteManager extends EventTarget {
     this.pendingSettings = null;
     this.clearTimer(this.putTimer);
     this.putTimer = null;
-    const r = await this.call('PUT', '/api/engine/settings', { settings2: s2 });
+    const r = await this.call('PUT', '/api/engine/settings', { settings2: s2, ...(this.pendingEpoch ? { accountEpoch: this.pendingEpoch } : {}) });
     this.lastSettingsError = r.ok ? '' : r.message || r.code || '설정 저장 실패';
     if (!r.ok) this.emit('settings-error', { message: this.lastSettingsError, code: r.code });
     return r;

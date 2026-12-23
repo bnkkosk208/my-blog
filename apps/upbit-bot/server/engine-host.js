@@ -16,6 +16,7 @@ import {
 import { kstStamp, clampText } from '../lib/notify-format.js';
 import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
 import { createFileStorage } from './file-storage.js';
+import { writeFreshEngine } from './account-switch.js';
 
 export const CONFIRM_PHRASE = '실거래 시작';
 // v2.8 원격(휴대폰) 확인 문구
@@ -120,6 +121,8 @@ export function createEngineHost({
   engineKey = crypto.randomBytes(24).toString('base64url'),
   ordersFetch = (...a) => globalThis.fetch(...a),
   serverInfo = { keyConfigured: false, allowedMarkets: [], dryRun: true },
+  // v2.17 계정 표시값(초기화할 때마다 바뀜). 옛 계정의 기록·설정을 가진 화면을 가려낸다
+  getEpoch = () => '',
   now = () => Date.now(),
   log = console.log,
   tickMs = 1000,
@@ -130,7 +133,7 @@ export function createEngineHost({
 } = {}) {
   const storage = createFileStorage(file, { log, minIntervalMs: saveIntervalMs, now });
   const store = createStore({ storage });
-  const bootId = crypto.randomBytes(6).toString('hex');
+  let bootId = crypto.randomBytes(6).toString('hex');
   const lock = makeLock();
   const alertSeen = new Map();
   const warnSeen = new Map();
@@ -161,6 +164,9 @@ export function createEngineHost({
   // 업비트가 Origin 한도(10초 1회)를 걸었는지, 종목이 많아 느려질 수 있다는 경고를 이미 남겼는지(서버 켜진 동안 한 번)
   let originLimited = false;
   let slowWarned = false;
+  // v2.17 계정 바꾸기: locked면 조작을 받지 않고, gen이 바뀌면 그 전에 시작한 작업은 저장·로그·알림을 하지 못한다
+  let locked = false;
+  let gen = 0;
 
   function loadSettings() {
     const s = normalizeSettings2(store.get(SETTINGS_KEY));
@@ -208,14 +214,14 @@ export function createEngineHost({
     addLog({ at: t, mode: meta.mode, kind: 'warn', market: '', msg: `카톡 알림 실패: ${out.message || out.code}` });
   }
 
-  function sendKakao(plan, tries = 0) {
-    if (!kakao || !kakao.configured) return;
+  function sendKakao(plan, tries = 0, g = gen) {
+    if (!kakao || !kakao.configured || g !== gen) return;
     Promise.resolve()
-      .then(() => kakao.send(plan))
+      .then(() => (g === gen ? kakao.send(plan) : { ok: true }))
       .then((out) => {
-        if (out?.ok) return;
+        if (out?.ok || g !== gen) return;
         if (out?.retryable && tries < RETRY_DELAYS_MS.length) {
-          setTimer(() => sendKakao(plan, tries + 1), RETRY_DELAYS_MS[tries]);
+          setTimer(() => sendKakao(plan, tries + 1, g), RETRY_DELAYS_MS[tries]);
           return;
         }
         warnOnce(out || { code: 'fail' });
@@ -235,10 +241,11 @@ export function createEngineHost({
 
   // ---------- 엔진 ----------
   function makeBroker(mode) {
+    const g = gen;
     if (mode === 'paper') {
       return new PaperBroker({
         load: () => store.get('paper'),
-        save: (acc) => store.set('paper', acc),
+        save: (acc) => { if (g === gen) store.set('paper', acc); },
         getPrice: (m) => prices[m],
         slippage: (settings?.slippage || 0) / 100,
         initialKrw: PAPER_INITIAL,
@@ -280,7 +287,8 @@ export function createEngineHost({
     if (!force && now() - liveBalanceAt < LIVE_BALANCE_MS) return;
     liveBalanceBusy = true;
     liveBalanceAt = now();
-    manager.broker.getBalance().then((b) => { liveBalance = b; }).catch(() => {}).finally(() => { liveBalanceBusy = false; });
+    const g = gen;
+    manager.broker.getBalance().then((b) => { if (g === gen) liveBalance = b; }).catch(() => {}).finally(() => { if (g === gen) liveBalanceBusy = false; });
   }
 
   function tick() {
@@ -296,6 +304,7 @@ export function createEngineHost({
 
   function startEngine(mode) {
     stopEngine();
+    const g = gen;
     meta.mode = mode;
     client = createPublicClient({
       fetchImpl,
@@ -317,13 +326,14 @@ export function createEngineHost({
       getPrice: (m) => prices[m],
       now,
       load: () => store.get(botKey(mode)),
-      save: (d) => store.set(botKey(mode), d),
+      save: (d) => { if (g === gen) store.set(botKey(mode), d); },
       getAccountSettings: () => settings.account,
       allowPartial: false
     });
-    manager.addEventListener('log', (ev) => addLog(ev.detail));
-    manager.addEventListener('fill', () => refreshLiveBalance(true));
+    manager.addEventListener('log', (ev) => { if (g === gen) addLog(ev.detail); });
+    manager.addEventListener('fill', () => { if (g === gen) refreshLiveBalance(true); });
     manager.addEventListener('halt', (ev) => {
+      if (g !== gen) return;
       try {
         const plan = haltPlan({ mode, reason: ev.detail.reason, at: now() }, notifySettings());
         if (plan) sendKakao(plan);
@@ -399,6 +409,7 @@ export function createEngineHost({
       owner: meta.owner,
       mode: meta.mode,
       bootId,
+      accountEpoch: getEpoch(),
       seq,
       version,
       broken: storage.broken,
@@ -458,9 +469,13 @@ export function createEngineHost({
 
   const isObj = (x) => x && typeof x === 'object' && !Array.isArray(x);
 
+  /** v2.17 계정을 바꾼 뒤에는 그 계정의 표시값을 함께 보낸 요청만 기록·설정을 넣을 수 있다 */
+  const staleEpoch = (b) => String(b?.accountEpoch ?? '') !== getEpoch();
+
   // ---------- API ----------
   async function doImport(b) {
     if (!isObj(b)) return bad(400, 'validation_error', '바디가 올바르지 않습니다');
+    if (staleEpoch(b)) return bad(409, 'account_changed', '이 브라우저의 기록은 다른 업비트 계정의 것이라 서버로 옮길 수 없어요. 화면을 새로고침하고 이 브라우저 기록을 지워 주세요');
     if (meta.owner === 'server' && !b.force) return bad(409, 'engine_running', '이미 서버에서 실행 중입니다');
     const mode = b.mode;
     if (!MODES.includes(mode)) return bad(400, 'validation_error', 'mode는 paper 또는 live');
@@ -601,6 +616,7 @@ export function createEngineHost({
   }
 
   async function putSettings(b) {
+    if (staleEpoch(b)) return bad(409, 'account_changed', '업비트 계정이 바뀌었어요. 화면을 새로고침한 뒤 다시 해 주세요');
     const raw = b?.settings2;
     if (!isObj(raw) || !Array.isArray(raw.slots) || raw.slots.length < 1 || raw.slots.length > MAX_SLOTS_SERVER) return bad(400, 'validation_error', `종목은 1~${MAX_SLOTS_SERVER}개여야 합니다`);
     const next = normalizeSettings2(raw);
@@ -731,6 +747,7 @@ export function createEngineHost({
       });
     }
     if (route === 'GET /api/engine/state') return state(query?.get?.('since'));
+    if (locked) return bad(409, 'switching', '업비트 계정을 바꾸는 중이라 조작할 수 없어요');
     if (route === 'GET /api/engine/export') return lock(async () => { manager?.flush(); storage.flush(); return ok({ data: exportData() }); });
     if (route === 'POST /api/engine/import') return lock(() => doImport(body));
     if (route === 'POST /api/engine/release') return lock(doRelease);
@@ -808,9 +825,96 @@ export function createEngineHost({
     armed = false;
   }
 
+  // ---------- v2.17 계정 바꾸기 ----------
+  /** 이미 받은 조작과 주문 줄이 끝날 때까지 기다린다. 시간 안에 안 끝나면 false */
+  async function whenIdle(ms) {
+    let timer = null;
+    const done = lock(() => (manager ? manager.lock(() => null) : null)).then(() => true, () => true);
+    const late = new Promise((r) => { timer = setTimeout(() => r(false), ms); });
+    const out = await Promise.race([done, late]);
+    clearTimeout(timer);
+    return out;
+  }
+
+  /** 봇 기록 요약: held = 보유(모드·종목·수량), trades = 매매·손익 흔적이 있는 모드 */
+  function records() {
+    const held = [];
+    const trades = { paper: false, live: false };
+    const s2 = store.get(SETTINGS_KEY);
+    for (const m of MODES) {
+      const slots = manager?.mode === m ? { ...(store.get(botKey(m))?.slots || {}), ...manager.states() } : store.get(botKey(m))?.slots || {};
+      for (const [id, st] of Object.entries(slots)) {
+        if (Number(st?.realizedPnl)) trades[m] = true;
+        const p = st?.position;
+        if (!p || !(p.qty > 0)) continue;
+        trades[m] = true;
+        const known = [...(s2?.slots || []), ...(s2?.parked?.slots || [])].find((s) => s.id === id);
+        held.push({ mode: m, market: p.market || known?.market || '', qty: p.qty, dryRun: !!p.dryRun });
+      }
+      if (logs[m].some((e) => e.kind === 'buy' || e.kind === 'sell')) trades[m] = true;
+    }
+    return { held, trades };
+  }
+
+  /** 기록을 모두 비우고 처음 상태(모의·기본 종목·정지)를 파일에 쓴다. 엔진은 startFresh에서 켠다. 저장 실패는 throw */
+  function resetForNewAccount(owner) {
+    // 먼저 세대를 올린다: 멈추면서 하는 마지막 저장(flush)과 늦게 끝난 작업이 옛 기록을 다시 쓰지 못한다
+    gen += 1;
+    stopEngine();
+    storage.clear();
+    store.clearAll();
+    alertSeen.clear();
+    warnSeen.clear();
+    armed = false;
+    restored = [];
+    restoredWhy = '';
+    starting = false;
+    seq = 0;
+    recent = [];
+    liveBalance = null;
+    liveBalanceAt = 0;
+    liveBalanceBusy = false;
+    startedAt = null;
+    meta = { owner: owner === 'server' ? 'server' : 'none', mode: 'paper' };
+    writeFreshEngine(store, meta.owner, now());
+    loadSettings();
+    loadLogs();
+    // 열려 있는 화면이 새 상태를 처음부터 다시 받게 한다
+    bootId = crypto.randomBytes(6).toString('hex');
+    storage.flush();
+  }
+
+  function startFresh() {
+    if (meta.owner !== 'server' || !settings || manager) return;
+    startEngine('paper');
+    addLog({ at: now(), mode: 'paper', kind: 'info', market: '', msg: '새 업비트 계정으로 시작 — 기록을 모두 초기화했어요(모의 모드·전부 정지)' });
+    storage.flush();
+  }
+
+  /** 알림을 켰을 때만 보내고 끝나길 기다린다(최대 ms). 실패해도 넘어간다 */
+  async function notifyAndWait(id, text, ms) {
+    if (!notifySettings().on || !kakao?.configured) return;
+    let timer = null;
+    const late = new Promise((r) => { timer = setTimeout(r, ms); });
+    await Promise.race([Promise.resolve().then(() => kakao.send({ id, text: clampText(`${text} · ${kstStamp(now())}`) })).catch(() => {}), late]);
+    clearTimeout(timer);
+  }
+
   return {
     handle,
     boot,
+    whenIdle,
+    records,
+    resetForNewAccount,
+    startFresh,
+    notifyAndWait,
+    setLocked(v) { locked = !!v; },
+    /** 옛 키를 비운 뒤: 옛 기록을 더는 파일에 쓰지 않는다(resetForNewAccount가 푼다) */
+    freezeStorage() { storage.freeze(); },
+    /** 지금 도는 종목(모의·실거래) */
+    get runningMarkets() {
+      return manager && settings ? settings.slots.filter((s) => manager.get(s.id)?.running).map((s) => s.market) : [];
+    },
     notifyText,
     disarm,
     shutdown,
