@@ -154,7 +154,7 @@ function setup(t, { slots, fetchAll = async () => MARKETS.map((m) => row(m.marke
   globalThis.document = Object.assign(new FakeEl('document'), { activeElement: null, visibilityState: 'visible', createElement: (x) => new FakeEl(x), createTextNode: (x) => new FakeText(x) });
   globalThis.matchMedia = () => ({ matches: coarse });
   const els = {};
-  for (const k of ['dlg', 'root', 'input', 'go', 'panel', 'note', 'list', 'empty', 'count']) els[k] = new FakeEl('div', k);
+  for (const k of ['dlg', 'root', 'input', 'go', 'current', 'panel', 'note', 'list', 'empty', 'count']) els[k] = new FakeEl('div', k);
   els.panel.hidden = true;
   els.dlg.append(els.root);
   els.root.append(els.input, els.go, els.panel);
@@ -177,15 +177,14 @@ function setup(t, { slots, fetchAll = async () => MARKETS.map((m) => row(m.marke
   return { els, state, picks, picker, type, key, rowsNow, rowOf: (c) => els.list.children.find((n) => n.dataset.market === `KRW-${c}`) };
 }
 
-test('열기: 포커스만으로는 안 열리고, 닫힌 칸은 현재 종목 이름 → 포커스하면 비움', (t) => {
+test('열기: 포커스만으로는 안 열리고, 칸은 비어 검색 안내만 보이며 현재 종목은 위에 따로 보임', (t) => {
   const { els, picker, key, rowsNow, rowOf } = setup(t);
-  assert.equal(els.input.value, '비트코인 KRW-BTC');
+  assert.equal(els.input.value, '');
+  assert.equal(els.current.textContent, '현재 비트코인 KRW-BTC');
   els.input.focus();
   assert.equal(picker.isOpen, false);
-  assert.equal(els.input.value, '');
-  assert.equal(els.input.placeholder, '비트코인 KRW-BTC');
   els.input.blur();
-  assert.equal(els.input.value, '비트코인 KRW-BTC');
+  assert.equal(els.input.value, '');
   els.input.focus();
   key('ArrowDown');
   assert.equal(picker.isOpen, true);
@@ -211,7 +210,8 @@ test('Enter: 첫 선택 가능 항목, 안 맞는 현재 종목은 빠짐, 고�
   assert.deepEqual(picks, ['KRW-ETH']);
   assert.equal(picker.isOpen, false);
   assert.equal(document.activeElement, null);
-  assert.equal(els.input.value, '이더리움 KRW-ETH');
+  assert.equal(els.input.value, '');
+  assert.equal(els.current.textContent, '현재 이더리움 KRW-ETH');
   els.input.fire('click');
   assert.deepEqual(rowsNow(), codes(MARKETS), '다시 열면 이전 검색어 없음');
 });
@@ -305,7 +305,8 @@ test('닫기: Esc·cancel은 목록만 먼저, 바깥 누르기·Tab, 갈 곳 �
   els.input.disabled = true;
   picker.syncLock();
   assert.equal(picker.isOpen, false);
-  assert.equal(els.input.value, '이더파이 KRW-ETHFI');
+  assert.equal(els.input.value, '');
+  assert.equal(els.current.textContent, '현재 이더파이 KRW-ETHFI');
   els.input.fire('click');
   assert.equal(picker.isOpen, false);
 });
@@ -352,5 +353,6 @@ test('구조: market-select 없음, 콤보박스 속성, 돋보기 키', () => {
   const input = html.match(/<input id="market-search"[^>]*>/)[0];
   for (const a of ['type="search"', 'role="combobox"', 'aria-expanded="false"', 'aria-controls="market-list"', 'aria-autocomplete="list"', 'enterkeyhint="search"', 'autocomplete="off"']) assert.ok(input.includes(a), a);
   assert.match(html, /id="market-list" role="listbox"/);
-  assert.match(html, /<label [^>]*for="market-search">마켓<\/label>/);
+  assert.match(html, /<label [^>]*for="market-search">종목 검색<\/label>/);
+  assert.ok(html.includes('placeholder="이름·초성·코드로 검색"'));
 });
