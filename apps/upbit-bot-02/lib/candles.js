@@ -67,6 +67,19 @@ export function confirmedOnly(list, unit, now) {
   return closedOnly(list || [], unit, at);
 }
 
+/** 새 일봉이 없을 때 어제 일봉을 확정으로 보기까지 기다리는 시간 */
+export const DAY_SETTLE_MS = 3 * MIN;
+
+/**
+ * 09:00 직후: 받은 목록에 오늘 일봉이 아직 없으면 어제 일봉을 확정으로 보지 않는다(응답이 늦거나 이 컴퓨터 시계가 빠를 수 있음)
+ * 거래가 뜸해 오늘 봉이 늦는 종목은 3분 뒤 받아들인다
+ */
+export function settledDays(confirmed, raw, now) {
+  const last = confirmed[confirmed.length - 1];
+  if (!last || raw[raw.length - 1].t > last.t || now >= last.t + DAY_MS + DAY_SETTLE_MS) return confirmed;
+  return confirmed.slice(0, -1);
+}
+
 // 현재 형성 중인 캔들의 마감 시각 (일봉·240분봉 모두 UTC 00:00 = KST 09:00 기준 정렬)
 export function nextCloseTime(now, unit) {
   const ms = unitMs(unit);

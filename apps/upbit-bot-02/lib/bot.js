@@ -1,7 +1,7 @@
 // BotEngine: 스케줄, 안전장치, 신호→주문, 이벤트 발행. 브로커 종류를 모른다
 // 단계·횟수·마지막 매수가는 체결이 확인된 뒤에만 바꾸고, 주문을 보내기 전에 pendingOrder를 저장해 재시작 때 이어서 확인한다
 import { evaluate, validateParams, STRATEGIES, strategyUnits, TREND_UNIT, GAP_UNIT, dailyTrend, daysFresh, hoursFresh, hybridParts, hasParts, swingOf, partsMatch, orderCapError } from './strategies.js';
-import { kstDateKey, formatKst, confirmedOnly, nextCloseTime } from './candles.js';
+import { kstDateKey, formatKst, confirmedOnly, settledDays, nextCloseTime } from './candles.js';
 import { calcOrderKrw, canSell, realizedPnl, floor8, money, FEE_RATE } from './market-rules.js';
 import { coinOf } from './brokers.js';
 
@@ -99,6 +99,7 @@ const SOFT_BUY_ERRORS = new Set(['over_max_order', 'over_market_budget', 'daily_
 export const BUY_PAUSE_MS = 10 * 60 * 1000;
 const BUY_RETRY_MS = 30 * 1000;
 const SELL_RETRY_MS = 5 * 1000;
+const SELL_RETRY_MAX_MS = 60 * 1000;
 /** 결과를 모르는 주문은 이만큼 지난 뒤 잔고로 판단한다(아직 처리 중일 수 있어서) */
 export const PENDING_SETTLE_MS = 30 * 1000;
 
@@ -169,6 +170,7 @@ export class BotEngine extends EventTarget {
     this.lateRetries = 0;
     this.buyPausedUntil = 0;
     this.sellPausedUntil = 0;
+    this.pendingCheckAt = 0; // 결과를 놓친 주문을 다시 확인할 시각
     this.nextEvalAt = null;
     this.lastPriceEval = 0;
     this.busy = false;
@@ -269,7 +271,7 @@ export class BotEngine extends EventTarget {
       if (r.status !== 'fulfilled') return;
       const unit = units[i];
       const list = confirmedOnly(r.value, unit, now);
-      if (unit === TREND_UNIT) this.days = list;
+      if (unit === TREND_UNIT) this.days = settledDays(list, r.value, now);
       else this.hours = list;
     });
     if (this.hours.length) this.state.lastCandleT = this.hours[this.hours.length - 1].t;
@@ -348,6 +350,8 @@ export class BotEngine extends EventTarget {
     }
     this.state.lastBeat = now;
     this.rollDaily();
+    await this.recheckPending();
+    if (!this.state.running) return;
     if (force || (this.nextEvalAt && now >= this.nextEvalAt)) {
       // 요청 줄에서 봉을 기다리는 중이면 다시 요청하지 않는다. 가격 판정은 그대로 동작
       if (this.refreshing) return;
@@ -457,7 +461,7 @@ export class BotEngine extends EventTarget {
           this.log('info', `오늘은 하루 한도로 새 매수 안 함(${result.reason})`, { price });
         }
         this.persist();
-      } else if (result.action === 'buy' && now >= this.buyPausedUntil) {
+      } else if (result.action === 'buy' && now >= this.buyPausedUntil && !this.state.pendingOrder) {
         this.log('signal', `매수 신호: ${result.reason}`, { price });
         await this.executeBuy(result.reason, price, { krw: result.amount, expect: this.state.position, leg: result.leg });
       } else if (result.action === 'sell' && now >= this.sellPausedUntil) {
@@ -502,14 +506,25 @@ export class BotEngine extends EventTarget {
     }
     this.orderErrors += 1;
     if (side === 'buy') this.buyPausedUntil = this.now() + BUY_RETRY_MS;
-    else this.sellPausedUntil = this.now() + SELL_RETRY_MS;
-    this.log('error', `주문 실패: ${e.message}`);
+    else this.sellPausedUntil = this.now() + Math.min(SELL_RETRY_MAX_MS, SELL_RETRY_MS * 2 ** (this.orderErrors - 1));
+    // 오래 이어지면 알림이 쏟아지지 않게 10번에 한 번만 남긴다
+    if (this.orderErrors <= 3 || this.orderErrors % 10 === 0) this.log('error', `주문 실패${this.orderErrors > 3 ? `(${this.orderErrors}번째)` : ''}: ${e.message}`);
+    // 들고 있는 코인이 있으면 멈추지 않는다: 멈추면 추세가 꺾여도 팔지 못한다
+    const holding = !!this.state.position;
     if (e.code === 'unconfirmed') {
       if (this.state.pendingOrder && e.uuid) this.state.pendingOrder.uuid = e.uuid;
+      if (holding && this.state.running) {
+        this.pendingCheckAt = this.now() + PENDING_SETTLE_MS;
+        this.sellPausedUntil = this.pendingCheckAt;
+        this.log('warn', '주문 결과를 확인하는 동안 사고팔지 않습니다(30초 뒤 다시 확인)');
+        this.setStatus();
+        return;
+      }
       this.stop('체결 확인 실패로 봇을 일시정지했습니다 — 다시 시작하면 업비트에서 결과를 확인합니다', 'error');
-    } else if (this.orderErrors >= 3) {
+    } else if (this.orderErrors >= 3 && !holding) {
       this.stop('주문 실패가 3회 이어져 봇을 정지했습니다', 'error');
     } else {
+      if (this.orderErrors >= 3 && side === 'buy') this.buyPausedUntil = this.now() + BUY_PAUSE_MS;
       this.setStatus();
     }
   }
@@ -530,6 +545,21 @@ export class BotEngine extends EventTarget {
     const part = hybridParts(this.config.params)[leg].budgetKrw;
     const partUsed = this.state.position?.[leg]?.cost || 0;
     return partUsed + spend <= part + 1e-6 ? '' : `${leg === 'core' ? '추세' : '단타'} 몫 한도 ${won(part)}을 넘습니다(이미 ${won(partUsed)})`;
+  }
+
+  /** 실행 중 결과를 놓친 주문을 30초마다 다시 확인한다. 줄을 서므로 보내는 중인 주문은 건드리지 않는다 */
+  async recheckPending() {
+    if (!this.pendingCheckAt || this.now() < this.pendingCheckAt) return;
+    this.pendingCheckAt = this.now() + PENDING_SETTLE_MS;
+    await this.orderLock(async () => {
+      try {
+        if (this.state.running) await this.resolvePending();
+      } catch (e) {
+        this.sellPausedUntil = Math.max(this.sellPausedUntil, this.now() + SELL_RETRY_MS);
+        return;
+      }
+      if (!this.state.pendingOrder) this.pendingCheckAt = 0;
+    });
   }
 
   /** 주문을 보내기 전에 남긴다. 저장까지 끝나야 돌아온다 */

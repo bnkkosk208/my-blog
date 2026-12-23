@@ -337,7 +337,7 @@ export function freshSlotState() {
 }
 
 /**
- * guard: 전체 손실 한도(realized = 마지막으로 다시 시작한 뒤의 실현 손익 합, tripped = 한도에 닿은 기록
+ * guard: 전체 손실 한도(realized = 마지막으로 다시 시작한 뒤의 실현 손익 합, joined = 그 뒤 시작한 적이 있는 종목, tripped = 한도에 닿은 기록
  *   tripped.selling = 파는 중, tripped.interrupted = 실거래에서 파는 도중 꺼짐: 다 팔거나 사람이 해제할 때까지 새 매수·시작을 막는다)
  * perf: 요약 파일용 누적(실현 합, 손익 최고점, 최고점에서 가장 많이 내려온 금액)
  */
@@ -346,7 +346,7 @@ export function freshAccountState() {
     dailyCount: { date: '', count: 0 },
     dailyPnl: { date: '', pnl: 0, base: 0 },
     buyHalt: null,
-    guard: { realized: 0, tripped: null },
+    guard: { realized: 0, tripped: null, joined: [] },
     perf: { realized: 0, peak: 0, maxDrawdown: 0 }
   };
 }

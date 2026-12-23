@@ -33,12 +33,24 @@ export function createLedger(file, { log = () => {} } = {}) {
     }
   }
 
-  function save() {
+  let saved = true;
+  function write() {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, file);
     try { fs.chmodSync(file, 0o600); } catch (e) { /* Windows 등 */ }
+    saved = true;
+  }
+
+  /** 디스크에 쓰지 못해도 매도를 막지 않는다(다음 저장 때 다시 쓴다). 매수는 saved를 보고 보내지 않는다 */
+  function save() {
+    try {
+      write();
+    } catch (e) {
+      saved = false;
+      log(`경고: 보유 수량 장부를 저장하지 못했습니다(${e.code || e.name})`);
+    }
   }
 
   const book = (name) => data[name === 'dry' ? 'dry' : 'live'];
@@ -47,6 +59,8 @@ export function createLedger(file, { log = () => {} } = {}) {
 
   return {
     file,
+    /** 마지막 변경이 디스크까지 쓰였는지 */
+    get saved() { return saved; },
     get(name, market) {
       return book(name)[market] || 0;
     },
@@ -110,6 +124,13 @@ export function createLedger(file, { log = () => {} } = {}) {
     hasPending(uuid) {
       return !!data.pending[uuid];
     },
+    /** 보내기 전에 적어 둔 주문에 업비트 주문 번호를 붙인다 */
+    renamePending(from, to) {
+      if (!data.pending[from]) return;
+      data.pending[to] = data.pending[from];
+      delete data.pending[from];
+      save();
+    },
     takePending(uuid) {
       const info = data.pending[uuid];
       if (!info) return null;
@@ -124,7 +145,7 @@ export function createLedger(file, { log = () => {} } = {}) {
     /** v2.17 계정 바꾸기: 모두 비우고 저장(실패하면 throw) */
     reset() {
       data = empty();
-      save();
+      write();
     },
     /** 실거래 장부 { 마켓: 수량(1e-8 단위) } 사본 */
     liveUnits() {

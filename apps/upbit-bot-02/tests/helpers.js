@@ -23,6 +23,11 @@ export function makeDays(now, { n = 100, up = true, price = 100000 } = {}) {
     return { t: today - (n - i) * DAY, o: c, h: c, l: c, c, v: 1 };
   });
 }
+/** 업비트처럼 형성 중인 오늘 일봉을 붙인다 */
+export const withToday = (days, skip = false) => {
+  const last = days[days.length - 1];
+  return skip ? days : [...days, { ...last, t: last.t + DAY }];
+};
 /** 마감된 1시간 봉 n개. TR이 모두 range라 V = range */
 export function makeHours(now, { n = 60, range = 500, price = 100000 } = {}) {
   const cur = Math.floor(now / HOUR) * HOUR;
@@ -52,7 +57,7 @@ export function bench({ strategy = 'pullback', slots, params = {}, account = {},
         ctx.requests += 1;
         ctx.units.add(unit);
         if (ctx.fail) throw ctx.fail;
-        return unit === 'days' ? makeDays(ctx.dayAt ?? ctx.now, { up: ctx.up }) : makeHours(ctx.now, { range: ctx.range });
+        return unit === 'days' ? withToday(makeDays(ctx.dayAt ?? ctx.now, { up: ctx.up }), ctx.noToday || ctx.dayAt != null) : makeHours(ctx.now, { range: ctx.range });
       },
       getPrice: (x) => ctx.prices[x],
       load: () => structuredClone(ctx.saved),

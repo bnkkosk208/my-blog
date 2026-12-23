@@ -163,7 +163,7 @@ test('추세가 아래로 바뀌면(다음 날 일봉) 모두 팔고, 계속 돌
   assert.equal(b.pos(), null);
 });
 
-test('주문이 실패하면 단계·횟수가 그대로고, 매수는 쉬었다 다시 하며 3번 이어지면 멈춘다', async () => {
+test('주문이 실패하면 단계·횟수가 그대로고, 쉬었다 다시 한다. 들고 있는데 매도가 3번 넘게 실패해도 멈추지 않고, 없으면 멈춘다', async () => {
   const b = bench();
   await b.m.start('s1');
   const real = b.broker.marketBuy.bind(b.broker);
@@ -176,9 +176,18 @@ test('주문이 실패하면 단계·횟수가 그대로고, 매수는 쉬었다
   await b.tick(99000, 'KRW-BTC', 31000);
   assert.equal(b.pos().buys, 1);
   b.broker.marketSell = async () => { throw new BrokerError('거절', 'x'); };
-  for (let i = 0; i < 3; i++) await b.tick(101000, 'KRW-BTC', 6000);
+  for (let i = 0; i < 5; i++) await b.tick(101000, 'KRW-BTC', 61000);
   assert.equal(b.pos().stage, 1);
-  assert.equal(b.e().status, 'error');
+  assert.deepEqual([b.e().running, b.e().status, b.e().orderErrors], [true, 'holding', 5]);
+  assert.equal(b.count('error'), 4, '4번째부터는 알림을 줄인다');
+  delete b.broker.marketSell;
+  await b.tick(101000, 'KRW-BTC', 61000);
+  assert.equal(b.pos().stage, 2, '풀리면 판다');
+  const c = bench();
+  await c.m.start('s1');
+  c.broker.marketBuy = async () => { throw new BrokerError('거절', 'x'); };
+  for (let i = 0; i < 3; i++) await c.tick(99000, 'KRW-BTC', 31000);
+  assert.equal(c.e().status, 'error');
 });
 
 test('잔고 부족·서버 한도 거부는 오류로 세지 않고 10분 쉰다', async () => {

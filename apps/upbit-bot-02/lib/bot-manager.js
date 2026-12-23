@@ -416,6 +416,7 @@ export class BotManager extends EventTarget {
     try {
       await e.start();
       this.resetGuard();
+      this.joinGuard(id);
     } catch (err) {
       e.stop(`봇 시작 실패: ${err.message}`, 'error');
       throw err;
@@ -559,9 +560,19 @@ export class BotManager extends EventTarget {
     return this.data.account.guard;
   }
 
+  /** 손실을 세기 시작한 뒤 시작한 적이 있는 종목. 이 종목들의 한도만 손실 한도 계산에 넣는다 */
+  joinGuard(id) {
+    const joined = this.guard.joined || [];
+    if (joined.includes(id)) return;
+    this.guard.joined = [...joined, id];
+    this.scheduleSave();
+  }
+
   /** 지금 손익: 실현(다시 시작한 뒤) + 평가, 한도 금액. 가격을 모르는 보유분은 0으로 본다 */
   lossView() {
-    const budget = this.slots.reduce((a, s) => a + (Number(s.params?.[s.strategyId]?.budgetKrw) || 0), 0);
+    const joined = this.guard.joined || [];
+    const counted = this.slots.filter((s) => joined.includes(s.id) || this.engines.get(s.id)?.running || this.engines.get(s.id)?.state.position);
+    const budget = counted.reduce((a, s) => a + Math.max(0, Number(s.params?.[s.strategyId]?.budgetKrw) || 0), 0);
     let unrealized = 0;
     for (const e of this.engines.values()) {
       const pos = e.state.position;
@@ -596,7 +607,7 @@ export class BotManager extends EventTarget {
 
   resetGuard() {
     if (!this.guard.tripped) return;
-    this.data.account.guard = { realized: 0, tripped: null };
+    this.data.account.guard = { realized: 0, tripped: null, joined: [] };
     this.log('info', '전체 손실 한도를 처음부터 다시 셉니다');
     this.flush();
   }

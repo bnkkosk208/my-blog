@@ -8,7 +8,7 @@ import { PaperBroker } from '../lib/brokers.js';
 import { BotEngine } from '../lib/bot.js';
 import { runBacktest } from '../lib/backtest.js';
 import { parseRemainingReq } from '../lib/upbit-public.js';
-import { makeDays, makeHours } from './helpers.js';
+import { makeDays, makeHours, withToday } from './helpers.js';
 
 function fail(msg) {
   throw new Error(msg);
@@ -179,7 +179,7 @@ function engineFixture({ krw = 1000000, safety = {}, params = {} } = {}) {
   const engine = new BotEngine({
     broker,
     mode: 'paper',
-    getCandles: async (unit) => (unit === 'days' ? makeDays(now, { price: 50000000 }) : makeHours(now, { price: 50000000, range: 250000 })),
+    getCandles: async (unit) => (unit === 'days' ? withToday(makeDays(now, { price: 50000000 })) : makeHours(now, { price: 50000000, range: 250000 })),
     getPrice: () => price,
     now: () => now
   });
@@ -314,7 +314,7 @@ test('엔진(실거래 경로): 절반 매도·전량 매도 수량은 계좌 �
   };
   const engine = new BotEngine({
     broker, mode: 'live', getPrice: () => price, now: () => now,
-    getCandles: async (unit) => (unit === 'days' ? makeDays(now, { price: 100000000, up }) : makeHours(now, { price: 100000000, range: 100000 }))
+    getCandles: async (unit) => (unit === 'days' ? withToday(makeDays(now, { price: 100000000, up })) : makeHours(now, { price: 100000000, range: 100000 }))
   });
   engine.configure({ market: 'KRW-BTC', strategyId: 'pullback', params: { ...PULL, gapMult: 10 } }); // 간격 1,000,000
   await engine.start();

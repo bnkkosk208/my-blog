@@ -58,12 +58,12 @@ export function raisesLimits(prev, next) {
   if (!prev || !next) return false;
   const pa = prev.account || {};
   const na = next.account || {};
-  if ((Number(na.dailyMaxOrders) || 0) > (Number(pa.dailyMaxOrders) || 0)) return true;
+  const cap = (v) => (Number(v) > 0 ? Number(v) : Infinity); // 0은 제한 없음
+  if (cap(na.dailyMaxOrders) > cap(pa.dailyMaxOrders)) return true;
   const pl = pa.dailyLossLimit || {};
   const nl = na.dailyLossLimit || {};
   if (pl.on && (!nl.on || Number(nl.pct) > Number(pl.pct))) return true;
   if (Number(na.maxLossPct) > Number(pa.maxLossPct)) return true;
-  const cap = (v) => (Number(v) > 0 ? Number(v) : Infinity);
   for (const n of next.slots || []) {
     const p = (prev.slots || []).find((s) => s.id === n.id);
     if (!p) continue;
@@ -672,6 +672,9 @@ export function createEngineHost({
     if (settings.parked) next.parked = settings.parked;
     else delete next.parked;
     next.nextSlotNo = Math.max(next.nextSlotNo, settings.nextSlotNo || 1);
+    // 돌고 있는 중에도 바로 쓰이는 값이라, 한도를 끄게 되는 값(0·음수·글자)은 저장하지 않는다
+    const accErr = validateAccount(next);
+    if (accErr.length) return bad(400, 'validation_error', accErr.join(', '));
     if (new Set(next.slots.map((s) => s.market).filter(Boolean)).size !== next.slots.filter((s) => s.market).length) return bad(400, 'validation_error', '같은 마켓을 두 슬롯에 쓸 수 없습니다');
     const states = allStates();
     for (const s of settings.slots) {

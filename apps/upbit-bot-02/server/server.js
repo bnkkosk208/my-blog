@@ -466,18 +466,37 @@ export function createApp(config, {
     }
   }
 
+  // 주문은 보내기 전에 'id:<identifier>'로 적어 두고, 업비트가 받으면 주문 번호(uuid)로 바꾼다.
+  // 응답을 못 받았거나 그 사이 꺼져도 identifier로 업비트에 물어 장부를 맞출 수 있다
+  const intentKey = (identifier) => `id:${identifier}`;
+  const isIntent = (key) => key.startsWith('id:');
+
+  /** 확인 중인 주문을 한 번 조회해 끝났으면 장부에 반영한다. @returns 'done' | 'open' | 'missing'(업비트에 없음) | 'unknown' */
+  async function lookupPending(key) {
+    const r = await upbit('GET', '/v1/order', isIntent(key) ? { identifier: key.slice(3) } : { uuid: key });
+    if (r.status === 200 && isFinal(r.body.data)) {
+      settle(key, r.body.data);
+      return 'done';
+    }
+    if (r.status === 200) return 'open';
+    return r.status === 404 && r.body.code === 'order_not_found' ? 'missing' : 'unknown';
+  }
+
   // 브라우저와 별개로 서버도 체결을 확인한다(브라우저 탭이 닫혀도 장부가 맞도록)
-  async function confirmOrder(uuid) {
+  async function confirmOrder(key) {
+    let last = 'unknown';
     for (let i = 0; i < pollMax; i++) {
       await sleep(pollMs);
-      if (!ledger.hasPending(uuid)) return;
-      const r = await upbit('GET', '/v1/order', { uuid });
-      if (r.status === 200 && isFinal(r.body.data)) {
-        settle(uuid, r.body.data);
-        return;
-      }
+      if (!ledger.hasPending(key)) return;
+      last = await lookupPending(key);
+      if (last === 'done') return;
     }
-    log('경고: 주문 체결을 확인하지 못했습니다 — 매수는 장부에 넣지 않고, 매도는 뺀 수량을 그대로 둡니다');
+    if (isIntent(key) && last === 'missing') {
+      // 응답을 못 받은 주문이 끝까지 업비트에 없으면 접수되지 않은 것이다: 매수는 버리고 매도는 뺀 수량을 되돌린다
+      settle(key, { executed_volume: '0' });
+      return;
+    }
+    log('경고: 주문 체결을 아직 확인하지 못했습니다 — 다음 매도 때나 서버를 다시 켤 때 다시 확인합니다');
   }
 
   async function dryEstimateUnits(market, krw) {
@@ -498,6 +517,11 @@ export function createApp(config, {
   async function placeOrder(body, res, cors) {
     const book = config.dryRun ? 'dry' : 'live';
     const market = body.market;
+    const key = intentKey(body.identifier);
+    if (book === 'live' && body.side === 'ask' && toUnits(body.volume) > ledger.get(book, market)) {
+      // 산 것을 아직 장부에 넣지 못했을 수 있다: 확인 중인 주문을 다시 물어본 뒤 판단한다
+      for (const p of ledger.pendingList().filter((x) => x.market === market)) await lookupPending(p.uuid);
+    }
     let units = 0;
     // 매수: 보낼 돈(수수료 포함), 매도: 장부에서 뺀 원가
     let money = 0;
@@ -515,9 +539,17 @@ export function createApp(config, {
     } else {
       daily.count += 1; // 실패하면 아래에서 되돌린다
       money = Number(body.price) * (1 + FEE_RATE);
-      sendingBids.set(market, (sendingBids.get(market) || 0) + money);
+      if (config.dryRun) sendingBids.set(market, (sendingBids.get(market) || 0) + money);
     }
     identifiers.add(body.identifier);
+    if (!config.dryRun) {
+      ledger.addPending(key, { market, side: body.side, units, krw: money, at: now() });
+      if (body.side === 'bid' && !ledger.saved) {
+        ledger.takePending(key);
+        daily.count = Math.max(0, daily.count - 1);
+        return fail(res, 409, 'ledger_not_saved', '보유 장부를 저장하지 못해 매수하지 않았습니다(서버 디스크를 확인하세요)', cors);
+      }
+    }
     // 업비트로 보낼 파라미터를 고정 순서로 다시 만든다(브라우저 값을 그대로 쓰지 않음)
     const params = body.side === 'bid'
       ? { market, side: 'bid', ord_type: 'price', price: String(body.price), identifier: body.identifier }
@@ -525,21 +557,20 @@ export function createApp(config, {
     let out;
     try {
       out = await upbit('POST', '/v1/orders', params, { dry: config.dryRun });
-      if (body.side === 'bid' && out.status === 200 && out.body.ok && !config.dryRun && out.body.data?.uuid) {
-        ledger.addPending(out.body.data.uuid, { market, side: 'bid', units: 0, krw: money, at: now() });
-      }
     } finally {
-      if (body.side === 'bid') sendingBids.set(market, Math.max(0, sendingBids.get(market) - money));
+      if (config.dryRun && body.side === 'bid') sendingBids.set(market, Math.max(0, sendingBids.get(market) - money));
     }
     const ok = out.status === 200 && out.body.ok;
     if (!ok) {
-      // 업비트가 거부한 주문은 횟수·장부에 반영하지 않는다. 연결 실패는 나갔는지 모르므로 보수적으로 유지
-      const rejected = out.body?.code !== 'upstream_unreachable';
+      // 업비트가 거부한 주문은 횟수·장부에 반영하지 않는다. 연결 실패·업비트 내부 오류(5xx)는 나갔는지 모르므로 유지하고 identifier로 확인한다
+      const rejected = out.status < 500;
       if (rejected) {
+        if (!config.dryRun) ledger.takePending(key);
         if (body.side === 'bid') daily.count = Math.max(0, daily.count - 1);
         else ledger.add(book, market, units, money);
       } else {
-        log('경고: 주문 전송 결과를 알 수 없습니다 — 매수 횟수와 매도 장부 차감을 유지합니다');
+        log('경고: 주문 전송 결과를 알 수 없습니다 — 업비트에 다시 확인합니다');
+        if (!config.dryRun) confirmOrder(key).catch(() => {});
       }
     } else if (config.dryRun) {
       if (body.side === 'bid') {
@@ -552,12 +583,8 @@ export function createApp(config, {
       out.body.ledger = { book: 'dry', market, qty: left < 0 ? '알 수 없음' : fromUnits(left) };
     } else {
       const uuid = out.body.data?.uuid;
-      if (uuid) {
-        if (body.side === 'ask') ledger.addPending(uuid, { market, side: 'ask', units, krw: money, at: now() });
-        confirmOrder(uuid).catch(() => {});
-      } else if (body.side === 'bid') {
-        log('경고: 주문 번호(uuid)가 없어 매수 체결을 장부에 넣지 못했습니다');
-      }
+      if (uuid) ledger.renamePending(key, uuid);
+      confirmOrder(uuid || key).catch(() => {});
     }
     return send(res, out.status, out.body, { ...cors, ...(out.headers || {}) });
   }
@@ -1081,8 +1108,7 @@ export function createApp(config, {
   async function settleOldPending() {
     if (!config.keyConfigured) return;
     for (const p of ledger.pendingList().filter((x) => !pendingRecent(x)).slice(0, 10)) {
-      const r = await upbit('GET', '/v1/order', { uuid: p.uuid });
-      if (r.status === 200 && isFinal(r.body.data)) settle(p.uuid, r.body.data);
+      await lookupPending(p.uuid);
     }
   }
 
