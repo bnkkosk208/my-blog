@@ -1,7 +1,7 @@
 // 엔트리(v2 · 여러 종목): 상태 초기화, 슬롯·매니저 연결, 이벤트 바인딩
 import { createStore, tokenStore } from './lib/store.js';
 import { createPublicClient, createPriceFeed, normalizeMarkets, ORIGIN_INTERVAL_MS, candleKey } from './lib/upbit-public.js';
-import { STRATEGIES, PARAM_SPECS, TREND_UNIT, GAP_UNIT, STRATEGY_UNITS, strategyUnits, RANGE_BARS, unitOrderKrw, evaluate, validateParams } from './lib/strategies.js';
+import { STRATEGIES, PARAM_SPECS, hybridParts, swingOf, TREND_UNIT, GAP_UNIT, STRATEGY_UNITS, strategyUnits, RANGE_BARS, unitOrderKrw, evaluate, validateParams } from './lib/strategies.js';
 import { CANDLE_UNITS, confirmedOnly, formatKst } from './lib/candles.js';
 import { runBacktest } from './lib/backtest.js';
 import { liveRsi } from './lib/indicators.js';
@@ -10,11 +10,11 @@ import { PaperBroker, LiveBroker, coinOf, PAPER_INITIAL_KRW } from './lib/broker
 import { BotManager, GUARD_STUCK_MSG } from './lib/bot-manager.js';
 import { createCandleCache } from './lib/candle-cache.js';
 import {
-  MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, maxSlotsFor, canReturnToBrowser, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
+  MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, maxSlotsFor, canReturnToBrowser, startLimitError, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
   addSlot, removeSlot, removeAllSlots, slotsForMode, canChangeMarket, canChangeStrategy, copySlotSettings, freshAccountState, normalizeSettings2, defaultSettings2
 } from './lib/slots.js';
 import * as V from './ui/views.js';
-import { tradePoints, nearestPoint, cardPointLines, buyHitNote, prevDayClose, idleText, trendCardPoint, rsiView, startSellWarning, pctCommaError, fmtGapPct } from './ui/points.js';
+import { tradePoints, nearestPoint, cardPointLines, buyHitNote, prevDayClose, idleText, trendCardPoint, hybridCardPoint, swingText, rsiView, startSellWarning, pctCommaError, fmtGapPct } from './ui/points.js';
 import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, budgetLeft, minPositive } from './ui/manual-buy.js';
 import { renderBoard, renderAccountSummary, holdingView, cardActionsView, acctDiffView, barRunView } from './ui/slots.js';
 import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote, initSheetKeyboard, alignMarketSearch } from './ui/slot-dialog.js';
@@ -26,11 +26,11 @@ import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remote
 import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '0.2.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '0.3.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
-  '앱에 포함된 추세 따라가기·추세 눌림 분할 전략과 백테스트 결과는 과거 데이터에 기반한 것으로 미래 수익을 보장하지 않습니다. RSI 지수는 참고용 표시일 뿐 매수·매도 신호가 아닙니다.',
+  '앱에 포함된 추세 + 단타·추세 따라가기·추세 눌림 분할 전략과 백테스트 결과는 과거 데이터에 기반한 것으로 미래 수익을 보장하지 않습니다. RSI 지수는 참고용 표시일 뿐 매수·매도 신호가 아닙니다.',
   '실거래 모드에서 발생하는 모든 주문과 그 결과(손실, 수수료, 프로그램 오류·네트워크 장애·거래소 장애로 인한 손해 포함)에 대한 책임은 전적으로 사용자에게 있습니다.',
   '이 프로그램은 각 사용자가 자기 PC에 직접 설치해 본인 계좌·본인 API 키로 쓰는 도구입니다. 모든 거래는 본인 판단이며 책임도 본인에게 있습니다. 배포자는 사용자의 API 키·자산에 접근하지 않으며, 투자 손실이나 키 관리 소홀로 생긴 손해에 책임지지 않습니다.',
   'API 키는 본인 PC의 server/.env에만 보관하고, 출금 권한을 절대 부여하지 마십시오. 유출이 의심되면 즉시 업비트에서 키를 삭제하십시오.',
@@ -480,7 +480,8 @@ function previewResult(slot) {
 
 function slotResult(slot) {
   const e = engineOf(slot.id);
-  if (e?.running && e.lastResult) return e.lastResult;
+  // 추세 몫을 산 직후의 판단 결과에는 단타 가격선이 없어, 다음 판단까지 미리보기로 계산한다
+  if (e?.running && e.lastResult && !(e.lastResult.leg === 'core' && e.state.position)) return e.lastResult;
   return previewResult(slot);
 }
 
@@ -547,6 +548,22 @@ function renderIndicators() {
     scheduleRows();
     return;
   }
+  if (slot.strategyId === 'hybrid') {
+    if (!pos) {
+      if (Number.isFinite(i.maGap)) parts.push(`평균까지 ${fmtGapPct(i.maGap)}`);
+      parts.push(idleText({ result: r, running: !!e?.running, price, strategyId: 'hybrid' }));
+    } else {
+      const { core, swing } = pos;
+      if (core) parts.push(`추세 몫 ${V.fmtQty(core.qty)} · ${V.fmtKrw(core.cost)}`);
+      parts.push(swing ? `단타 몫 ${V.fmtQty(swing.qty)} · ${V.fmtKrw(swing.cost)}(${swing.stage === 2 ? '절반 팔고 나머지' : `${swing.buys}/${slot.params.hybrid.splits}번 삼`})` : swingText(pos));
+      if (i.gap > 0) parts.push(`단타 간격 ${V.fmtPrice(i.gap)}원${price > 0 ? `(${(i.gap / price * 100).toFixed(1)}%)` : ''}`);
+      if (swing || e?.running) for (const pt of slotPoints(slot)) parts.push(`${pt.label} ${V.fmtPrice(pt.price)}`);
+      parts.push(e?.state.buyBlock || r.reason);
+    }
+    line.textContent = parts.join(' · ');
+    scheduleRows();
+    return;
+  }
   if (i.gap > 0) parts.push(`간격 ${V.fmtPrice(i.gap)}원${price > 0 ? `(${(i.gap / price * 100).toFixed(1)}%)` : ''}`);
   if (pos) {
     parts.push(`${i.stage === 2 ? '절반 팔고 나머지 보유' : `${i.buys}/${i.splits}번 삼`} · 평균 ${V.fmtPrice(i.avg)}`);
@@ -586,6 +603,7 @@ function slotStatus(slot) {
   const e = engineOf(slot.id);
   if (!e) return { text: '정지', cls: '' };
   if (guardStuck() && e.state.position) return { text: '손실 한도 정리 중 멈춤', cls: 'warn' };
+  if (e.state.buyBlock && (e.running || e.state.position)) return { text: `새 매수 멈춤 · ${e.state.buyBlock}`, cls: 'warn' };
   if (e.running) {
     if (e.state.exitOnly) return e.state.position ? { text: '보유 · 오늘 새 매수 안 함', cls: 'warn' } : { text: '대기 · 오늘 새 매수 안 함', cls: 'warn' };
     return e.state.position ? { text: '보유', cls: 'up' } : { text: '대기', cls: '' };
@@ -614,21 +632,25 @@ function cardPoint(slot) {
   // 비어 있을 때 가격선 대신 보여 줄 말(추세 아래·정지 중·봉 부족)
   const trendPoint = slot.strategyId === 'trend' && (hasCandles || (running && e.lastResult))
     ? trendCardPoint({ result: slotResult(slot), position: e?.state.position || null, running, maDays: slot.params.trend.maDays }) : null;
-  if (trendPoint) point = trendPoint;
+  const hybridPoint = slot.strategyId === 'hybrid' && (hasCandles || (running && e.lastResult))
+    ? hybridCardPoint({ result: slotResult(slot), position: e?.state.position || null, running, price, maDays: slot.params.hybrid.maDays, point }) : null;
+  if (hybridPoint) point = hybridPoint;
+  else if (trendPoint) point = trendPoint;
   else if (hasCandles || (running && e.lastResult)) {
     const text = idleText({ result: slotResult(slot), position: e?.state.position || null, running, price, strategyId: slot.strategyId });
     if (text) point = { state: 'start', text, lines: [] };
   }
   // v2.6: 매수선에 닿았어도 사지 않는 경우(정지·한도)는 "도달" 대신 이유를 보여 준다
-  if (point.state === 'lines' && !e?.state.position) {
+  if (point.state === 'lines' && !swingOf(e?.state.position)) {
     const note = buyHitNote({
       running,
       exitOnly: !!e?.state.exitOnly,
-      halted: !!manager.limits?.halted
+      halted: !!manager.limits?.halted,
+      buyBlock: e?.state.buyBlock || ''
     });
     if (note) {
       point.lines = point.lines.map((l) => (l.kind === 'buy' && l.hit ? { ...l, gapText: note.text, title: note.title, blocked: true } : l));
-      if (point.lines.some((l) => l.blocked)) point.text = `매수선 도달 · ${note.text}`;
+      if (point.lines.some((l) => l.blocked)) point.text = `${point.head ? `${point.head} · 단타 ` : ''}매수선 도달 · ${note.text}`;
     }
   }
   return {
@@ -661,7 +683,7 @@ function slotRows() {
     // 포인트 도달 알림은 슬롯마다 한 번만(가격이 오가도 반복하지 않음)
     if (pt.near?.hit) {
       // 추가 매수로 평단이 바뀌면 다시 알린다
-      const key = `${pt.near.kind}|${pt.near.label}|${pos ? `${pos.enteredAt}|${pos.buys || 1}` : ''}`;
+      const key = `${pt.near.kind}|${pt.near.label}|${pos ? `${pos.enteredAt}|${pos.buys || 1}|${pos.swing?.enteredAt || ''}` : ''}`;
       if (app.hitAnnounced[slot.id] !== key) {
         app.hitAnnounced[slot.id] = key;
         announce(`${slotName(slot)} ${pt.near.label} 도달`);
@@ -904,10 +926,13 @@ function renderParamWarn() {
   const p = slot.params[slot.strategyId];
   const lines = [];
   if (validateParams(slot.strategyId, p).ok) {
-    const unit = unitOrderKrw(p);
-    lines.push(slot.strategyId === 'trend' ? `추세가 위면 약 ${V.fmtKrw(unit)}을 한 번에 사요.` : `한 번에 약 ${V.fmtKrw(unit)}씩 최대 ${p.splits}번 사요.`);
+    const parts = slot.strategyId === 'hybrid' ? hybridParts(p) : null;
+    const unit = unitOrderKrw(parts ? parts.core : p);
+    lines.push(parts ? `추세가 위면 약 ${V.fmtKrw(unit)}을 바로 사고(추세 몫), 단타로 약 ${V.fmtKrw(unitOrderKrw(parts.swing))}씩 최대 ${p.splits}번 사요.` : slot.strategyId === 'trend' ? `추세가 위면 약 ${V.fmtKrw(unit)}을 한 번에 사요.` : `한 번에 약 ${V.fmtKrw(unit)}씩 최대 ${p.splits}번 사요.`);
     const max = slot.safety.maxOrderLive;
-    if (max > 0 && unit > max) lines.push(`⚠ 실거래는 1회 최대 ${V.fmtKrw(max)}까지만 사요. 아래 "1회 최대 주문금액"을 함께 올리세요.`);
+    const cap = startLimitError(slot, { mode: 'live' });
+    if (cap) lines.push(`⚠ 실거래로 시작할 수 없어요: ${cap}`);
+    else if (max > 0 && unit > max) lines.push(`⚠ 실거래는 1회 최대 ${V.fmtKrw(max)}까지만 사요. 아래 "1회 최대 주문금액"을 함께 올리세요.`);
   }
   V.setText($('param-warn'), lines.join(' '));
 }
@@ -945,7 +970,7 @@ function fillForm() {
   validateForm();
 }
 
-const PARAM_SHORT = { budgetKrw: '이 종목에 쓸 돈(원)', splits: '나눠 사는 횟수', gapMult: '간격(변동폭의 배수)', maDays: '추세 보는 날수' };
+const PARAM_SHORT = { budgetKrw: '이 종목에 쓸 돈(원)', corePct: '추세 몫(%)', splits: '나눠 사는 횟수', gapMult: '간격(변동폭의 배수)', maDays: '추세 보는 날수' };
 const PARAM_RANGE = { budgetKrw: '' }; // 칸이 좁아 아래 1회분 안내와 오류 문장으로 알린다
 
 function changeStrategy(sid) {
@@ -1110,6 +1135,7 @@ function renderStatus() {
   const st = e.status;
   let text = st === 'error' ? `오류 · ${e.state.error}` : STATUS_TEXT[st];
   if (e.running && e.state.exitOnly) text = '실행 중 · 오늘은 새 매수 안 함(하루 한도)';
+  if (e.running && e.state.buyBlock) text = `실행 중 · 새 매수 멈춤(${e.state.buyBlock})`;
   if (st === 'stopped' && e.state.position) text = '정지 · 보유 중(봇이 팔지 않아요)';
   const el = $('bot-status');
   el.textContent = text;
@@ -1442,6 +1468,10 @@ function renderRestoreBanner() {
 function slotSummaryLine(slot) {
   const sid = slot.strategyId;
   const p = slot.params[sid];
+  if (sid === 'hybrid') {
+    const { core, swing } = hybridParts(p);
+    return `${slotName(slot)} ${slot.market} · ${STRATEGIES[sid].name} · 추세 몫 약 ${V.fmtKrw(unitOrderKrw(core))} 한 번에 · 단타 몫 약 ${V.fmtKrw(unitOrderKrw(swing))}씩 최대 ${p.splits}번 · 간격 ${p.gapMult}배 · 추세 ${p.maDays}일`;
+  }
   const unit = unitOrderKrw(p);
   const max0 = app.mode === 'live' ? slot.safety.maxOrderLive : slot.safety.maxOrderPaper;
   const max = max0 > 0 ? Math.min(unit, max0) : unit;
@@ -1453,12 +1483,19 @@ function modeLine() {
   return `모드: ${app.mode === 'live' ? `실거래${monitor.state.dryRun ? ' (서버 DRY-RUN)' : ' — 실제 주문'}` : '모의투자'} · 하루 주문 ${settings.account.dailyMaxOrders}회(전 종목 합산) · 전체 손실 한도 ${settings.account.maxLossPct}%(닿으면 모두 팔고 멈춤)`;
 }
 
-/** 시작하자마자 주문이 나가는지: 보유 중이면 바로 매도, 추세 따라가기는 추세가 위면 바로 매수 */
+/** 시작하자마자 주문이 나가는지: 보유 중이면 바로 매도, 추세를 따라가는 전략은 추세가 위면 바로 매수 */
 function startWarning(slot) {
   const position = engineOf(slot.id)?.state.position || null;
   const result = previewResult(slot);
+  if (!position && slot.strategyId === 'hybrid' && result?.action === 'buy') return '지금 추세가 위라, 시작하면 추세 몫을 바로 시장가로 사요.';
   if (!position && slot.strategyId === 'trend' && result?.action === 'buy') return '지금 추세가 위라, 시작하면 바로 시장가로 사요.';
   return startSellWarning({ position, result });
+}
+
+/** 한도가 맞지 않아 시작하면 안 되는 까닭(없으면 '') */
+function limitError(slot) {
+  const s = monitor?.state || {};
+  return startLimitError(slot, { mode: app.mode, ...(s.reachable ? { maxOrderKrw: s.maxOrderKrw, maxMarketKrw: s.maxMarketKrw } : {}) });
 }
 
 async function startSlot(id, { onConfirmed = null } = {}) {
@@ -1476,6 +1513,11 @@ async function startSlot(id, { onConfirmed = null } = {}) {
   }
   if (!serverAllows(slot)) {
     await confirmDialog('종목 시작', [`서버 미허용 — server/.env의 ALLOWED_MARKETS에 ${slot.market} 추가 후 서버 재시작`], { cancel: false });
+    return;
+  }
+  const over = limitError(slot);
+  if (over) {
+    await confirmDialog('종목 시작', [`시작할 수 없어요: ${over}`], { cancel: false });
     return;
   }
   const lines = [slotSummaryLine(slot), modeLine()];
@@ -1541,7 +1583,8 @@ async function startAllAction() {
   const invalid = stopped.filter((s) => !slotValid(s));
   const disallowed = stopped.filter((s) => slotValid(s) && !serverAllows(s));
   const halt = manager.limits.halted;
-  const ok = stopped.filter((s) => slotValid(s) && serverAllows(s));
+  const over = stopped.filter((s) => slotValid(s) && serverAllows(s) && limitError(s));
+  const ok = stopped.filter((s) => slotValid(s) && serverAllows(s) && !over.includes(s));
   if (app.errors.account.length) {
     await confirmDialog('전체 시작', ['설정 탭의 계좌 한도 값을 먼저 고치세요.'], { cancel: false });
     return;
@@ -1550,6 +1593,7 @@ async function startAllAction() {
     const why = [];
     if (invalid.length) why.push(`설정 오류: ${invalid.map(slotName).join(', ')}`);
     if (disallowed.length) why.push(`서버 미허용: ${disallowed.map((s) => s.market).join(', ')}`);
+    for (const s of over) why.push(`${slotName(s)}: ${limitError(s)}`);
     await confirmDialog('전체 시작', ['시작할 수 있는 종목이 없습니다.', ...why], { cancel: false });
     return;
   }
@@ -1561,10 +1605,11 @@ async function startAllAction() {
   lines.push(modeLine());
   if (disallowed.length) lines.push(`⚠ 서버 미허용(시작 안 함): ${disallowed.map((s) => s.market).join(', ')} — server/.env의 ALLOWED_MARKETS에 추가 후 서버 재시작`);
   if (invalid.length) lines.push(`⚠ 설정 오류(시작 안 함): ${invalid.map(slotName).join(', ')}`);
+  for (const s of over) lines.push(`⚠ ${slotName(s)}(시작 안 함): ${limitError(s)}`);
   if (halt) lines.push(`⚠ 오늘은 하루 한도로 새 매수를 하지 않아요(${halt.reason}). 밤 12시에 풀려요.`);
   lines.push(`봉을 10.5초에 1번씩 받아 모두 시작까지 약 ${Math.ceil(candleCount(ok) * ORIGIN_INTERVAL_MS / 1000)}초 걸릴 수 있습니다.`);
   if (app.mode === 'live') lines.push('실제 자산으로 주문이 나갈 수 있습니다. 시작할까요?');
-  const label = disallowed.length || invalid.length ? '가능한 종목만 시작' : `${ok.length}개 시작`;
+  const label = disallowed.length || invalid.length || over.length ? '가능한 종목만 시작' : `${ok.length}개 시작`;
   const yes = await confirmDialog(app.mode === 'live' ? '실거래 전체 시작' : '전체 시작', lines, { okLabel: label, danger: app.mode === 'live' });
   if (!yes) return;
   await runStarts(ok.map((s) => s.id));
@@ -1611,7 +1656,7 @@ async function sellSlot(id) {
   const ok = await confirmDialog('보유분 시장가 매도', [
     `${posMarket} ${V.fmtQty(pos.qty)} ${coinOf(posMarket)}를 시장가로 매도합니다.`,
     app.mode === 'live' ? '실거래 모드입니다. 실제 주문이 나갈 수 있습니다.' : '모의 계좌에서 매도합니다.',
-    ...(e.running && slot.strategyId === 'trend' ? ['판 뒤에는 이 종목 봇을 멈춰요. 계속 켜 두면 추세가 위일 때 바로 다시 사기 때문이에요.'] : [])
+    ...(e.running && slot.strategyId !== 'pullback' ? ['판 뒤에는 이 종목 봇을 멈춰요. 계속 켜 두면 추세가 위일 때 바로 다시 사기 때문이에요.'] : [])
   ], { okLabel: '매도', danger: true });
   if (!ok) return;
   if (!e.running) manager.sync(settings.slots);
@@ -1670,12 +1715,14 @@ function buyAvailability(slot) {
     if (!serverAllows(slot)) return { ok: false, reason: '서버 허용 마켓이 아닙니다' };
   }
   if (guardStuck()) return { ok: false, reason: GUARD_STUCK_MSG };
-  if (e?.state.position?.stage === 2) return { ok: false, reason: '절반을 판 뒤에는 추가로 사지 않아요' };
+  if (e?.state.buyBlock) return { ok: false, reason: `${e.state.buyBlock} — 새 매수를 멈췄어요` };
+  if (swingOf(e?.state.position)?.stage === 2) return { ok: false, reason: '절반을 판 뒤에는 추가로 사지 않아요' };
   if (app.buying) return { ok: false, reason: '매수 처리 중' };
   return { ok: true };
 }
 
 const STRATEGY_EXIT_NOTE = {
+  hybrid: '추세 몫이 비어 있으면 추세 몫으로, 있으면 단타 몫으로 사요. 추세 몫은 추세가 꺾일 때까지 들고, 단타 몫은 오르면 나눠 팔아요. 추세가 아래로 바뀌면 손실이어도 모두 팔아요.',
   trend: '추세가 위인 동안 들고 있다가, 추세가 아래로 바뀌면 손실이어도 모두 팔아요.',
   pullback: '더 내리면 남은 횟수만큼 더 사고, 오르면 절반을 팔아요. 추세가 아래로 바뀌면 손실이어도 모두 팔아요.'
 };
@@ -1685,7 +1732,11 @@ function buyModel(slot, openedWithPos) {
   const pos = e?.state.position || null;
   const live = app.mode === 'live';
   const s = monitor?.state || {};
-  const params = slot.params[slot.strategyId];
+  // 추세 + 단타: 직접 살 때도 추세 몫·단타 몫 가운데 한쪽의 한도와 평단으로 본다
+  const leg = slot.strategyId === 'hybrid' ? (pos?.core ? 'swing' : 'core') : '';
+  const params = leg ? hybridParts(slot.params.hybrid)[leg] : slot.params[slot.strategyId];
+  const partName = leg ? (leg === 'core' ? '추세 몫' : '단타 몫') : '';
+  const part = leg ? pos?.[leg] || null : pos;
   const ind = slotResult(slot)?.indicators || {};
   const feeRate = e?.feeRate || FEE_RATE;
   const slotMax = live ? slot.safety.maxOrderLive : slot.safety.maxOrderPaper;
@@ -1696,7 +1747,7 @@ function buyModel(slot, openedWithPos) {
   const modeText = live ? (s.dryRun ? '(실거래 · 서버 DRY-RUN)' : '(실거래)') : '(모의)';
   const limitCheck = e?.running && e.state.exitOnly ? { ok: false, reason: '오늘은 계좌 한도로 새 매수 안 함' } : manager.limits.canBuy({ addTo: add });
   const daily = `오늘 주문 ${manager.limits.count}/${settings.account.dailyMaxOrders}회(전 종목 합산)`;
-  const limitsText = `이 종목 남은 한도 ${V.fmtKrw(budgetLeft({ params, position: pos, feeRate }))} · 가능 KRW ${Number.isFinite(availableKrw) ? V.fmtKrw(Math.floor(availableKrw)) : '-'} · 1회 최대 ${maxOrderKrw > 0 ? V.fmtKrw(maxOrderKrw) : '제한 없음'} · ${daily}${live && s.reachable && s.dailyMaxOrders ? ` · 서버 하루 매수 최대 ${s.dailyMaxOrders}회` : ''}`;
+  const limitsText = `${partName || '이 종목'} 남은 한도 ${V.fmtKrw(budgetLeft({ params, position: part, feeRate }))} · 가능 KRW ${Number.isFinite(availableKrw) ? V.fmtKrw(Math.floor(availableKrw)) : '-'} · 1회 최대 ${maxOrderKrw > 0 ? V.fmtKrw(maxOrderKrw) : '제한 없음'} · ${daily}${live && s.reachable && s.dailyMaxOrders ? ` · 서버 하루 매수 최대 ${s.dailyMaxOrders}회` : ''}`;
   let startAfterBlocked = '';
   if (!slotValid(slot)) startAfterBlocked = `설정 오류로 봇을 시작할 수 없습니다: ${validateSlot(slot, settings.slots).join(', ')}`;
   else if (app.errors.account.length) startAfterBlocked = '설정 탭의 계좌 한도 값 오류로 봇을 시작할 수 없습니다';
@@ -1711,13 +1762,14 @@ function buyModel(slot, openedWithPos) {
     availableKrw,
     maxOrderKrw,
     feeRate,
-    position: pos,
+    position: part,
+    partName,
     coin: coinOf(slot.market),
     params,
-    gap: ind.gap || 0,
+    gap: leg === 'core' ? 0 : ind.gap || 0,
     trend: ind.trendFresh ? ind.trend : null,
     running,
-    defaultKrw: defaultBuyKrw({ params, position: pos, maxOrderKrw, feeRate }),
+    defaultKrw: defaultBuyKrw({ params, position: part, maxOrderKrw, feeRate }),
     limitCheck,
     limitsText,
     strategyNote: running

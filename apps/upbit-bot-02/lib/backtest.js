@@ -1,5 +1,5 @@
-// 두 전략의 백테스트(순수 함수): 마감된 1시간 봉 배열을 받아 실시간과 같은 규칙·같은 선으로 돌린다
-import { STRATEGIES, RANGE_BARS, hourlyRange, dailyTrend, buyLine, halfLine, trailLine } from './strategies.js';
+// 세 전략의 백테스트(순수 함수): 마감된 1시간 봉 배열을 받아 실시간과 같은 규칙·같은 선으로 돌린다
+import { STRATEGIES, RANGE_BARS, hourlyRange, dailyTrend, buyLine, halfLine, trailLine, hybridParts } from './strategies.js';
 import { DAY_MS, dayStartUtc } from './candles.js';
 import { FEE_RATE } from './market-rules.js';
 
@@ -17,6 +17,13 @@ export const BACKTEST_ASSUMPTIONS = [
   '값이 선에 닿으면 그 선에서 체결(봉이 이미 선을 지나 시작하면 그 봉의 시작 값)',
   '한 봉에서 매수와 매도가 겹치면 매수만 한 것으로 봄',
   '1회분 = 그때 가진 돈 ÷ 횟수(번 돈도 다시 투자). 실제 봇은 정한 한도 안에서만 삼',
+  '최소 주문 금액·전체 손실 한도·하루 횟수 제한은 넣지 않음'
+];
+
+export const HYBRID_ASSUMPTIONS = [
+  '추세 몫은 일봉이 마감된 뒤(오전 9시) 첫 1시간 봉의 시작 값에 사고, 추세가 꺾이면 같은 식으로 모두 팜',
+  '단타 몫은 값이 선에 닿으면 그 선에서 체결(봉이 이미 선을 지나 시작하면 그 봉의 시작 값). 한 봉에서 매수와 매도가 겹치면 매수만 한 것으로 봄',
+  '모두 판 뒤 다시 살 때는 불어나거나 줄어든 돈 전체를 추세 몫과 단타 몫으로 다시 나눔. 단타 1회분도 그때의 단타 돈 ÷ 횟수. 실제 봇은 늘 처음 정한 한도로만 사므로 결과가 다름',
   '최소 주문 금액·전체 손실 한도·하루 횟수 제한은 넣지 않음'
 ];
 
@@ -54,8 +61,8 @@ function trendAtClose(hours, days, maDays) {
 
 /**
  * @param {Array<{t,o,h,l,c}>} hours 과거→최신, 마감된 1시간 봉
- * @param {'trend'|'pullback'} strategyId
- * @param {object} params maDays, pullback은 gapMult·splits도(budgetKrw는 쓰지 않는다)
+ * @param {'hybrid'|'trend'|'pullback'} strategyId
+ * @param {object} params maDays, pullback은 gapMult·splits도, hybrid는 corePct도(budgetKrw는 쓰지 않는다)
  * @param {object} [opts]
  * @param {number} [opts.initialKrw]
  * @param {number} [opts.feeRate] @param {number} [opts.slippage]
@@ -65,7 +72,10 @@ function trendAtClose(hours, days, maDays) {
 export function runBacktest(hours, strategyId, params = {}, opts = {}) {
   if (!Object.hasOwn(STRATEGIES, strategyId)) throw new Error(`알 수 없는 전략: ${strategyId}`);
   const follow = strategyId === 'trend';
-  const { maDays, gapMult, splits: N } = { ...STRATEGIES[strategyId].defaults, ...params };
+  const hybrid = strategyId === 'hybrid';
+  const { maDays, gapMult, splits: N, corePct } = { ...STRATEGIES[strategyId].defaults, ...params };
+  // 추세 몫의 비율(한도 1원 기준). 나머지가 단타 몫
+  const coreShare = hybrid ? hybridParts({ corePct, budgetKrw: 1 }).core.budgetKrw : 0;
   const initialKrw = opts.initialKrw ?? 1000000;
   const F = opts.feeRate ?? FEE_RATE;
   const SL = opts.slippage ?? DEFAULT_SLIPPAGE;
@@ -78,7 +88,7 @@ export function runBacktest(hours, strategyId, params = {}, opts = {}) {
   }
   s0 = Math.min(Math.max(1, s0), n);
 
-  // 돈은 처음 가진 돈을 1로 두고 계산한다
+  // 돈은 처음 가진 돈을 1로 두고 계산한다. 추세 + 단타에서 추세 몫을 들고 있는 동안 cash는 단타 몫의 돈이다
   let cash = 1;
   let q = 0;
   let cost = 0;
@@ -89,11 +99,13 @@ export function runBacktest(hours, strategyId, params = {}, opts = {}) {
   let unit = 0;
   let ref = s0 < n ? hours[s0].o : 0;
   // 고점의 시작: 눌림은 처음 돈, 추세는 첫 봉의 평가액(각 참조 구현과 같음)
-  let top = follow ? 0 : 1;
+  let top = follow || hybrid ? 0 : 1;
   let mdd = 0;
   let wins = 0;
   let exposure = 0;
   let cycle = null;
+  let core = null; // 추세 몫 { t, price, qty, spent }
+  let orders = 0;
   const trades = [];
   const equity = [];
 
@@ -101,6 +113,7 @@ export function runBacktest(hours, strategyId, params = {}, opts = {}) {
     q += a * (1 - F) / (p * (1 + SL));
     cost += a;
     cash -= a;
+    orders += 1;
     last = p;
     count += 1;
     cycle.spent += a;
@@ -108,22 +121,49 @@ export function runBacktest(hours, strategyId, params = {}, opts = {}) {
   };
 
   const mark = (b) => {
-    const e = cash + q * b.c;
+    const held = q + (core?.qty || 0);
+    const e = cash + held * b.c;
     top = Math.max(top, e);
     mdd = Math.max(mdd, 1 - e / top);
-    exposure += (q * b.c) / e;
+    exposure += (held * b.c) / e;
     equity.push(e * initialKrw);
   };
   const closeCycle = (b, exit) => {
     cash += q * exit * (1 - SL) * (1 - F);
+    orders += 1;
     q = 0;
     cost = 0;
     stage = 1;
     ref = b.c;
     const pnl = cash - cycle.cash0;
     if (pnl > 0) wins += 1;
-    trades.push({ entryT: cycle.t, entryPrice: cycle.price, buys: cycle.buys, exitT: b.t, exitPrice: exit * (1 - SL), pnl: pnl * initialKrw, pnlPct: pnl / cycle.spent, open: false });
+    trades.push({ entryT: cycle.t, entryPrice: cycle.price, buys: cycle.buys, exitT: b.t, exitPrice: exit * (1 - SL), pnl: pnl * initialKrw, pnlPct: pnl / cycle.spent, open: false, ...(hybrid ? { leg: 'swing' } : {}) });
     cycle = null;
+  };
+  const coreTrade = (exitT, exitPrice, got, open) => {
+    const pnl = got - core.spent;
+    trades.push({ entryT: core.t, entryPrice: core.price, buys: 1, exitT, exitPrice, pnl: pnl * initialKrw, pnlPct: pnl / core.spent, open, leg: 'core' });
+    return pnl;
+  };
+  /** 추세 + 단타: 추세가 바뀐 봉의 시작 값에 추세 몫을 사거나, 두 몫을 한 주문으로 모두 판다 */
+  const switchTrend = (b, on) => {
+    if (on) {
+      const spent = cash * coreShare;
+      core = { t: b.t, price: b.o * (1 + SL), qty: spent * (1 - F) / (b.o * (1 + SL)), spent };
+      cash -= spent;
+      ref = b.o;
+      orders += 1;
+      return;
+    }
+    if (cycle) {
+      closeCycle(b, b.o);
+      orders -= 1;
+    }
+    const got = core.qty * b.o * (1 - SL) * (1 - F);
+    cash += got;
+    orders += 1;
+    if (coreTrade(b.t, b.o * (1 - SL), got, false) > 0) wins += 1;
+    core = null;
   };
 
   for (let i = s0; i < n; i++) {
@@ -135,6 +175,13 @@ export function runBacktest(hours, strategyId, params = {}, opts = {}) {
       } else if (up[i - 1] !== true && cycle) closeCycle(b, b.o);
       mark(b);
       continue;
+    }
+    if (hybrid) {
+      if ((up[i - 1] === true) !== !!core) switchTrend(b, !core);
+      if (!core) {
+        mark(b);
+        continue;
+      }
     }
     const gap = hourlyRange(hours, i - 1) * gapMult;
     if (q > 0) {
@@ -154,6 +201,7 @@ export function runBacktest(hours, strategyId, params = {}, opts = {}) {
         if (!bought && b.h >= halfLine(avg, gap)) {
           const p = Math.max(b.o, halfLine(avg, gap));
           cash += (q / 2) * p * (1 - SL) * (1 - F);
+          orders += 1;
           q /= 2;
           cost /= 2;
           stage = 2;
@@ -176,11 +224,12 @@ export function runBacktest(hours, strategyId, params = {}, opts = {}) {
   }
 
   const end = n ? hours[n - 1].c : 0;
-  const final = cash + q * end;
+  const final = cash + (q + (core?.qty || 0)) * end;
   if (cycle) {
-    const pnl = final - cycle.cash0;
-    trades.push({ entryT: cycle.t, entryPrice: cycle.price, buys: cycle.buys, exitT: null, exitPrice: end, pnl: pnl * initialKrw, pnlPct: pnl / cycle.spent, open: true });
+    const pnl = cash + q * end - cycle.cash0;
+    trades.push({ entryT: cycle.t, entryPrice: cycle.price, buys: cycle.buys, exitT: null, exitPrice: end, pnl: pnl * initialKrw, pnlPct: pnl / cycle.spent, open: true, ...(hybrid ? { leg: 'swing' } : {}) });
   }
+  if (core) coreTrade(null, end, core.qty * end, true);
   const bars = equity.length;
   const closed = trades.filter((t) => !t.open).length;
   return {
@@ -188,6 +237,7 @@ export function runBacktest(hours, strategyId, params = {}, opts = {}) {
     finalEquity: final * initialKrw,
     totalReturn: final - 1,
     tradeCount: closed,
+    orders,
     wins,
     winRate: closed ? wins / closed : null,
     mdd,
@@ -197,6 +247,6 @@ export function runBacktest(hours, strategyId, params = {}, opts = {}) {
     equity,
     from: bars ? hours[s0].t : null,
     to: bars ? hours[n - 1].t : null,
-    assumptions: follow ? TREND_ASSUMPTIONS : BACKTEST_ASSUMPTIONS
+    assumptions: hybrid ? HYBRID_ASSUMPTIONS : follow ? TREND_ASSUMPTIONS : BACKTEST_ASSUMPTIONS
   };
 }

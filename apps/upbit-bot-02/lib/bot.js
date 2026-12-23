@@ -1,8 +1,8 @@
 // BotEngine: 스케줄, 안전장치, 신호→주문, 이벤트 발행. 브로커 종류를 모른다
 // 단계·횟수·마지막 매수가는 체결이 확인된 뒤에만 바꾸고, 주문을 보내기 전에 pendingOrder를 저장해 재시작 때 이어서 확인한다
-import { evaluate, validateParams, STRATEGIES, strategyUnits, TREND_UNIT, GAP_UNIT, dailyTrend, daysFresh, hoursFresh } from './strategies.js';
+import { evaluate, validateParams, STRATEGIES, strategyUnits, TREND_UNIT, GAP_UNIT, dailyTrend, daysFresh, hoursFresh, hybridParts, hasParts, swingOf, partsMatch, orderCapError } from './strategies.js';
 import { kstDateKey, formatKst, confirmedOnly, nextCloseTime } from './candles.js';
-import { calcOrderKrw, canSell, realizedPnl, floor8, FEE_RATE } from './market-rules.js';
+import { calcOrderKrw, canSell, realizedPnl, floor8, money, FEE_RATE } from './market-rules.js';
 import { coinOf } from './brokers.js';
 
 export const DEFAULT_SAFETY = {
@@ -22,6 +22,7 @@ export function freshBotState() {
     realizedPnl: 0,
     lastBeat: null,
     error: null,
+    buyBlock: '', // 기록이 맞지 않아 새 매수를 멈춘 까닭(매도는 계속). 다시 시작하면 다시 확인한다
     exitOnly: false, // 계좌 하루 한도에 닿은 날: 새 매수만 쉬고 매도는 계속
     pendingOrder: null // 보낸 뒤 결과를 아직 확인하지 못한 주문
   };
@@ -51,6 +52,44 @@ export function mergeBuy(pos, fill, now, market) {
   };
 }
 
+/** 추세 + 단타의 매수 체결: 산 몫(leg)과 전체에 함께 더한다(순수 함수) */
+export function mergeBuyPart(pos, fill, now, market, leg) {
+  const { stage, lastBuy, ...all } = mergeBuy(pos, fill, now, market);
+  const parts = { core: pos?.core || null, swing: pos?.swing || null };
+  parts[leg] = mergeBuy(parts[leg], fill, now, market);
+  return { ...all, ...parts };
+}
+
+const lessQty = (p, sold) => {
+  const qty = floor8(p.qty - sold);
+  return qty > 0 ? { ...p, qty, cost: p.cost * (qty / p.qty) } : null;
+};
+
+/**
+ * 추세 + 단타의 매도 체결(순수 함수): 단타 몫부터 줄이고, 모자라는 만큼만 추세 몫에서 뺀다
+ * 남은 단타 몫이 최소 주문보다 작으면 따로 팔 수 없으므로 추세 몫에 합친다(수량 합은 그대로)
+ * @returns {{position:object|null, soldCost:number}}
+ */
+export function reduceParts(pos, sold, price) {
+  let swing = pos.swing || null;
+  let core = pos.core || null;
+  const fromSwing = Math.min(sold, swing?.qty || 0);
+  if (fromSwing > 0) swing = lessQty(swing, fromSwing);
+  const fromCore = Math.max(0, floor8(sold - fromSwing));
+  if (fromCore > 0 && core) core = lessQty(core, fromCore);
+  const qty = floor8(pos.qty - sold);
+  const left = (swing?.cost || 0) + (core?.cost || 0);
+  const soldCost = pos.cost - left;
+  if (!(qty > 0) || !canSell(qty, price)) return { position: null, soldCost };
+  if (swing && core && !canSell(swing.qty, price)) {
+    core = { ...core, qty: floor8(core.qty + swing.qty), cost: core.cost + swing.cost, avgPrice: (core.qty * core.avgPrice + swing.qty * swing.avgPrice) / (core.qty + swing.qty) };
+    swing = null;
+  }
+  const legs = [core, swing].filter(Boolean);
+  const legQty = legs.reduce((a, p) => a + p.qty, 0);
+  return { position: { ...pos, qty, cost: left, avgPrice: legQty > 0 ? legs.reduce((a, p) => a + p.qty * p.avgPrice, 0) / legQty : pos.avgPrice, core, swing }, soldCost };
+}
+
 // 봉은 매시 정각 5초 뒤에 다시 받는다. 새 봉이 아직 없으면 간격을 늘려 가며 다시 받는다
 export const CANDLE_REFRESH_DELAY_MS = 5000;
 const LATE_RETRY_MS = [15000, 30000, 60000, 60000, 60000];
@@ -70,7 +109,8 @@ export function paramsText(params = {}) {
   const p = params || {};
   const parts = [];
   if (p.budgetKrw != null) parts.push(`한도 ${won(p.budgetKrw)}`);
-  if (p.splits != null) parts.push(`${p.splits}번 나눠`);
+  if (p.corePct != null) parts.push(`추세 몫 ${p.corePct}%`);
+  if (p.splits != null) parts.push(`${p.corePct != null ? '단타 ' : ''}${p.splits}번 나눠`);
   if (p.gapMult != null) parts.push(`간격 ${p.gapMult}배`);
   if (p.maDays != null) parts.push(`추세 ${p.maDays}일`);
   return parts.join(' · ');
@@ -185,7 +225,7 @@ export class BotEngine extends EventTarget {
    */
   clearRef() {
     this.startedHere = false;
-    if (this.state.position) return;
+    if (swingOf(this.state.position)) return;
     const { ref, peak, ...rest } = this.state.memo || {};
     this.state.memo = rest;
   }
@@ -248,6 +288,8 @@ export class BotEngine extends EventTarget {
     if (this.state.running) return;
     const v = validateParams(this.config.strategyId, this.config.params);
     if (!v.ok) throw new Error(v.errors.join(', '));
+    const cap = orderCapError(this.config.strategyId, this.config.params, this.config.safety.maxOrderKrw, '1회 최대 주문금액');
+    if (cap) throw new Error(cap);
     const held = this.state.position;
     if (held && held.market && held.market !== this.config.market) {
       throw new Error(`${held.market} 보유 포지션이 남아 있습니다. 해당 마켓으로 돌아가 매도한 뒤 다른 마켓으로 시작하세요`);
@@ -270,7 +312,9 @@ export class BotEngine extends EventTarget {
     if (!this.trendNow() || (needHours && !hoursFresh(this.hours, this.now()))) {
       this.log('warn', '봉 데이터가 부족하거나 오래됨 — 새로 받을 때까지 사지 않습니다');
     }
+    this.state.buyBlock = '';
     await this.checkHeld();
+    await this.checkLedger();
     this.rollDaily();
     this.state.running = true;
     this.startedHere = true;
@@ -319,6 +363,7 @@ export class BotEngine extends EventTarget {
       if (!this.state.running) return;
       this.scheduleNext();
       await this.evaluate('candle');
+      await this.checkLedger();
     }
   }
 
@@ -358,6 +403,32 @@ export class BotEngine extends EventTarget {
     }
   }
 
+  get hybrid() {
+    return this.config?.strategyId === 'hybrid';
+  }
+
+  /** 기록이 맞지 않을 때: 새 매수만 멈추고 화면에 알린다. 매도는 계속한다 */
+  blockBuys(reason) {
+    if (this.state.buyBlock) return;
+    this.state.buyBlock = reason;
+    this.log('error', `${reason} — 새 매수를 멈췄습니다(매도는 계속). 확인한 뒤 정지했다 다시 시작하세요`);
+    this.setStatus();
+  }
+
+  /** 추세 + 단타 실거래: 봇 기록의 수량이 서버 장부와 같은지. 확인할 수 없으면(체결 처리 중 등) 그냥 둔다 */
+  async checkLedger() {
+    const pos = this.state.position;
+    if (!this.hybrid || !pos || this.state.buyBlock || !this.broker.ledgerQty) return;
+    let qty = null;
+    try {
+      qty = await this.broker.ledgerQty(pos.market || this.config.market, !!pos.dryRun);
+    } catch (e) {
+      return; // 다음 확인 때 다시 본다
+    }
+    if (qty == null || this.state.position !== pos || this.state.pendingOrder) return;
+    if (Math.abs(qty - pos.qty) > 5e-8) this.blockBuys(`서버 장부의 보유 수량(${qty})이 봇 기록(${pos.qty})과 다릅니다`);
+  }
+
   async evaluate(trigger) {
     if (!this.state.running || this.busy) return null;
     this.busy = true;
@@ -376,8 +447,11 @@ export class BotEngine extends EventTarget {
       this.state.memo = result.memo;
       this.lastResult = result;
       this.emit('evaluate', result);
+      if (this.hybrid && !partsMatch(this.state.position)) this.blockBuys('추세 몫과 단타 몫의 합이 보유 수량과 다릅니다');
       const now = this.now();
-      if (result.action === 'buy' && this.state.exitOnly) {
+      if (result.action === 'buy' && this.state.buyBlock) {
+        this.persist();
+      } else if (result.action === 'buy' && this.state.exitOnly) {
         if (!this.exitOnlyLogged) {
           this.exitOnlyLogged = true;
           this.log('info', `오늘은 하루 한도로 새 매수 안 함(${result.reason})`, { price });
@@ -385,10 +459,10 @@ export class BotEngine extends EventTarget {
         this.persist();
       } else if (result.action === 'buy' && now >= this.buyPausedUntil) {
         this.log('signal', `매수 신호: ${result.reason}`, { price });
-        await this.executeBuy(result.reason, price, { krw: result.amount, expect: this.state.position });
+        await this.executeBuy(result.reason, price, { krw: result.amount, expect: this.state.position, leg: result.leg });
       } else if (result.action === 'sell' && now >= this.sellPausedUntil) {
         this.log('signal', `매도 신호: ${result.reason}`, { price });
-        await this.executeSell(result.reason, price, { ratio: result.ratio, expect: this.state.position });
+        await this.executeSell(result.reason, price, { ratio: result.ratio, expect: this.state.position, leg: result.leg });
       } else {
         this.persist();
       }
@@ -447,11 +521,15 @@ export class BotEngine extends EventTarget {
   }
 
   /** 이 종목에 이미 쓴 돈에 이번 주문을 더해도 한도 안인지(수수료 포함) */
-  budgetError(krw) {
+  budgetError(krw, leg = null) {
     const budget = this.config.params.budgetKrw;
     const used = this.state.position?.cost || 0;
-    if (used + krw * (1 + this.feeRate) <= budget + 1e-6) return '';
-    return `이 종목 한도 ${won(budget)}을 넘습니다(이미 ${won(used)})`;
+    const spend = krw * (1 + this.feeRate);
+    if (used + spend > budget + 1e-6) return `이 종목 한도 ${won(budget)}을 넘습니다(이미 ${won(used)})`;
+    if (!this.hybrid || !leg) return '';
+    const part = hybridParts(this.config.params)[leg].budgetKrw;
+    const partUsed = this.state.position?.[leg]?.cost || 0;
+    return partUsed + spend <= part + 1e-6 ? '' : `${leg === 'core' ? '추세' : '단타'} 몫 한도 ${won(part)}을 넘습니다(이미 ${won(partUsed)})`;
   }
 
   /** 주문을 보내기 전에 남긴다. 저장까지 끝나야 돌아온다 */
@@ -486,7 +564,8 @@ export class BotEngine extends EventTarget {
           if (qty < diff) this.log('warn', `${p.market} 잔고가 주문한 것보다 많이 늘었습니다 — 업비트 주문 내역을 확인하세요`);
           fill = { id: 'recovered', side: 'buy', market: p.market, price: p.price, qty, krw: p.krw, fee: p.krw * this.feeRate, at: p.at };
         } else {
-          const qty = floor8(Math.min(diff, this.state.position?.qty || 0));
+          const held = p.leg === 'swing' ? this.state.position?.swing : this.state.position;
+          const qty = floor8(Math.min(diff, held?.qty || 0));
           if (qty > 0) fill = { id: 'recovered', side: 'sell', market: p.market, price: p.price, qty, krw: qty * p.price, fee: qty * p.price * this.feeRate, at: p.at };
         }
       }
@@ -495,24 +574,34 @@ export class BotEngine extends EventTarget {
       this.state.pendingOrder = null;
       this.log('info', `지난 ${label} 주문은 체결되지 않은 것으로 확인했습니다`);
       this.commit();
-    } else if (p.side === 'buy') this.applyBuy(fill, `지난 매수 주문 확인${fill.id === 'recovered' ? '(잔고 기준, 가격은 추정)' : ''}`);
-    else if (this.state.position) this.applySell(fill, `지난 매도 주문 확인${fill.id === 'recovered' ? '(잔고 기준, 가격은 추정)' : ''}`, { half: p.half, peak: p.price });
+    } else if (p.side === 'buy') this.applyBuy(fill, `지난 매수 주문 확인${fill.id === 'recovered' ? '(잔고 기준, 가격은 추정)' : ''}`, {}, { leg: p.leg, ref: p.price });
+    else if (this.state.position) this.applySell(fill, `지난 매도 주문 확인${fill.id === 'recovered' ? '(잔고 기준, 가격은 추정)' : ''}`, { half: p.half, peak: p.price, leg: p.leg });
     else this.state.pendingOrder = null;
   }
 
-  /** 매수 체결 반영: 포지션·횟수·마지막 매수가를 한 번에 바꾼다 */
-  applyBuy(fill, msg, extra = {}) {
+  /**
+   * 매수 체결 반영: 포지션·횟수·마지막 매수가를 한 번에 바꾼다
+   * leg: 추세 + 단타에서 산 몫. ref: 추세 몫을 산 때의 가격(단타의 기준 고점이 된다)
+   */
+  applyBuy(fill, msg, extra = {}, { leg = null, ref = 0 } = {}) {
     this.orderErrors = 0;
     this.state.pendingOrder = null;
     this.rollDaily();
     this.state.dailyCount.count += 1;
     if (this.limits) this.limits.recordOrder('buy');
     const before = this.state.position;
-    this.state.position = mergeBuy(before, fill, this.now(), fill.market || this.config.market);
-    if (!before) this.state.memo = {};
+    const market = fill.market || this.config.market;
+    if (leg) {
+      this.state.position = mergeBuyPart(before, fill, this.now(), market, leg);
+      if (leg === 'core') { if (!before?.core && !before?.swing) this.state.memo = ref > 0 ? { ref } : {}; }
+      else if (!before?.swing) this.state.memo = {};
+    } else {
+      this.state.position = mergeBuy(before, fill, this.now(), market);
+      if (!before) this.state.memo = {};
+    }
     if (before && !!before.dryRun !== !!fill.dryRun) this.log('warn', 'DRY-RUN/실주문 섞임 — 업비트 잔고 확인');
     this.log('buy', `${fill.dryRun ? '[DRY-RUN] ' : ''}${msg}`, {
-      price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, avgPrice: this.state.position.avgPrice, buys: this.state.position.buys, ...extra, dryRun: !!fill.dryRun
+      price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, avgPrice: this.state.position.avgPrice, buys: leg === 'swing' ? this.state.position.swing.buys : this.state.position.buys, ...(leg ? { leg } : {}), ...extra, dryRun: !!fill.dryRun
     });
     this.emit('fill', fill);
     this.saveNow();
@@ -533,15 +622,15 @@ export class BotEngine extends EventTarget {
     return this.orderLock(() => this.doBuy(reason, price, opts));
   }
 
-  async doBuy(reason, price, { krw, expect = null } = {}) {
+  async doBuy(reason, price, { krw, expect = null, leg = null } = {}) {
     // 주문 줄에서 기다리는 사이 정지됐거나 포지션이 바뀌었으면(수동 매수·매도 등) 사지 않는다
     if (!this.state.running) {
       this.log('info', `정지되어 대기 중이던 매수를 취소했습니다(${reason})`);
       return;
     }
-    if (this.state.position !== expect || this.state.exitOnly || this.state.pendingOrder) return;
+    if (this.state.position !== expect || this.state.exitOnly || this.state.buyBlock || this.state.pendingOrder) return;
     if (!this.checkDailyLimit(1, !!expect)) return;
-    const over = this.budgetError(krw);
+    const over = this.budgetError(krw, leg);
     if (over) {
       this.pauseBuy(over);
       return;
@@ -575,18 +664,18 @@ export class BotEngine extends EventTarget {
     }
     let fill;
     try {
-      fill = await this.sendBuy(order.krw, price, bal);
+      fill = await this.sendBuy(order.krw, price, bal, leg);
     } catch (e) {
       this.onOrderError(e);
       return;
     }
-    this.applyBuy(fill, `매수 체결 (${reason})`);
+    this.applyBuy(fill, `매수 체결 (${reason})`, {}, { leg, ref: price });
   }
 
-  async sendBuy(krw, price, bal) {
+  async sendBuy(krw, price, bal, leg = null) {
     const c = bal.coins[coinOf(this.config.market)];
     try {
-      this.notePending({ side: 'buy', krw, price, coinBefore: (c?.qty || 0) + (c?.locked || 0) });
+      this.notePending({ side: 'buy', krw, price, coinBefore: (c?.qty || 0) + (c?.locked || 0), ...(leg ? { leg } : {}) });
     } catch (e) {
       throw new Error(`상태를 저장하지 못해 매수하지 않았습니다(${e.message})`);
     }
@@ -623,7 +712,11 @@ export class BotEngine extends EventTarget {
     if (expectAdd && !pos) return reject('그 사이 매도되어 추가 매수를 취소했습니다', 'info');
     if (expectNew && pos) return reject('그 사이 이미 매수되어 지금 매수를 취소했습니다(추가 매수는 다시 눌러 주세요)', 'info');
     if (pos && pos.market && pos.market !== market) return reject(`${pos.market} 보유 포지션이 남아 있어 ${market}을(를) 살 수 없습니다`);
-    if (pos?.stage === 2) return reject('절반을 판 뒤에는 추가로 사지 않아요');
+    if (this.state.buyBlock) return reject(`${this.state.buyBlock} — 새 매수를 멈춘 상태입니다`);
+    if (swingOf(pos)?.stage === 2) return reject('절반을 판 뒤에는 추가로 사지 않아요');
+    // 추세 + 단타: 추세 몫이 비어 있으면 추세 몫으로, 있으면 단타 몫으로 산다
+    const leg = this.hybrid ? (pos?.core ? 'swing' : 'core') : null;
+    if (leg && pos && !hasParts(pos)) return reject('추세 몫과 단타 몫의 합이 보유 수량과 다릅니다');
     if ((this.state.running || willStart) && this.trendNow() === 'down') return reject('지금은 추세가 아래라, 사도 봇이 바로 팔아요');
     const price = this.getPrice(market);
     if (!(price > 0)) return reject('현재가 없음');
@@ -646,7 +739,7 @@ export class BotEngine extends EventTarget {
         // 실패하면 기본 수수료로 계산(다음 수동 매수 때 다시 시도)
       }
     }
-    const over = this.budgetError(krw);
+    const over = this.budgetError(krw, leg);
     if (over) return reject(over);
     let bal;
     try {
@@ -666,12 +759,12 @@ export class BotEngine extends EventTarget {
     const count = (pos?.buys || 0) + 1;
     let fill;
     try {
-      fill = await this.sendBuy(order.krw, price, bal);
+      fill = await this.sendBuy(order.krw, price, bal, leg);
     } catch (e) {
       this.onOrderError(e);
       return { ok: false, error: `주문 실패: ${e.message}` };
     }
-    this.applyBuy(fill, pos ? `수동 추가 매수 체결 (${count}회째)` : '수동 매수 체결', { manual: true });
+    this.applyBuy(fill, pos ? `수동 추가 매수 체결 (${count}회째)` : '수동 매수 체결', { manual: true }, { leg, ref: this.state.running || willStart ? price : 0 });
     if (!this.state.running && !willStart) this.log('warn', '감시 안 함 — 이 종목을 시작해야 봇이 팔아 줍니다');
     return { ok: true, fill, position: structuredClone(this.state.position) };
   }
@@ -682,9 +775,10 @@ export class BotEngine extends EventTarget {
 
   /**
    * 시장가 매도. ratio 0.5면 절반(남는 쪽이 최소 주문보다 작으면 전량)
+   * leg가 'swing'이면 단타 몫 안에서만 팔고 추세 몫은 남긴다
    * expect를 주면 그 사이 포지션이 바뀐 신호는 버린다
    */
-  async doSell(reason, price, { ratio = 1, expect } = {}) {
+  async doSell(reason, price, { ratio = 1, expect, leg = null } = {}) {
     const pos = this.state.position;
     if (!pos || (expect !== undefined && pos !== expect)) return;
     try {
@@ -702,8 +796,10 @@ export class BotEngine extends EventTarget {
       this.persist();
       return;
     }
-    const half = ratio < 1 && canSell(pos.qty * ratio, price) && canSell(pos.qty * (1 - ratio), price);
-    let qty = half ? floor8(pos.qty * ratio) : pos.qty;
+    const part = leg === 'swing' ? pos.swing : pos;
+    if (!part) return;
+    const half = ratio < 1 && canSell(part.qty * ratio, price) && canSell(part.qty * (1 - ratio), price);
+    let qty = half ? floor8(part.qty * ratio) : part.qty;
     let coin = null;
     if (!pos.dryRun) {
       try {
@@ -715,16 +811,19 @@ export class BotEngine extends EventTarget {
       }
       // 봇이 산 수량과 실제 잔고 중 작은 값만 매도
       qty = floor8(Math.min(qty, coin.qty || 0));
+      // 업비트에서 직접 판 만큼은 단타 몫이 줄어든 것으로 본다(추세 몫의 코인을 대신 팔지 않게)
+      if (part !== pos) qty = Math.min(qty, floor8((coin.qty || 0) + (coin.locked || 0) - (pos.core?.qty || 0)));
     }
     if (!canSell(qty, price)) {
-      this.closeUnsellable(pos, price, coin);
+      if (part !== pos && pos.core && canSell(pos.qty, price)) this.closeUnsellableSwing(pos, price, coin);
+      else this.closeUnsellable(pos, price, coin);
       return;
     }
     let fill;
     try {
       if (!pos.dryRun) {
         try {
-          this.notePending({ side: 'sell', market, qty, price, half, coinBefore: (coin.qty || 0) + (coin.locked || 0) });
+          this.notePending({ side: 'sell', market, qty, price, half, coinBefore: (coin.qty || 0) + (coin.locked || 0), ...(leg ? { leg } : {}) });
         } catch (e) {
           // 저장이 안 돼도 매도는 한다(손실을 막는 쪽)
           this.log('warn', `상태 저장 실패(${e.message}) — 매도는 계속합니다`);
@@ -735,7 +834,28 @@ export class BotEngine extends EventTarget {
       this.onOrderError(e, 'sell');
       return;
     }
-    this.applySell(fill, `매도 체결 (${reason})`, { half, peak: price });
+    this.applySell(fill, `매도 체결 (${reason})`, { half, peak: price, leg });
+  }
+
+  /** 팔 수 없는 단타 몫. 소액이면 추세 몫에 합치고, 업비트에 코인이 모자라면 단타 기록을 비우고 새 매수를 멈춘다 */
+  closeUnsellableSwing(pos, price, coin) {
+    const { swing } = pos;
+    if (!canSell(swing.qty, price)) {
+      this.state.position = reduceParts(pos, 0, price).position || pos;
+      this.state.memo = { ref: price };
+      this.log('info', '단타 몫이 최소 주문금액보다 작아져 추세 몫에 합쳤습니다', { price, qty: swing.qty });
+      this.setStatus();
+      return;
+    }
+    if (coin?.locked > 0) {
+      this.sellPausedUntil = this.now() + BUY_RETRY_MS;
+      this.blockBuys('팔 코인이 업비트의 다른 주문에 묶여 있습니다');
+      return;
+    }
+    this.state.position = { ...pos, qty: pos.core.qty, cost: pos.core.cost, avgPrice: pos.core.avgPrice, swing: null };
+    this.state.memo = { ref: price };
+    this.blockBuys('업비트 잔고가 봇 기록보다 적어 단타 몫 기록을 비웠습니다(직접 파셨을 수 있음)');
+    this.setStatus();
   }
 
   /** 팔 수 없는 잔량. 정말 소액이면 비우고 계속, 업비트 잔고가 기록과 다르면 멈추고 사람에게 알린다 */
@@ -759,19 +879,28 @@ export class BotEngine extends EventTarget {
   }
 
   /** 매도 체결 반영. 절반 매도면 2단계로, 다 팔았으면 지금 가격부터 다시 기다린다 */
-  applySell(fill, msg, { half = false, peak = 0 } = {}) {
+  applySell(fill, msg, { half = false, peak = 0, leg = null } = {}) {
     const pos = this.state.position;
     this.orderErrors = 0;
     this.state.pendingOrder = null;
     this.rollDaily();
     this.state.dailyCount.count += 1;
     const net = fill.krw - fill.fee;
-    const soldCost = pos.cost * Math.min(1, fill.qty / pos.qty);
-    const pnl = realizedPnl({ net, cost: pos.cost, soldQty: fill.qty, boughtQty: pos.qty });
+    const parts = hasParts(pos) ? reduceParts(pos, fill.qty, fill.price) : null;
+    const soldCost = parts ? parts.soldCost : pos.cost * Math.min(1, fill.qty / pos.qty);
+    const pnl = parts ? money(net - soldCost) : realizedPnl({ net, cost: pos.cost, soldQty: fill.qty, boughtQty: pos.qty });
     this.state.realizedPnl += pnl;
     this.state.dailyPnl.pnl += pnl;
     const left = floor8(pos.qty - fill.qty);
-    if (left > 0 && canSell(left, fill.price)) {
+    if (parts?.position) {
+      const p = parts.position;
+      const now = this.getPrice(pos.market || this.config.market) || fill.price;
+      if (half && p.swing) {
+        p.swing = { ...p.swing, stage: 2 };
+        this.state.memo = { peak };
+      } else if (pos.swing && !p.swing) this.state.memo = this.state.running ? { ref: now } : {};
+      this.state.position = p;
+    } else if (!parts && left > 0 && canSell(left, fill.price)) {
       this.state.position = { ...pos, qty: left, cost: pos.cost * (left / pos.qty), ...(half ? { stage: 2 } : {}) };
       if (half) this.state.memo = { peak };
     } else {
@@ -779,7 +908,7 @@ export class BotEngine extends EventTarget {
       this.state.memo = this.state.running ? { ref: this.getPrice(pos.market || this.config.market) || fill.price } : {};
     }
     this.log('sell', `${fill.dryRun ? '[DRY-RUN] ' : ''}${msg}`, {
-      price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, pnl, pnlPct: soldCost > 0 ? pnl / soldCost : 0, part: !!this.state.position, dryRun: !!fill.dryRun
+      price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, pnl, pnlPct: soldCost > 0 ? pnl / soldCost : 0, part: !!this.state.position, ...(leg ? { leg } : {}), dryRun: !!fill.dryRun
     });
     this.emit('fill', fill);
     if (this.limits) {
@@ -823,8 +952,8 @@ export class BotEngine extends EventTarget {
     try {
       const market = this.state.position.market || this.config.market;
       await this.executeSell('수동 매도', this.getPrice(market));
-      // 추세 따라가기는 추세가 위면 바로 다시 사므로, 사람이 판 뒤에는 멈춰 둔다
-      if (this.config?.strategyId === 'trend' && this.state.running && !this.state.position) {
+      // 추세가 위면 바로 다시 사는 전략은, 사람이 판 뒤에는 멈춰 둔다
+      if (['trend', 'hybrid'].includes(this.config?.strategyId) && this.state.running && !this.state.position) {
         this.stop('직접 팔아서 이 종목을 멈췄어요 — 다시 시작하면 추세가 위일 때 바로 다시 사요');
       }
     } finally {

@@ -1,7 +1,7 @@
 {
   "name": "업비트 봇 02호",
   "short_name": "봇 02호",
-  "description": "업비트 추세 눌림 분할 자동매매 봇",
+  "description": "업비트 추세 + 단타 자동매매 봇",
   "lang": "ko",
   "id": "./?app=upbit-bot-02",
   "start_url": "./",

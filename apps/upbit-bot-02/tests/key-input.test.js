@@ -36,6 +36,8 @@ const ENV_TEXT = [
   `LOCAL_TOKEN=${LOCAL_TOKEN}`,
   'REMOTE_PIN_HASH=scrypt$abc$def',
   'ALLOWED_MARKETS=KRW-BTC',
+  'MAX_ORDER_KRW=70000',
+  'MAX_MARKET_KRW=100000',
   ''
 ].join('\n');
 

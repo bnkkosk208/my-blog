@@ -40,7 +40,7 @@ export function bench({ strategy = 'pullback', slots, params = {}, account = {},
   ctx.settings.slots = slots || [defaultSlot('s1', 'KRW-BTC')];
   for (const s of ctx.settings.slots) {
     s.strategyId = strategy;
-    Object.assign(s.params[strategy], strategy === 'pullback' ? { gapMult: 2 } : {}, params);
+    Object.assign(s.params[strategy], strategy !== 'trend' ? { gapMult: 2 } : {}, params);
   }
   Object.assign(ctx.settings.account, account);
   for (const s of ctx.settings.slots) ctx.prices[s.market] = 100000;

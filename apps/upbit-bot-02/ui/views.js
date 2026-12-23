@@ -230,7 +230,7 @@ export function renderBacktest(container, r, unitLabel) {
   const tbody = el('tbody');
   for (const t of r.trades) {
     tbody.append(el('tr', {}, [
-      el('td', { 'data-label': '첫 매수', text: `${formatKst(t.entryT, 'datetime')} · ${fmtPrice(t.entryPrice)}${t.buys > 1 ? ` · ${t.buys}번 삼` : ''}` }),
+      el('td', { 'data-label': '첫 매수', text: `${formatKst(t.entryT, 'datetime')} · ${fmtPrice(t.entryPrice)}${t.buys > 1 ? ` · ${t.buys}번 삼` : ''}${t.leg ? ` · ${t.leg === 'core' ? '추세 몫' : '단타 몫'}` : ''}` }),
       el('td', { 'data-label': '마지막 매도', text: t.open ? `보유 중 · 종가 ${fmtPrice(t.exitPrice)}` : `${formatKst(t.exitT, 'datetime')} · ${fmtPrice(t.exitPrice)}` }),
       el('td', { 'data-label': '손익', class: `num ${trendClass(t.pnl)}`, text: `${fmtSignedKrw(t.pnl)} (${fmtPct(t.pnlPct)})` })
     ]));

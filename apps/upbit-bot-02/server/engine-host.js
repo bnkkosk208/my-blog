@@ -12,14 +12,14 @@ import { createCandleCache } from '../lib/candle-cache.js';
 import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
 import {
-  SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser, slotsForMode, canChangeStrategy
+  SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser, slotsForMode, canChangeStrategy,
+  startLimitError
 } from '../lib/slots.js';
 import { kstStamp, clampText } from '../lib/notify-format.js';
 import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
 import { createFileStorage } from './file-storage.js';
 import { writeFreshEngine } from './account-switch.js';
-import { STRATEGIES, unitKrw } from '../lib/strategies.js';
-import { FEE_RATE } from '../lib/market-rules.js';
+import { STRATEGIES, largestUnitKrw } from '../lib/strategies.js';
 import { buildReport, reportDue, writeReport } from './report.js';
 
 export const CONFIRM_PHRASE = '실거래 시작';
@@ -71,7 +71,7 @@ export function raisesLimits(prev, next) {
     const pp = p.params?.[p.strategyId] || {};
     const np = n.params?.[n.strategyId] || {};
     if (Number(np.budgetKrw) > Number(pp.budgetKrw)) return true;
-    if (unitKrw(np) > unitKrw(pp)) return true;
+    if (largestUnitKrw(n.strategyId, np) > largestUnitKrw(p.strategyId, pp)) return true;
   }
   return false;
 }
@@ -558,14 +558,9 @@ export function createEngineHost({
     return ok({ owner: 'server', mode, results });
   }
 
-  /** 실거래: 화면 설정이 서버(.env) 한도보다 크면 시작 전에 알린다(그대로 두면 매수마다 거부된다) */
+  /** 화면 설정이 1회 최대나 서버(.env) 한도와 맞지 않으면 시작 전에 알린다 */
   function serverLimitError(slot) {
-    const p = slot.params[slot.strategyId];
-    const w = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
-    if (serverInfo.maxMarketKrw > 0 && p.budgetKrw > serverInfo.maxMarketKrw) return `종목 한도 ${w(p.budgetKrw)}이 서버의 종목당 한도 ${w(serverInfo.maxMarketKrw)}(.env MAX_MARKET_KRW)보다 큽니다`;
-    const unit = Math.floor(unitKrw(p) / (1 + FEE_RATE) + 1e-9);
-    if (serverInfo.maxOrderKrw > 0 && Math.min(unit, slot.safety.maxOrderLive || unit) > serverInfo.maxOrderKrw) return `1회분이 서버의 1회 최대 ${w(serverInfo.maxOrderKrw)}(.env MAX_ORDER_KRW)보다 큽니다`;
-    return '';
+    return startLimitError(slot, { mode: manager.mode, maxOrderKrw: serverInfo.maxOrderKrw, maxMarketKrw: serverInfo.maxMarketKrw });
   }
 
   async function startIds(ids, { resume = false } = {}) {
@@ -579,7 +574,7 @@ export function createEngineHost({
       const errs = validateSlot(slot, settings.slots);
       if (errs.length) { results.push({ id, ok: false, error: errs.join(', ') }); continue; }
       if (manager.mode === 'live' && !serverInfo.allowedMarkets.includes(slot.market)) { results.push({ id, ok: false, error: '서버 허용 마켓이 아닙니다' }); continue; }
-      const le = manager.mode === 'live' ? serverLimitError(slot) : '';
+      const le = serverLimitError(slot);
       if (le) { results.push({ id, ok: false, error: le }); continue; }
       okIds.push(id);
     }

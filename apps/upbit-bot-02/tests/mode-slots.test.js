@@ -32,7 +32,7 @@ test('실거래로 처음 가면 기본 종목 BTC·ETH(새 ID), 모의로 돌�
   s.selectedSlotId = ids[1];
   slotsForMode(s, 'live');
   assert.equal(s.slotsMode, 'live');
-  assert.deepEqual(s.slots.map((x) => [x.market, x.strategyId]), [['KRW-BTC', 'trend'], ['KRW-ETH', 'trend']]);
+  assert.deepEqual(s.slots.map((x) => [x.market, x.strategyId]), [['KRW-BTC', 'hybrid'], ['KRW-ETH', 'hybrid']]);
   assert.ok(s.slots.every((x) => !ids.includes(x.id)));
   assert.equal(s.selectedSlotId, s.slots[0].id);
   addSlot(s, { market: 'KRW-SOL', max: 10 });

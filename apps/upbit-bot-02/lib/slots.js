@@ -1,5 +1,5 @@
 // 종목 슬롯: 기본값·검증·추가/삭제/복사. DOM 없는 순수 모듈
-import { STRATEGIES, DEFAULT_STRATEGY, validateParams } from './strategies.js';
+import { STRATEGIES, DEFAULT_STRATEGY, validateParams, largestUnitKrw, unitOrderKrw, orderCapError } from './strategies.js';
 import { MIN_ORDER_KRW } from './market-rules.js';
 
 // 종목 수 한도: v2.7부터 브라우저·로컬 서버 실행 모두 10개(오라버니 요청).
@@ -42,7 +42,7 @@ export function defaultParams() {
 }
 
 export function defaultSafety() {
-  return { maxOrderPaper: 0, maxOrderLive: 50000 };
+  return { maxOrderPaper: 0, maxOrderLive: 70000 };
 }
 
 export function defaultSlot(id, market = 'KRW-BTC') {
@@ -183,6 +183,27 @@ export function validateSlot(slot, allSlots = []) {
   return [...d.market, ...d.params, ...d.safety];
 }
 
+/**
+ * 시작하기 전에 막아야 하는 한도 문제. 없으면 ''
+ * 실거래는 서버(.env) 한도보다 크면 그대로 두었을 때 매수마다 거부되므로 먼저 알린다
+ * @param {{mode:'paper'|'live', maxOrderKrw?:number, maxMarketKrw?:number}} o maxOrderKrw·maxMarketKrw: 서버 한도
+ */
+export function startLimitError(slot, { mode, maxOrderKrw = 0, maxMarketKrw = 0 }) {
+  const live = mode === 'live';
+  const sid = slot.strategyId;
+  const p = slot.params[sid];
+  const w = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
+  const own = live ? slot.safety.maxOrderLive : slot.safety.maxOrderPaper;
+  const err = orderCapError(sid, p, own, `1회 최대 주문금액(${live ? '실거래' : '모의'})`);
+  if (err || !live) return err;
+  if (maxMarketKrw > 0 && p.budgetKrw > maxMarketKrw) return `종목 한도 ${w(p.budgetKrw)}이 서버의 종목당 한도 ${w(maxMarketKrw)}(.env MAX_MARKET_KRW)보다 큽니다`;
+  const order = unitOrderKrw({ budgetKrw: largestUnitKrw(sid, p) });
+  if (maxOrderKrw > 0 && Math.min(order, own || order) > maxOrderKrw) {
+    return orderCapError(sid, p, maxOrderKrw, '서버의 1회 최대(.env MAX_ORDER_KRW)') || `1회분이 서버의 1회 최대 ${w(maxOrderKrw)}(.env MAX_ORDER_KRW)보다 큽니다`;
+  }
+  return '';
+}
+
 /** 계좌 설정 검증(하루 횟수·손실 한도·슬리피지) */
 export function validateAccount(settings) {
   const e = [];
@@ -312,7 +333,7 @@ export function slotConfig(slot, mode) {
 // ---------- 저장 상태 ----------
 
 export function freshSlotState() {
-  return { running: false, position: null, memo: {}, lastCandleT: null, realizedPnl: 0, lastBeat: null, error: null, exitOnly: false, pendingOrder: null };
+  return { running: false, position: null, memo: {}, lastCandleT: null, realizedPnl: 0, lastBeat: null, error: null, buyBlock: '', exitOnly: false, pendingOrder: null };
 }
 
 /**

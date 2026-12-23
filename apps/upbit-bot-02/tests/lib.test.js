@@ -30,10 +30,12 @@ const mk = (closes, unitMs = H, start = T0) => closes.map((c, i) => ({ t: start 
 export const cases = [];
 const test = (name, fn) => cases.push({ name, fn });
 
-test('전략 정리: trend(기본)·pullback 둘, 추세는 일봉만·눌림은 일봉+1시간 봉, 지운 전략은 evaluate·백테스트에서 throw', () => {
-  eq(Object.keys(STRATEGIES), ['trend', 'pullback']);
-  eq(DEFAULT_STRATEGY, 'trend');
-  eq(Object.keys(PARAM_SPECS), ['trend', 'pullback']);
+test('전략 정리: hybrid(기본)·trend·pullback 셋, 추세는 일봉만·눌림은 일봉+1시간 봉, 지운 전략은 evaluate·백테스트에서 throw', () => {
+  eq(Object.keys(STRATEGIES), ['hybrid', 'trend', 'pullback']);
+  eq(DEFAULT_STRATEGY, 'hybrid');
+  eq(STRATEGIES.hybrid.defaults, { maDays: 20, corePct: 70, gapMult: 6, splits: 3, budgetKrw: 100000 });
+  eq([...strategyUnits('hybrid')], ['days', 'minutes/60']);
+  eq(Object.keys(PARAM_SPECS), ['hybrid', 'trend', 'pullback']);
   eq([...strategyUnits('trend')], ['days']);
   eq([...strategyUnits('pullback')], ['days', 'minutes/60']);
   eq(STRATEGIES.trend.defaults, { maDays: 50, budgetKrw: 60000 });

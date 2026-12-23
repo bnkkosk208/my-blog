@@ -2,6 +2,7 @@
 // 정한 항목만 골라 담는다. 키·토큰·계정·주소·IP와 오류 문장(그런 값이 섞일 수 있음)은 넣지 않는다
 import fs from 'node:fs';
 import path from 'node:path';
+import { swingOf } from '../lib/strategies.js';
 import { kstDateKey, KST_OFFSET_MS } from '../lib/candles.js';
 
 export const REPORT_HOUR_KST = 6;
@@ -23,12 +24,15 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
     return {
       market: s.market,
       running: !!st.running,
+      buys_blocked: !!st.buyBlock,
       stopped_by_error: !st.running && !!st.error,
       strategy: s.strategyId,
-      params: { budgetKrw: p.budgetKrw, splits: p.splits, gapMult: p.gapMult, maDays: p.maDays },
+      params: { budgetKrw: p.budgetKrw, corePct: p.corePct, splits: p.splits, gapMult: p.gapMult, maDays: p.maDays },
       price,
       holding: pos ? {
-        qty: num(pos.qty, 8), cost: num(pos.cost), buys: pos.buys || 1, stage: pos.stage || 1, since: iso(pos.enteredAt), dryRun: !!pos.dryRun
+        qty: num(pos.qty, 8), cost: num(pos.cost), buys: pos.buys || 1, stage: swingOf(pos)?.stage || 1, since: iso(pos.enteredAt), dryRun: !!pos.dryRun,
+        ...(pos.core ? { core: { qty: num(pos.core.qty, 8), cost: num(pos.core.cost) } } : {}),
+        ...(pos.swing ? { swing: { qty: num(pos.swing.qty, 8), cost: num(pos.swing.cost), buys: pos.swing.buys } } : {})
       } : null,
       realized: num(st.realizedPnl || 0),
       unrealized: pos ? (price ? num(pos.qty * price - pos.cost) : null) : 0
@@ -39,7 +43,7 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
     .map((e) => ({
       at: iso(e.at), market: e.market, side: e.kind, price: num(e.price, 8), qty: num(e.qty, 8), krw: num(e.krw), fee: num(e.fee, 2),
       ...(e.kind === 'sell' ? { pnl: num(e.pnl), pnlPct: num((e.pnlPct || 0) * 100, 2) } : {}),
-      reason: reasonOf(e.msg), manual: !!e.manual, dryRun: !!e.dryRun
+      reason: reasonOf(e.msg), ...(e.leg ? { leg: e.leg } : {}), manual: !!e.manual, dryRun: !!e.dryRun
     }));
   const budget = rows.reduce((a, r) => a + (r.params.budgetKrw || 0), 0);
   const unrealized = rows.reduce((a, r) => a + (r.unrealized || 0), 0);

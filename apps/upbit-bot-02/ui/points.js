@@ -1,6 +1,7 @@
 // 매수·매도 가격선(카드·설정 창 표시용). 전략 판단(evaluate)이 준 값만 보여 준다
 // DOM·전역 상태·네트워크 없음
 import { dayStartUtc } from '../lib/candles.js';
+import { hasParts, swingOf } from '../lib/strategies.js';
 
 // 상태 줄용 등락률(예: −3.2%)
 export function fmtGapPct(r, digits = 1) {
@@ -25,8 +26,10 @@ export function prevDayClose(candles, now) {
 export function tradePoints({ result = null, position = null }) {
   const i = result?.indicators || {};
   const list = [];
-  const add = (kind, label, price) => { if (price > 0) list.push({ kind, label, price }); };
-  if (position) {
+  // 추세 + 단타의 가격선은 모두 단타 몫의 것(추세 몫은 가격선 없이 하루 한 번 추세로만 정한다)
+  const head = hasParts(position) ? '단타 ' : '';
+  const add = (kind, label, price) => { if (price > 0) list.push({ kind, label: head + label, price }); };
+  if (swingOf(position)) {
     add('buy', '추가 매수선', i.addLine);
     add('sell-up', '절반 매도선', i.halfLine);
     add('sell-down', '나머지 매도선', i.trailLine);
@@ -44,7 +47,7 @@ export function tradePoints({ result = null, position = null }) {
 export function idleText({ result = null, position = null, running = false, price = 0, strategyId = '' }) {
   if (position || !result) return '';
   const i = result.indicators || {};
-  if (strategyId === 'trend') {
+  if (strategyId === 'trend' || strategyId === 'hybrid') {
     if (!i.ready) return running ? result.reason : i.trend ? '새 일봉을 기다리는 중' : '봉 데이터가 아직 부족해요';
     if (i.trend === 'down') return running ? '추세 아래라 기다리는 중' : '지금은 추세가 아래예요';
     return running ? '추세 위 · 살 차례예요' : '추세 위 · 시작하면 바로 사요';
@@ -66,6 +69,27 @@ export function trendCardPoint({ result = null, position = null, running = false
   const gapText = Number.isFinite(i.maGap) ? `평균까지 ${fmtGapPct(i.maGap)}` : '';
   const line = { kind: i.trend === 'up' ? 'trend-up' : 'trend-down', name: `${maDays}일 평균`, price: i.ma, gapText, hit: false };
   return { state: 'lines', head, text: [head, gapText].filter(Boolean).join(' · '), lines: [line] };
+}
+
+/** 단타 몫의 지금 상태 한마디 */
+export function swingText(position) {
+  const s = position?.swing;
+  return !s ? '단타 대기' : s.stage === 2 ? '단타 절반 팔고 나머지 보유' : `단타 ${s.buys}번 삼`;
+}
+
+/**
+ * 추세 + 단타 카드. 비어 있으면 추세 따라가기와 같은 모양, 들고 있으면 추세·단타 상태 한 줄과 단타 가격선
+ * @param {object} o point: 단타 가격선(cardPointLines 결과)
+ */
+export function hybridCardPoint({ result = null, position = null, running = false, price = 0, maDays = 0, point = null }) {
+  if (!position) return trendCardPoint({ result, running, maDays });
+  const i = result?.indicators || {};
+  if (!i.trend) return null;
+  if (result.leg === 'all') return { state: 'start', text: '추세 아래 · 모두 팔 차례예요', lines: [] };
+  const head = `추세 ${i.trend === 'up' ? '위' : '아래'} · ${swingText(position)}`;
+  if (!running && !position.swing) return { state: 'start', text: i.gap > 0 && price > 0 ? `${head} · 시작하면 현재가 ${fmtGapPct(-i.gap / price)}부터` : head, lines: [] };
+  if (point?.state !== 'lines') return { state: 'start', text: `${head}${i.gap > 0 ? '' : ' · 1시간 봉을 기다리는 중'}`, lines: [] };
+  return { ...point, head, text: `${head} · ${point.text}` };
 }
 
 /**
@@ -179,8 +203,9 @@ export function pctCommaError(raw) {
  * @param {{ running:boolean, exitOnly?:boolean, halted?:boolean }} o
  * @returns {{ text:string, title:string }|null}
  */
-export function buyHitNote({ running, exitOnly = false, halted = false }) {
+export function buyHitNote({ running, exitOnly = false, halted = false, buyBlock = '' }) {
   if (!running) return { text: '정지 중', title: '봇이 정지 상태라 자동으로 사지 않아요. ▶로 시작하거나 바로매수를 누르세요' };
+  if (buyBlock) return { text: '매수 멈춤', title: `${buyBlock} — 새 매수를 멈췄어요` };
   if (exitOnly || halted) return { text: '한도로 중단', title: '오늘 계좌 한도에 닿아 신규 매수를 멈췄어요(KST 자정에 풀림)' };
   return null;
 }

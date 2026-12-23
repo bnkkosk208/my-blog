@@ -58,8 +58,7 @@ test('값 검증: 한도 12,000원 이상, 날수 10~100. 저장된 값은 전�
   const n = normalizeSlot({ id: 's1', market: 'KRW-BTC', strategyId: 'pullback', params: { pullback: { splits: 5 }, trend: { maDays: 30, x: 1 } } });
   assert.equal(n.strategyId, 'pullback');
   assert.deepEqual([n.params.pullback.splits, n.params.trend], [5, { maDays: 30, budgetKrw: 60000 }]);
-  assert.equal(defaultSlot('s1').strategyId, 'trend');
-  assert.deepEqual(slotConfig(defaultSlot('s1'), 'paper').params, P);
+  assert.deepEqual(slotConfig({ ...defaultSlot('s1'), strategyId: 'trend' }, 'paper').params, P);
 });
 
 test('시작할 때 이미 위면 바로 한 번 사고, 가격이 움직여도 더 사거나 팔지 않는다. 일봉만 받는다', async () => {
@@ -161,7 +160,7 @@ test('사람이 직접 팔면 바로 다시 사지 않게 그 종목만 멈춘�
 });
 
 test('전략 바꾸기: 실행 중·보유 중(두 모드)·결과 모르는 주문이 있으면 막는다', () => {
-  const s = defaultSlot('s1');
+  const s = { ...defaultSlot('s1'), strategyId: 'trend' };
   const can = (st, mode = 'paper') => canChangeStrategy(s, 'pullback', { [mode]: { s1: st } });
   assert.equal(can({}).ok, true);
   assert.match(can({ running: true }).error, /실행 중/);

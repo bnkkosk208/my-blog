@@ -496,11 +496,11 @@ test('9.1-12 슬롯별 안전장치: A 1회 최대 50,000원, B는 제한 없음
 // ---------- 13. 저장값 ----------
 const memStore = () => createStore({ storage: null });
 
-test('9.1-13 저장 데이터 없음 → 기본 종목 BTC·ETH(추세 따라가기)·하루 20회 / 옛 이름(settings)의 저장값은 읽지 않음', () => {
+test('9.1-13 저장 데이터 없음 → 기본 종목 BTC·ETH(추세 + 단타)·하루 20회 / 옛 이름(settings)의 저장값은 읽지 않음', () => {
   const st = memStore();
   st.set('settings', { market: 'KRW-ETH', strategyId: 'dip' });
   const s = loadSlotsSettings(st);
-  assert.deepEqual(s.slots.map((x) => [x.market, x.strategyId]), [['KRW-BTC', 'trend'], ['KRW-ETH', 'trend']]);
+  assert.deepEqual(s.slots.map((x) => [x.market, x.strategyId]), [['KRW-BTC', 'hybrid'], ['KRW-ETH', 'hybrid']]);
   assert.equal(s.account.dailyMaxOrders, 20);
   assert.equal(s.account.maxLossPct, 20);
   assert.equal(addSlot(s).slot.id, 's3');

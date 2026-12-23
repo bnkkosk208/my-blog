@@ -203,6 +203,15 @@ export class LiveBroker {
     return out;
   }
 
+  /** 서버 장부(봇이 산 수량). 체결을 기다리는 주문이 있거나 DRY-RUN이면 null(견줄 수 없음) */
+  async ledgerQty(market, dryRun = false) {
+    if (dryRun) return null; // DRY-RUN 체결은 서버와 화면이 따로 추정해 원래 조금 다르다
+    const d = await this.api('GET', '/api/positions');
+    if (d.dryRun || d.pending > 0) return null;
+    const q = Number(d.live?.[market] || 0);
+    return Number.isFinite(q) ? q : null;
+  }
+
   async getChance(market) {
     const d = await this.api('GET', `/api/chance?market=${encodeURIComponent(market)}`);
     const c = d.data || d;

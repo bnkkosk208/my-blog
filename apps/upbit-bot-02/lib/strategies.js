@@ -5,6 +5,13 @@ import { FEE_RATE, MIN_ORDER_KRW } from './market-rules.js';
 const HOUR_MS = 60 * 60 * 1000;
 
 export const STRATEGIES = {
+  hybrid: {
+    id: 'hybrid',
+    name: '추세 + 단타',
+    defaults: { maDays: 20, corePct: 70, gapMult: 6, splits: 3, budgetKrw: 100000 },
+    summary: '오르는 추세면 일부(추세 몫)를 바로 사서 계속 들고 있고, 나머지(단타 몫)로는 눌릴 때 사서 튈 때 팔아요. 추세가 꺾이면 모두 팔아요.',
+    desc: '어제까지의 일봉 종가가 이동평균보다 높으면 추세 몫을 바로 한 번에 삽니다. 추세가 위인 동안 단타 몫으로는 고점에서 간격만큼 내려올 때마다 나눠 사고, 단타로 산 값의 평균보다 간격만큼 오르면 절반을, 나머지는 고점에서 간격의 절반만큼 내려오면 팝니다. 단타는 추세 몫을 건드리지 않습니다. 추세가 아래로 바뀌면 손실이어도 추세 몫과 단타 몫을 모두 팔고, 다시 위가 될 때까지 기다립니다.'
+  },
   trend: {
     id: 'trend',
     name: '추세 따라가기',
@@ -20,7 +27,7 @@ export const STRATEGIES = {
     desc: '어제까지의 일봉 종가가 이동평균보다 높을 때만 삽니다. 기다리는 동안의 최고가에서 간격만큼 내려오면 1회분을 사고, 더 내려오면 남은 횟수만큼 더 삽니다. 산 값의 평균보다 간격만큼 오르면 절반을 팔고, 나머지는 고점에서 간격의 절반만큼 내려오면 팝니다. 추세가 아래로 바뀌면 손실이어도 모두 팝니다. 모두 판 뒤에는 멈추지 않고 다시 기다립니다. 간격은 최근 24시간의 1시간 변동폭으로 매시간 다시 정합니다.'
   }
 };
-export const DEFAULT_STRATEGY = 'trend';
+export const DEFAULT_STRATEGY = 'hybrid';
 
 // 전략이 쓰는 캔들: 추세는 일봉, 간격은 1시간 봉
 export const TREND_UNIT = 'days';
@@ -38,11 +45,20 @@ export const TRAIL_RATIO = 0.5;
 export const TRAIL_FLOOR = 1.002;
 /** 1회분 최소 금액: 절반을 팔아도 업비트 최소 주문(5,000원)을 넘게 */
 export const MIN_UNIT_KRW = 12000;
+/** 추세 + 단타의 추세 몫·단타 1회분 최소 금액(절반이 최소 주문보다 작아지면 단타 몫을 모두 판다) */
+export const MIN_HYBRID_UNIT_KRW = 10000;
 /** 1시간 봉이 마감된 뒤 새 봉을 받을 때까지 기다려 주는 시간. 넘으면 '오래됨' */
 export const HOUR_GRACE_MS = 5 * 60 * 1000;
 
 // 숫자 파라미터 범위 (UI 입력과 검증에 같이 사용)
 export const PARAM_SPECS = {
+  hybrid: [
+    { key: 'budgetKrw', label: '이 종목에 쓸 돈(원)', min: MIN_UNIT_KRW, max: 1000000000, int: true },
+    { key: 'corePct', label: '추세 몫(%)', min: 30, max: 90, int: true },
+    { key: 'splits', label: '단타를 나눠 사는 횟수', min: 1, max: 10, int: true },
+    { key: 'gapMult', label: '단타 간격(변동폭의 배수)', min: 1, max: 12, decimals: 2 },
+    { key: 'maDays', label: '추세를 보는 날수', min: 5, max: 100, int: true }
+  ],
   trend: [
     { key: 'budgetKrw', label: '이 종목에 쓸 돈(원)', min: MIN_UNIT_KRW, max: 1000000000, int: true },
     { key: 'maDays', label: '추세를 보는 날수', min: 10, max: 100, int: true }
@@ -74,7 +90,11 @@ export function validateParams(strategyId, params = {}) {
       if (Math.abs(v * f - Math.round(v * f)) > 1e-6) errors.push(`${s.label}은(는) 소수 ${s.decimals === 2 ? '둘째' : `${s.decimals}번째`} 자리까지`);
     }
   }
-  if (!errors.length && unitKrw(params) < MIN_UNIT_KRW) {
+  if (!errors.length && strategyId === 'hybrid') {
+    const { corePct, splits, budgetKrw } = params;
+    const need = Math.ceil(Math.max((MIN_HYBRID_UNIT_KRW * splits * 100) / (100 - corePct), (MIN_HYBRID_UNIT_KRW * 100) / corePct) - 1e-6);
+    if (budgetKrw < need) errors.push(`이 종목에 쓸 돈(원)은 ${won(need)} 이상이어야 합니다(추세 몫 ${corePct}%, 단타 ${splits}번이면 추세 몫과 단타 1회분이 모두 ${won(MIN_HYBRID_UNIT_KRW)} 이상)`);
+  } else if (!errors.length && unitKrw(params) < MIN_UNIT_KRW) {
     errors.push(`이 종목에 쓸 돈(원)은 1회분이 ${won(MIN_UNIT_KRW)} 이상이어야 합니다(${params.splits}번이면 ${won(MIN_UNIT_KRW * params.splits)} 이상)`);
   }
   return { ok: errors.length === 0, errors };
@@ -88,6 +108,40 @@ export function unitKrw({ budgetKrw, splits = 1 }) {
 /** 1회분을 넘지 않는 주문 금액(업비트는 수수료를 따로 더 뺀다) */
 export function unitOrderKrw(params, feeRate = FEE_RATE) {
   return Math.floor(unitKrw(params) / (1 + feeRate) + 1e-9);
+}
+/** 추세 + 단타: 한도를 추세 몫(trend 값)과 단타 몫(pullback 값)으로 나눈다 */
+export function hybridParts({ maDays, corePct, gapMult, splits, budgetKrw }) {
+  return {
+    core: { maDays, budgetKrw: (budgetKrw * corePct) / 100 },
+    swing: { maDays, gapMult, splits, budgetKrw: (budgetKrw * (100 - corePct)) / 100 }
+  };
+}
+/** 이 전략이 한 번에 쓰는 가장 큰 돈(수수료 포함) */
+export function largestUnitKrw(strategyId, params) {
+  if (strategyId !== 'hybrid') return unitKrw(params);
+  const { core, swing } = hybridParts(params);
+  return Math.max(unitKrw(core), unitKrw(swing));
+}
+/**
+ * 한 번에 나가는 가장 큰 주문이 1회 최대 주문 금액보다 커서 시작하면 안 되는지. 아니면 ''
+ * 추세 + 단타만 막는다: 추세 몫이 잘려 사지면 정한 비율이 깨진다
+ */
+export function orderCapError(strategyId, params, capKrw, capName, feeRate = FEE_RATE) {
+  if (strategyId !== 'hybrid' || !(capKrw > 0)) return '';
+  const order = unitOrderKrw({ budgetKrw: largestUnitKrw(strategyId, params) }, feeRate);
+  if (order <= capKrw) return '';
+  return `한 번에 살 돈 ${won(order)}이 ${capName} ${won(capKrw)}보다 큽니다. ${capName}을 ${won(order)} 이상으로 올리거나, "이 종목에 쓸 돈"이나 "추세 몫"을 줄이세요`;
+}
+
+// 추세 + 단타의 보유(position)는 전체 수량·원가 옆에 core(추세 몫)·swing(단타 몫)을 따로 둔다
+/** 보유가 추세 몫·단타 몫으로 나뉘어 있는지 */
+export const hasParts = (position) => !!(position && (position.core || position.swing));
+/** 눌림 규칙이 보는 보유: 나뉘어 있으면 단타 몫(없으면 null), 아니면 전체 */
+export const swingOf = (position) => (hasParts(position) ? position.swing || null : position || null);
+/** 추세 몫 + 단타 몫이 전체 보유 수량과 같은지(1e-8 단위) */
+export function partsMatch(position) {
+  if (!position) return true;
+  return Math.abs(Math.round((position.core?.qty || 0) * 1e8) + Math.round((position.swing?.qty || 0) * 1e8) - Math.round(position.qty * 1e8)) <= 1;
 }
 /** 원가 평단 = 매수에 쓴 돈(수수료 포함) ÷ 수량 */
 export function costAvg(position) {
@@ -233,16 +287,39 @@ function evalPullback({ days, hours, price, now, position, memo, params, feeRate
 }
 
 /**
- * @param {'trend'|'pullback'} strategyId 다른 값이면 throw
+ * 추세 + 단타(hybrid): 추세 몫은 trend 판단, 단타 몫은 pullback 판단을 그대로 쓴다
+ * 우선순위: (전체 손실 한도는 매니저) → 추세 이탈 전량 매도 → 추세 몫 매수 → 단타 2단계 매도 → 단타 추가 매수 → 단타 절반 매도
+ * leg: 'core'(추세 몫) | 'swing'(단타 몫) | 'all'(전체)
+ */
+function evalHybrid(input) {
+  const { position, params, memo } = input;
+  const parts = hybridParts(params);
+  const t = evalTrend({ ...input, params: parts.core });
+  if (t.action === 'sell') return { ...t, leg: 'all' };
+  if (t.action === 'buy') return { ...t, leg: 'core', kind: 'core', reason: `추세 몫 매수(${params.maDays}일 평균 위)` };
+  if (!position) return { ...t, memo: {} };
+  const s = evalPullback({ ...input, position: position.swing || null, params: parts.swing });
+  const matched = partsMatch(position);
+  const out = { ...s, leg: 'swing', reason: `단타 · ${s.reason}`, indicators: { ...s.indicators, maGap: t.indicators.maGap, matched } };
+  if (!matched && s.action === 'buy') {
+    return { action: 'hold', reason: '추세 몫과 단타 몫의 합이 보유 수량과 달라 새 매수를 멈춤', memo: { ...memo }, indicators: out.indicators };
+  }
+  return out;
+}
+
+const EVAL = { hybrid: evalHybrid, trend: evalTrend, pullback: evalPullback };
+
+/**
+ * @param {'hybrid'|'trend'|'pullback'} strategyId 다른 값이면 throw
  * @param {{days, hours, price, now, position, memo, params, feeRate?}} input
  *   days·hours: 과거→최신, 마감이 확인된 봉만(형성 중인 봉은 넣지 않는다)
  * @returns {{action:'buy'|'sell'|'hold', reason:string, memo:object, indicators:object,
- *   kind?:'first'|'add'|'half'|'rest'|'trend', amount?:number, ratio?:number}}
- *   amount: 매수 주문 금액(원), ratio: 매도 비율(0.5 또는 1)
+ *   kind?:'core'|'first'|'add'|'half'|'rest'|'trend', leg?:'core'|'swing'|'all', amount?:number, ratio?:number}}
+ *   amount: 매수 주문 금액(원), ratio: 매도 비율(0.5 또는 1). leg가 'swing'이면 단타 수량에 대한 비율
  */
 export function evaluate(strategyId, input) {
   if (!Object.hasOwn(STRATEGIES, strategyId)) throw new Error(`알 수 없는 전략: ${strategyId}`);
-  return (strategyId === 'trend' ? evalTrend : evalPullback)({
+  return EVAL[strategyId]({
     days: [], hours: [], position: null, memo: {}, feeRate: FEE_RATE, ...input,
     params: { ...STRATEGIES[strategyId].defaults, ...(input.params || {}) }
   });

@@ -35,7 +35,8 @@ const ENV_TEXT = [
   `UPBIT_SECRET_KEY=${OLD_S}`,
   '',
   'DRY_RUN=false',
-  'MAX_ORDER_KRW=50000',
+  'MAX_ORDER_KRW=70000',
+  'MAX_MARKET_KRW=100000',
   `LOCAL_TOKEN=${TOKEN}`,
   'ALLOWED_MARKETS=KRW-BTC,KRW-ETH',
   ''
@@ -274,7 +275,7 @@ function assertNoKeyText(label, text) {
 
 // ---------- 성공 ----------
 test('버전·기능 이름', () => {
-  assert.equal(VERSION, '0.2.0');
+  assert.equal(VERSION, '0.3.0');
   assert.ok(FEATURES.includes('account-switch'));
 });
 

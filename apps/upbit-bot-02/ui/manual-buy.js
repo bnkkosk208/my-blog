@@ -2,7 +2,7 @@
 // 외부 데이터는 textContent로만 넣는다. 업비트 공개 API를 직접 부르지 않는다
 import { MIN_ORDER_KRW, FEE_RATE, floor8 } from '../lib/market-rules.js';
 import { mergeBuy } from '../lib/bot.js';
-import { costAvg, buyLine, halfLine, unitOrderKrw } from '../lib/strategies.js';
+import { costAvg, buyLine, halfLine, unitOrderKrw, swingOf } from '../lib/strategies.js';
 
 const won = (n) => (Number.isFinite(n) ? `${Math.round(n).toLocaleString('ko-KR')}원` : '-');
 
@@ -64,7 +64,7 @@ export function checkManualBuy({ krw, price, availableKrw, maxOrderKrw = 0, feeR
     if (Number.isFinite(availableKrw) && need > availableKrw + 1e-9) errors.push(`잔고 부족(필요 ${won(Math.ceil(need))}, 가능 ${won(Math.floor(availableKrw))})`);
     if (!Number.isFinite(availableKrw)) errors.push('잔고를 아직 받지 못했습니다');
   }
-  if (position?.stage === 2) errors.push('절반을 판 뒤에는 추가로 사지 않아요');
+  if (swingOf(position)?.stage === 2) errors.push('절반을 판 뒤에는 추가로 사지 않아요');
   if (trend === 'down' && (running || startAfter)) errors.push('지금은 추세가 아래라, 사도 봇이 바로 팔아요');
   if (limitCheck && !limitCheck.ok) errors.push(limitCheck.reason || '계좌 한도');
   if (mode === 'live' && position && serverDryRun != null && !!position.dryRun !== !!serverDryRun) {
@@ -139,7 +139,7 @@ export function openBuyDialog(dlg, { getModel, onSubmit, returnFocus = null }) {
     if (pv) {
       box.append(row(`예상 ${pv.qty.toLocaleString('ko-KR', { maximumFractionDigits: 8 })} ${m.coin} · 수수료 ${won(pv.fee)} · 총 차감 ${won(pv.total)}`));
       if (pv.after) {
-        box.append(row(`보유 ${m.position.qty.toLocaleString('ko-KR', { maximumFractionDigits: 8 })} · 평단 ${m.fmtPrice(m.position.avgPrice)} → 매수 후 약 ${pv.after.qty.toLocaleString('ko-KR', { maximumFractionDigits: 8 })} · 평단 ${m.fmtPrice(pv.after.avgPrice)} (${pv.after.buys}회 매수)`));
+        box.append(row(`${m.partName ? `${m.partName} ` : ''}보유 ${m.position.qty.toLocaleString('ko-KR', { maximumFractionDigits: 8 })} · 평단 ${m.fmtPrice(m.position.avgPrice)} → 매수 후 약 ${pv.after.qty.toLocaleString('ko-KR', { maximumFractionDigits: 8 })} · 평단 ${m.fmtPrice(pv.after.avgPrice)} (${pv.after.buys}회 매수)`));
       }
       if (pv.lines.length) {
         box.append(row(`${pv.lines.map((l) => `${l.label} ${m.fmtPrice(l.price)}`).join(' · ')}${m.position ? ' (산 뒤 기준)' : ''}`, 'muted'));

@@ -24,9 +24,10 @@ export function holdingView(pos, price, market, realized = 0) {
   const qtyText = `${avgText} · ${fmtQty(pos.qty)} ${coin}${buys >= 2 ? ` · ${buys}회 매수` : ''}${pos.dryRun ? ' (가상)' : ''}`;
   const cost = pos.cost > 0 ? pos.cost : null;
   const costText = `매입 ${fmtKrw(cost, false)}`;
-  const avgAria = `, 평단 ${fmtPrice(pos.avgPrice)}원`;
+  const avgAria = `, 평단 ${fmtPrice(pos.avgPrice)}원${pos.core || pos.swing ? `, 추세 몫 ${fmtKrw(pos.core?.cost || 0)}, 단타 몫 ${fmtKrw(pos.swing?.cost || 0)}` : ''}`;
   const realAria = r ? `, ${realizedText}` : '';
-  const base = { empty: false, costText, avgText, qtyText, realizedText, realizedCls };
+  const partsText = pos.core || pos.swing ? `추세 몫 ${fmtKrw(pos.core?.cost || 0)} / 단타 몫 ${fmtKrw(pos.swing?.cost || 0)}` : '';
+  const base = { empty: false, ...(partsText ? { partsText } : {}), costText, avgText, qtyText, realizedText, realizedCls };
   if (!(price > 0) || cost == null) {
     return { ...base, valueText: '평가 -', pnlText: '-', pnlCls: '', aria: `, 매입 ${fmtKrw(cost)}, 평가 -${avgAria}${realAria}` };
   }
@@ -218,7 +219,7 @@ function updateCard(li, r) {
     // (Review) 여기서 글자를 비우면 두 번째 갱신부터 수량·평가손익이 지워지므로 서명이 바뀔 때만 다시 만든다
     // v2.5: 1줄째 "매입 … · 평가 …" + 오른쪽 손익, 2줄째 작게 평단·수량·매수 횟수(+ 실현). 숫자 덩어리는 줄바꿈으로 쪼개지지 않는다
     const h = r.holding;
-    const sig = `${h.empty ? 'e' : ''}|${h.costText}|${h.valueText}|${h.pnlText}|${h.pnlCls}|${h.qtyText}|${h.realizedText}|${h.realizedCls}`;
+    const sig = `${h.empty ? 'e' : ''}|${h.costText}|${h.valueText}|${h.pnlText}|${h.pnlCls}|${h.partsText || ''}|${h.qtyText}|${h.realizedText}|${h.realizedCls}`;
     if (hold.dataset.s !== sig) {
       hold.dataset.s = sig;
       clear(hold);
@@ -235,6 +236,7 @@ function updateCard(li, r) {
             ]),
             el('span', { class: `hold-pnl ${h.pnlCls || ''}`.trim(), text: h.pnlText })
           ]),
+          ...(h.partsText ? [el('span', { class: 'hold-parts', text: h.partsText })] : []),
           el('span', { class: 'hold-sub' }, [el('span', { class: 'hold-qty muted', text: h.qtyText }), real].filter(Boolean))
         );
       }

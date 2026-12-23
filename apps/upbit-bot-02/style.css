@@ -297,6 +297,7 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 .hold-pnl { margin-left: auto; font-weight: 700; white-space: nowrap; }
 .hold-sub { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; min-width: 0; }
 .hold-qty { font-size: 0.75rem; color: var(--text-muted); min-width: 0; overflow-wrap: anywhere; }
+.hold-parts { font-size: 0.75rem; color: var(--text-muted); overflow-wrap: anywhere; }
 .hold-real { margin-left: auto; font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
 .slot-toggle {
   position: absolute; top: 6px; right: 6px; width: 44px; height: 44px; border-radius: var(--radius);
@@ -391,9 +392,9 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 }
 .seg button:last-child { border-right: 0; }
 .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
-/* 전략 고르기: 두 칸을 나란히 꽉 채운다 */
+/* 전략 고르기: 세 칸을 나란히 꽉 채운다 */
 .strategy-pick { display: flex; }
-.strategy-pick button { flex: 1 1 0; }
+.strategy-pick button { flex: 1 1 0; padding: 4px 6px; word-break: keep-all; }
 .strategy-pick button:disabled:not([aria-pressed="true"]) { color: var(--text-muted); cursor: not-allowed; }
 .btn {
   min-height: 44px; padding: 0 14px; border-radius: var(--radius); border: 1px solid var(--border);

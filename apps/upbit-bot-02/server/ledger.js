@@ -16,14 +16,15 @@ export function fromUnits(u) {
 
 function empty() {
   // cost: 마켓별로 봇이 쓴 돈(수수료 포함). 종목당 총 한도 검사에 쓴다
-  return { version: 1, live: {}, dry: {}, pending: {}, cost: { live: {}, dry: {} } };
+  // lots: 산 순서대로 [수량, 쓴 돈]. 팔 때 나중에 산 것부터 뺀다 — 추세 몫을 두고 단타 몫만 사고팔아도 추세 몫의 원가가 바뀌지 않게
+  return { version: 1, live: {}, dry: {}, pending: {}, cost: { live: {}, dry: {} }, lots: { live: {}, dry: {} } };
 }
 
 export function createLedger(file, { log = () => {} } = {}) {
   let data = empty();
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (raw && raw.version === 1) data = { ...empty(), ...raw, cost: { ...empty().cost, ...(raw.cost || {}) } };
+    if (raw && raw.version === 1) data = { ...empty(), ...raw, cost: { ...empty().cost, ...(raw.cost || {}) }, lots: { ...empty().lots, ...(raw.lots || {}) } };
   } catch (e) {
     if (e.code !== 'ENOENT') {
       // 깨진 장부는 보관해 두고 빈 장부로 시작한다(빈 장부 = 매도 불가 쪽으로 안전)
@@ -41,6 +42,7 @@ export function createLedger(file, { log = () => {} } = {}) {
   }
 
   const book = (name) => data[name === 'dry' ? 'dry' : 'live'];
+  const lots = (name) => data.lots[name === 'dry' ? 'dry' : 'live'];
   const costs = (name) => data.cost[name === 'dry' ? 'dry' : 'live'];
 
   return {
@@ -54,16 +56,33 @@ export function createLedger(file, { log = () => {} } = {}) {
       const b = book(name);
       b[market] = (b[market] || 0) + units;
       if (krw > 0) costs(name)[market] = (costs(name)[market] || 0) + krw;
+      (lots(name)[market] ||= []).push([units, krw]);
       save();
     },
-    /** 수량을 빼고 그만큼의 쓴 돈도 비율대로 뺀다. 뺀 돈을 돌려준다(체결되지 않으면 add로 되돌림) */
+    /** 수량을 빼고, 나중에 산 것부터 그만큼의 쓴 돈을 뺀다(산 기록이 없는 옛 장부는 비율대로). 뺀 돈을 돌려준다(체결되지 않으면 add로 되돌림) */
     sub(name, market, units) {
       const b = book(name);
       const c = costs(name);
       const had = b[market] || 0;
       const left = units === Infinity ? 0 : Math.max(0, had - Math.max(0, units));
       const spent = c[market] || 0;
-      const keep = left > 0 && had > 0 ? spent * (left / had) : 0;
+      let need = had - left;
+      let qty = had;
+      let keep = spent;
+      const list = lots(name)[market] || [];
+      while (need > 0 && list.length && left > 0) {
+        const lot = list[list.length - 1];
+        const n = Math.min(need, lot[0]);
+        const k = lot[1] * (n / lot[0]);
+        lot[0] -= n;
+        lot[1] -= k;
+        if (lot[0] <= 0) list.pop();
+        need -= n;
+        qty -= n;
+        keep -= k;
+      }
+      keep = left > 0 && qty > 0 ? Math.max(0, keep) * (left / qty) : 0;
+      if (!(left > 0)) delete lots(name)[market];
       if (left > 0) b[market] = left;
       else delete b[market];
       if (keep > 0) c[market] = keep;
@@ -74,6 +93,7 @@ export function createLedger(file, { log = () => {} } = {}) {
     // DRY-RUN에서 수량을 추정하지 못했을 때 표시용(-1)
     setUnknown(name, market, krw = 0) {
       book(name)[market] = -1;
+      delete lots(name)[market];
       if (krw > 0) costs(name)[market] = (costs(name)[market] || 0) + krw;
       save();
     },
