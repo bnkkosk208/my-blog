@@ -106,7 +106,7 @@ test('이름 분리: 쿠키·주문 식별자·앱 id·카톡 머리말이 01호
   try {
     const h = await t.call('GET', '/health');
     assert.equal(h.body.app, 'upbit-bot-02');
-    assert.equal(h.body.version, '0.1.0');
+    assert.equal(h.body.version, '0.2.0');
   } finally {
     await t.close();
   }
@@ -195,7 +195,7 @@ test('실거래 시작: 화면 설정이 서버 한도보다 크면 시작하지
   const t = await boot();
   try {
     const s = defaultSettings2();
-    s.slots[0].params.pullback.budgetKrw = 90000;
+    s.slots[0].params.trend.budgetKrw = 90000;
     await t.call('POST', '/api/engine/import', { mode: 'live', settings2: s });
     const r = await t.call('POST', '/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작' });
     assert.match(r.body.results[0].error, /MAX_MARKET_KRW/);
@@ -215,7 +215,7 @@ test('요약: 정한 항목만 담고, 오류 문장·설정에 섞인 키·토�
   const acc = freshAccountState();
   Object.assign(acc.perf, { realized: 500, maxDrawdown: 1200 });
   const r = buildReport({
-    mode: 'live', version: '0.1.0', now: NOW, slots: [slot], prices: { 'KRW-BTC': 1.1e8 }, account: acc, maxLossPct: 10,
+    mode: 'live', version: '0.2.0', now: NOW, slots: [slot], prices: { 'KRW-BTC': 1.1e8 }, account: acc, maxLossPct: 10,
     states: { s1: { running: false, error: bad, realizedPnl: 500, position: { qty: 0.0002, cost: 20010, buys: 2, stage: 1, enteredAt: NOW - 1000, uuid: bad }, pendingOrder: { uuid: bad } } },
     logs: [
       { at: NOW - 5000, kind: 'sell', market: 'KRW-BTC', price: 1e8, qty: 0.0001, krw: 10000, fee: 5, pnl: 90, pnlPct: 0.009, msg: '매도 체결 (절반 매도선)', extra: bad },

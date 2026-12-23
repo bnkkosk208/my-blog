@@ -84,7 +84,7 @@ export function acctDiffView({ mode, acctQty = null, botQty = 0, coin = '' } = {
 /**
  * 종목 보드. 같은 슬롯 구성이면 카드를 다시 만들지 않고 바뀐 글자만 바꾼다(포커스 유지, 초당 최대 2회 호출)
  * cards: [{ id, name, code, price, changeRate, volumeText, rsi:{text, oversold}, status, statusCls,
- *   point:{state, text, lines:[{kind,name,price,gapText,hit}]}, holding: holdingView() 결과|null,
+ *   point:{state, text, head?(선 위에 보이는 한 줄), lines:[{kind,name,price,gapText,hit}]}, holding: holdingView() 결과|null,
  *   badges:[{text,cls}], running, toggleDisabled, toggleTitle, buyLabel, buyDisabled, buyTitle, selected, ariaLabel,
  *   sellVisible, sellDisabled, sellTitle }]
  * 매수·매도 버튼은 꺼져도 disabled 대신 aria-disabled(터치로 눌러도 이유가 보이게 — 콜백이 이유 창을 띄운다)
@@ -289,11 +289,12 @@ function setAria(node, name, value) {
 // 포인트 줄: 구성이 바뀌면 다시 만들고, 같으면 글자만 바꾼다
 function updatePoints(box, p) {
   const pt = p || { state: 'none', text: '-', lines: [] };
-  const shape = pt.state === 'lines' ? pt.lines.map((l) => `${l.kind}:${l.name}`).join(',') : pt.state;
+  const shape = pt.state === 'lines' ? `${pt.head ? 'h|' : ''}${pt.lines.map((l) => `${l.kind}:${l.name}`).join(',')}` : pt.state;
   if (box.dataset.shape !== shape) {
     box.dataset.shape = shape;
     clear(box);
     if (pt.state === 'lines') {
+      if (pt.head) box.append(el('span', { class: 'cp-text note' }));
       for (const _ of pt.lines) {
         box.append(el('span', { class: 'cp-line' }, [
           el('span', { class: 'cp-name' }),
@@ -306,8 +307,9 @@ function updatePoints(box, p) {
     }
   }
   if (pt.state === 'lines') {
+    if (pt.head) setText(box.firstChild, pt.head);
     pt.lines.forEach((l, i) => {
-      const line = box.children[i];
+      const line = box.children[i + (pt.head ? 1 : 0)];
       setClass(line, `cp-line ${l.kind}${l.hit ? ' hit' : ''}${l.blocked ? ' blocked' : ''}`);
       setText(line.children[0], l.name);
       setText(line.children[1], fmtPrice(l.price));

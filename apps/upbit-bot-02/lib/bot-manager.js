@@ -196,6 +196,7 @@ export function candleRank(slot, index, holding) {
 
 const GUARD_RETRY_MS = 10 * 1000;
 const GUARD_MAX_TRIES = 30;
+export const GUARD_STUCK_MSG = '손실 한도 정리 중 멈춤 — 남은 보유분을 모두 팔거나 화면 위에서 해제한 뒤 하세요';
 
 export class BotManager extends EventTarget {
   /**
@@ -249,13 +250,14 @@ export class BotManager extends EventTarget {
       onChange: () => this.scheduleSave(),
       onReached: (reason) => this.haltBuys(reason)
     });
-    // 손실 한도 매도 도중 다시 켜졌을 때: 모의는 이어서 팔고, 실거래는 스스로 주문하지 않고 알리기만 한다
+    // 손실 한도 매도 도중 다시 켜졌을 때: 모의는 이어서 팔고, 실거래는 스스로 주문하지 않는다
+    // 실거래는 사람이 다 팔거나 해제할 때까지 '정리 중 멈춤'으로 남아 시작·매수를 막는다(다시 켜도 그대로)
     this.guardBusy = false;
     this.guardNextAt = 0;
     this.guardInterrupted = false;
     this.lastGuardCheck = 0;
     if (this.data.account.guard.tripped?.selling && mode === 'live') {
-      this.data.account.guard.tripped.selling = false;
+      Object.assign(this.data.account.guard.tripped, { selling: false, interrupted: true });
       this.guardInterrupted = true;
     }
     this.flush();
@@ -407,6 +409,7 @@ export class BotManager extends EventTarget {
     if (e.running) return;
     e.configure(slotConfig(slot, this.mode));
     if (this.guard.tripped?.selling) throw new Error('전체 손실 한도에 닿아 파는 중입니다. 다 판 뒤에 시작하세요');
+    if (this.guardStuck()) throw new Error(GUARD_STUCK_MSG);
     const halt = this.limits.halted;
     e.state.exitOnly = !!halt;
     if (halt) e.log('warn', `오늘은 하루 한도로 새 매수를 하지 않습니다(${halt.reason}) — 밤 12시에 풀립니다`);
@@ -448,6 +451,7 @@ export class BotManager extends EventTarget {
     if (!slot || !e) return { ok: false, error: '슬롯이 없습니다' };
     if (!e.running) e.configure(slotConfig(slot, this.mode));
     const willStart = !!startAfter && !e.running;
+    if (this.guardStuck()) return { ok: false, error: GUARD_STUCK_MSG };
     if (this.guard.tripped && (this.guard.tripped.selling || !willStart)) {
       return { ok: false, error: this.guard.tripped.selling ? '전체 손실 한도에 닿아 파는 중입니다' : '전체 손실 한도로 멈춘 상태입니다. 봇을 다시 시작한 뒤 사세요' };
     }
@@ -524,6 +528,7 @@ export class BotManager extends EventTarget {
       await e.executeSell('전 종목 청산', this.getPrice(market), { manual: true });
       results.push({ id: s.id, market: before.market || s.market, ok: !e.state.position || e.state.position.qty < before.qty });
     }
+    this.guardStuck();
     this.flush();
     return results;
   }
@@ -568,6 +573,27 @@ export class BotManager extends EventTarget {
     return { budget, unrealized, pnl: this.guard.realized + unrealized, limit: budget * pct / 100, pct };
   }
 
+  /** 손실 한도로 파는 도중 꺼져 멈춘 상태인지. 보유분이 모두 없어졌으면(사람이 다 팔았으면) 여기서 풀린다 */
+  guardStuck() {
+    const t = this.guard.tripped;
+    if (!t?.interrupted) return false;
+    if ([...this.engines.values()].some((e) => e.state.position || e.state.pendingOrder)) return true;
+    t.interrupted = false;
+    this.guardInterrupted = false;
+    this.log('info', '전체 손실 한도 — 남은 보유분을 모두 정리했습니다');
+    this.flush();
+    return false;
+  }
+
+  /** 사람이 '정리 중 멈춤'을 푼다. 남은 보유분은 그대로 두고 손실을 0부터 다시 센다 */
+  releaseGuard() {
+    if (!this.guardStuck()) return false;
+    this.guardInterrupted = false;
+    this.log('warn', '손실 한도 정리 중 멈춤을 직접 해제했습니다 — 남은 보유분은 그대로입니다');
+    this.resetGuard();
+    return true;
+  }
+
   resetGuard() {
     if (!this.guard.tripped) return;
     this.data.account.guard = { realized: 0, tripped: null };
@@ -582,6 +608,7 @@ export class BotManager extends EventTarget {
     const total = perf.realized + v.unrealized;
     if (total > perf.peak) perf.peak = total;
     if (perf.peak - total > perf.maxDrawdown) perf.maxDrawdown = perf.peak - total;
+    this.guardStuck();
     if (this.guard.tripped) return this.guardSell();
     if (!this.runningCount || !(v.limit > 0) || v.pnl > -v.limit) return null;
     const reason = `전체 손실 한도 −${v.pct}%(${Math.round(v.pnl).toLocaleString('ko-KR')}원)`;
@@ -591,6 +618,11 @@ export class BotManager extends EventTarget {
     this.log('warn', `${reason} 도달 — 모두 팔고 전 종목을 멈춥니다. 확인한 뒤 직접 다시 시작하세요`);
     this.emit('halt', { reason, all: true });
     this.flush();
+    try {
+      this.commitFn(); // 파는 도중 꺼져도 한도에 닿았다는 기록이 남게
+    } catch (err) {
+      this.log('warn', `상태 저장 실패(${err.message}) — 매도는 계속합니다`);
+    }
     return this.guardSell();
   }
 
@@ -639,7 +671,7 @@ export class BotManager extends EventTarget {
     this.syncExitOnly();
     if (this.guardInterrupted) {
       this.guardInterrupted = false;
-      this.log('error', '전체 손실 한도로 파는 도중 봇이 꺼졌습니다. 실거래는 스스로 이어 팔지 않으니 보유분을 직접 확인하세요');
+      this.log('error', '전체 손실 한도로 파는 도중 봇이 꺼졌습니다. 실거래는 스스로 이어 팔지 않습니다. 보유분을 모두 팔거나 해제할 때까지 새로 사지 않습니다');
     }
     this.runGuard();
     for (const e of this.engines.values()) {

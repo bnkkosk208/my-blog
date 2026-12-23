@@ -1,4 +1,4 @@
-// 추세 눌림 시험 도우미: 가짜 봉·시계·브로커
+// 전략 시험 도우미: 가짜 봉·시계·브로커
 import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker } from '../lib/brokers.js';
 import { defaultSettings2, defaultSlot } from '../lib/slots.js';
@@ -6,6 +6,14 @@ import { defaultSettings2, defaultSlot } from '../lib/slots.js';
 export const HOUR = 3600000;
 export const DAY = 86400000;
 export const T0 = Date.UTC(2026, 11, 1, 3, 30); // 12:30 KST
+
+/** 눌림 전략 한 종목(BTC)만 있는 설정. 기본 설정(추세, BTC·ETH)과 상관없는 시험에 쓴다 */
+export function oneSlotSettings() {
+  const s = defaultSettings2();
+  s.slots = [{ ...defaultSlot('s1', 'KRW-BTC'), strategyId: 'pullback' }];
+  s.nextSlotNo = 2;
+  return s;
+}
 
 /** 마감된 일봉 n개. up이면 마지막 종가가 평균보다 높다 */
 export function makeDays(now, { n = 100, up = true, price = 100000 } = {}) {
@@ -23,13 +31,17 @@ export function makeHours(now, { n = 60, range = 500, price = 100000 } = {}) {
 
 /**
  * 모의 매니저 1개짜리 실험대. 기본: 간격 = 500×2 = 1,000원, 한도 60,000원을 3번
+ * ctx.dayAt을 주면 일봉이 그때까지만 온다(새 일봉이 늦는 상황)
  * ctx.up·ctx.range·ctx.now·ctx.prices를 바꾸고 tick()으로 한 번 판단시킨다
  */
-export function bench({ slots, params = {}, account = {}, saved = null, broker = null, krw = 1000000, mode = 'paper', commit, now = T0 } = {}) {
-  const ctx = { now, up: true, range: 500, prices: {}, logs: [], halts: [], saved, fail: null, requests: 0 };
+export function bench({ strategy = 'pullback', slots, params = {}, account = {}, saved = null, broker = null, krw = 1000000, mode = 'paper', commit, now = T0 } = {}) {
+  const ctx = { now, up: true, range: 500, prices: {}, logs: [], halts: [], saved, fail: null, requests: 0, units: new Set() };
   ctx.settings = defaultSettings2();
   ctx.settings.slots = slots || [defaultSlot('s1', 'KRW-BTC')];
-  for (const s of ctx.settings.slots) Object.assign(s.params.pullback, { gapMult: 2, ...params });
+  for (const s of ctx.settings.slots) {
+    s.strategyId = strategy;
+    Object.assign(s.params[strategy], strategy === 'pullback' ? { gapMult: 2 } : {}, params);
+  }
   Object.assign(ctx.settings.account, account);
   for (const s of ctx.settings.slots) ctx.prices[s.market] = 100000;
   ctx.broker = broker || new PaperBroker({ getPrice: (m) => ctx.prices[m], initialKrw: krw, now: () => ctx.now, load: () => ctx.paper || null, save: (a) => { ctx.paper = structuredClone(a); } });
@@ -38,8 +50,9 @@ export function bench({ slots, params = {}, account = {}, saved = null, broker =
       mode, broker: ctx.broker, now: () => ctx.now, saveDebounceMs: 0, commit,
       getCandles: async (unit) => {
         ctx.requests += 1;
+        ctx.units.add(unit);
         if (ctx.fail) throw ctx.fail;
-        return unit === 'days' ? makeDays(ctx.now, { up: ctx.up }) : makeHours(ctx.now, { range: ctx.range });
+        return unit === 'days' ? makeDays(ctx.dayAt ?? ctx.now, { up: ctx.up }) : makeHours(ctx.now, { range: ctx.range });
       },
       getPrice: (x) => ctx.prices[x],
       load: () => structuredClone(ctx.saved),

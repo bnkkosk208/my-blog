@@ -14,6 +14,7 @@ import { parseEnv } from '../server/env.js';
 import { weakPin, hashPin, verifyPinHash, COOKIE_NAME } from '../server/devices.js';
 import { raisesLimits, remoteGate } from '../server/engine-host.js';
 import { defaultSettings2 } from '../lib/slots.js';
+import { oneSlotSettings } from './helpers.js';
 import { createEngineApi, RemoteManager } from '../ui/remote.js';
 import { isServedRemotely, deviceLine, fmtLeft, remoteChipText } from '../ui/remote-access.js';
 
@@ -774,7 +775,7 @@ test('비밀값 비노출: 응답·서버 로그·감사 로그에 API 키·LOCA
 
 // ---------- 순수 함수 ----------
 test('raisesLimits: 하루 횟수·손실 한도·1회 최대·종목 한도·전체 손실 한도 증가만 true', () => {
-  const a = defaultSettings2();
+  const a = oneSlotSettings();
   const b = () => structuredClone(a);
   assert.equal(raisesLimits(a, b()), false);
   let n = b(); n.account.dailyMaxOrders += 1; assert.equal(raisesLimits(a, n), true);
@@ -783,13 +784,14 @@ test('raisesLimits: 하루 횟수·손실 한도·1회 최대·종목 한도·�
   n = structuredClone(on); n.account.dailyLossLimit.on = false; assert.equal(raisesLimits(on, n), true);
   n = structuredClone(on); n.account.dailyLossLimit.pct = 10; assert.equal(raisesLimits(on, n), true);
   n = structuredClone(on); n.account.dailyLossLimit.pct = 3; assert.equal(raisesLimits(on, n), false);
-  n = b(); n.account.maxLossPct = 20; assert.equal(raisesLimits(a, n), true, '전체 손실 한도 늘림');
+  n = b(); n.account.maxLossPct = 21; assert.equal(raisesLimits(a, n), true, '전체 손실 한도 늘림');
   n = b(); n.account.maxLossPct = 5; assert.equal(raisesLimits(a, n), false);
   const p = (x) => x.slots[0].params.pullback;
   n = b(); p(n).budgetKrw += 1000; assert.equal(raisesLimits(a, n), true);
   n = b(); p(n).budgetKrw -= 1000; assert.equal(raisesLimits(a, n), false);
   n = b(); p(n).splits = 2; assert.equal(raisesLimits(a, n), true, '1회분이 커짐');
   n = b(); p(n).splits = 5; assert.equal(raisesLimits(a, n), false);
+  n = b(); n.slots[0].strategyId = 'trend'; assert.equal(raisesLimits(a, n), true, '나눠 사기 → 한 번에 사기');
   n = b(); n.slots[0].safety.maxOrderLive = 0; assert.equal(raisesLimits(a, n), true, '0 = 제한 없음');
   n = b(); n.slots[0].safety.maxOrderLive = 10000; assert.equal(raisesLimits(a, n), false);
   n = b(); n.slots.push({ ...structuredClone(a.slots[0]), id: 's2', market: 'KRW-ETH' }); assert.equal(raisesLimits(a, n), false, '새 종목은 시작 때 PIN');

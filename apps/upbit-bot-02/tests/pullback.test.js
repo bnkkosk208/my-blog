@@ -328,8 +328,8 @@ test('수동 매수: 횟수·마지막 매수가에 들어가고, 한도 초과�
 // ---------- 한도 ----------
 const two = () => [defaultSlot('s1', 'KRW-BTC'), defaultSlot('s2', 'KRW-ETH')];
 
-test('전체 손실 한도: 실현+평가가 한도 합의 10%에 닿으면 전 종목을 팔고 멈추고, 사람이 시작하면 0부터 다시 센다', async () => {
-  const b = bench({ slots: two(), params: { splits: 1 } }); // 한도 합 120,000 → −12,000
+test('전체 손실 한도: 실현+평가가 한도 합의 정한 비율에 닿으면 전 종목을 팔고 멈추고, 사람이 시작하면 0부터 다시 센다', async () => {
+  const b = bench({ slots: two(), params: { splits: 1 }, account: { maxLossPct: 10 } }); // 한도 합 120,000 → −12,000
   await b.m.startAll();
   await b.tick(99000);
   await b.tick(99000, 'KRW-ETH');
@@ -354,7 +354,7 @@ test('전체 손실 한도: 실현+평가가 한도 합의 10%에 닿으면 전 
 });
 
 test('전체 손실 한도: 파는 데 실패하면 다시 시도하고, 파는 동안은 시작할 수 없다. 실거래는 꺼졌다 켜지면 스스로 팔지 않는다', async () => {
-  const b = bench({ params: { splits: 1 } });
+  const b = bench({ params: { splits: 1 }, account: { maxLossPct: 10 } });
   await b.m.start('s1');
   await b.tick(99000);
   const sell = b.broker.marketSell.bind(b.broker);
@@ -372,7 +372,7 @@ test('전체 손실 한도: 파는 데 실패하면 다시 시도하고, 파는 
   const c = bench({ mode: 'live', saved: snap, broker: { kind: 'live', marketSell: () => assert.fail('팔면 안 됨'), getBalance: async () => ({ krw: 0, coins: {} }) } });
   await c.beat(11000);
   assert.ok(c.pos());
-  assert.ok(c.logs.some((l) => l.kind === 'error' && /직접 확인/.test(l.msg)));
+  assert.ok(c.logs.some((l) => l.kind === 'error' && /모두 팔거나 해제할 때까지/.test(l.msg)));
 });
 
 test('하루 한도: 멈추지 않고 새 매수만 쉬며, 보유분은 계속 팔고, 날짜가 바뀌면 다시 산다', async () => {

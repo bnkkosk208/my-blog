@@ -29,7 +29,7 @@ export function budgetLeft({ params = {}, position = null, feeRate = FEE_RATE })
 
 /**
  * 매수 미리보기: 예상 수량·수수료·총 차감, 보유 중이면 합친 뒤 원가 평단과 다음 가격선
- * @param {{krw, price, feeRate?, position?, params?, gap?}} o gap: 지금 간격(원). 모르면 0
+ * @param {{krw, price, feeRate?, position?, params?, gap?}} o gap: 지금 간격(원). 모르거나 간격을 안 쓰는 전략이면 0
  */
 export function buyPreview({ krw, price, feeRate = FEE_RATE, position = null, params = {}, gap = 0 }) {
   if (!(krw > 0) || !(price > 0)) return null;

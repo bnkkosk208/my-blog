@@ -38,7 +38,7 @@ function fixture({ krw = 1000000, coins = {}, account = {}, prevClose = 10000000
   b.marketBuy = (...a) => { orders.buy += 1; return realBuy(...a); };
   b.marketSell = (...a) => { orders.sell += 1; return realSell(...a); };
   const settings = defaultSettings2();
-  settings.slots = [{ ...defaultSlot('s1', market), params: { pullback: { ...PULL } } }];
+  settings.slots = [{ ...defaultSlot('s1', market), strategyId: 'pullback', params: { pullback: { ...PULL } } }];
   Object.assign(settings.account, account);
   let saved = load;
   const logs = [];

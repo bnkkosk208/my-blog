@@ -28,15 +28,17 @@ export const botKey = (mode) => `bot2:${mode}`;
 // 슬롯 추가 때 아직 안 쓰인 첫 마켓을 고르는 순서
 export const DEFAULT_MARKETS = ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-DOGE', 'KRW-ADA', 'KRW-AVAX', 'KRW-LINK', 'KRW-DOT', 'KRW-TRX', 'KRW-BCH'];
 export const NEW_USER_DAILY_MAX = 20;
-// 전체 손실 한도: 실현+평가 손실이 전체 투자 한도의 이 비율에 닿으면 모두 팔고 멈춘다(끌 수 없음)
+// 처음 켰을 때(모드마다) 있는 종목
+export const START_MARKETS = ['KRW-BTC', 'KRW-ETH'];
 // 모의·백테스트의 체결 차이(%)
 export const DEFAULT_SLIPPAGE_PCT = 0.05;
-export const DEFAULT_MAX_LOSS_PCT = 10;
+// 전체 손실 한도: 실현+평가 손실이 전체 투자 한도의 이 비율에 닿으면 모두 팔고 멈춘다(끌 수 없음)
+export const DEFAULT_MAX_LOSS_PCT = 20;
 export const MAX_LOSS_RANGE = { min: 1, max: 50 };
 const MARKET_RE = /^KRW-[A-Z0-9]{1,15}$/;
 
 export function defaultParams() {
-  return { pullback: { ...STRATEGIES.pullback.defaults } };
+  return Object.fromEntries(Object.values(STRATEGIES).map((s) => [s.id, { ...s.defaults }]));
 }
 
 export function defaultSafety() {
@@ -54,8 +56,8 @@ export function defaultAccount(dailyMaxOrders = NEW_USER_DAILY_MAX) {
 export function defaultSettings2({ dailyMaxOrders = NEW_USER_DAILY_MAX } = {}) {
   return {
     version: 2,
-    slots: [defaultSlot('s1', 'KRW-BTC')],
-    nextSlotNo: 2,
+    slots: START_MARKETS.map((m, i) => defaultSlot(`s${i + 1}`, m)),
+    nextSlotNo: START_MARKETS.length + 1,
     selectedSlotId: 's1',
     account: defaultAccount(dailyMaxOrders),
     slippage: DEFAULT_SLIPPAGE_PCT,
@@ -71,7 +73,7 @@ export function normalizeSlot(raw = {}) {
     id: String(raw.id || d.id),
     market: typeof raw.market === 'string' ? raw.market : d.market,
     strategyId: raw.strategyId == null ? DEFAULT_STRATEGY : String(raw.strategyId),
-    params: { pullback: { ...d.params.pullback, ...pick(raw.params?.pullback, Object.keys(d.params.pullback)) } },
+    params: Object.fromEntries(Object.entries(d.params).map(([sid, p]) => [sid, { ...p, ...pick(raw.params?.[sid], Object.keys(p)) }])),
     safety: { ...d.safety, ...pick(raw.safety, Object.keys(d.safety)) }
   };
 }
@@ -128,7 +130,7 @@ export function normalizeSettings2(raw) {
 /**
  * v2.12 모드별 종목 목록: settings.slots를 mode의 목록으로 맞춘다(다른 모드 목록은 settings.parked에 보관).
  * - slotsMode가 없으면(예전 공용 목록) 지금 목록을 mode의 것으로 본다.
- * - 처음 가는 모드는 그 모드에서 보유 중인 종목만 가져가고, 없으면 기본 종목 하나로 시작한다.
+ * - 처음 가는 모드는 그 모드에서 보유 중인 종목만 가져가고, 없으면 기본 종목(START_MARKETS)으로 시작한다.
  * states: { paper: {slotId: botState}, live: {...} } (보유 확인용)
  * @returns {{ changed: boolean }}
  */
@@ -154,8 +156,8 @@ export function slotsForMode(settings, mode, states = {}) {
   settings.slotsMode = mode;
   settings.parked = cur;
   if (!settings.slots.length) {
-    const r = addSlot(settings, { max: Infinity });
-    if (r.ok) settings.selectedSlotId = r.slot.id;
+    for (const market of START_MARKETS) addSlot(settings, { market, max: Infinity });
+    settings.selectedSlotId = settings.slots[0].id;
   }
   if (!settings.slots.some((s) => s.id === settings.selectedSlotId)) settings.selectedSlotId = settings.slots[0]?.id || null;
   return { changed: true };
@@ -274,6 +276,17 @@ export function canChangeMarket(settings, id, market, states = {}) {
   return { ok: true };
 }
 
+/** 전략을 바꿀 수 있는지: 정지 + 두 모드 모두 미보유. 산 전략의 규칙으로 끝까지 팔아야 한다 */
+export function canChangeStrategy(slot, strategyId, states = {}) {
+  if (!slot) return { ok: false, error: '슬롯이 없습니다' };
+  if (slot.strategyId === strategyId) return { ok: true, same: true };
+  if (!STRATEGIES[strategyId]) return { ok: false, error: '알 수 없는 전략' };
+  if (runningIn(states, slot.id)) return { ok: false, error: '실행 중에는 전략을 바꿀 수 없어요(먼저 정지)' };
+  if (heldIn(states, slot.id)) return { ok: false, error: '보유 중에는 전략을 바꿀 수 없어요. 모두 판 뒤 바꾸세요' };
+  if (pendingIn(states, slot.id)) return { ok: false, error: PENDING_MSG };
+  return { ok: true };
+}
+
 /** 다른 슬롯 설정 복사: 전략·파라미터·안전장치(마켓 제외) */
 export function copySlotSettings(from, to) {
   to.strategyId = from.strategyId;
@@ -303,7 +316,8 @@ export function freshSlotState() {
 }
 
 /**
- * guard: 전체 손실 한도(realized = 마지막으로 다시 시작한 뒤의 실현 손익 합, tripped = 한도에 닿은 기록)
+ * guard: 전체 손실 한도(realized = 마지막으로 다시 시작한 뒤의 실현 손익 합, tripped = 한도에 닿은 기록
+ *   tripped.selling = 파는 중, tripped.interrupted = 실거래에서 파는 도중 꺼짐: 다 팔거나 사람이 해제할 때까지 새 매수·시작을 막는다)
  * perf: 요약 파일용 누적(실현 합, 손익 최고점, 최고점에서 가장 많이 내려온 금액)
  */
 export function freshAccountState() {
@@ -316,20 +330,20 @@ export function freshAccountState() {
   };
 }
 
-/** 저장된 설정 읽기: 없으면 기본 종목 1개 */
+/** 저장된 설정 읽기: 없으면 기본 종목 */
 export function loadSlotsSettings(store) {
   const s = normalizeSettings2(store.get(SETTINGS_KEY));
   if (s && s.slots.length) return s;
   const fresh = defaultSettings2();
   if (s) {
-    // 슬롯을 모두 지운 경우: 계좌 설정은 살리고 슬롯 1개를 다시 만든다
+    // 슬롯을 모두 지운 경우: 계좌 설정은 살리고 기본 종목을 새 번호로 다시 만든다
     fresh.account = s.account;
     fresh.slippage = s.slippage;
     fresh.serverBase = s.serverBase;
     if (s.notify) fresh.notify = s.notify;
-    fresh.slots[0].id = `s${s.nextSlotNo}`;
+    fresh.slots.forEach((x, i) => { x.id = `s${s.nextSlotNo + i}`; });
     fresh.selectedSlotId = fresh.slots[0].id;
-    fresh.nextSlotNo = s.nextSlotNo + 1;
+    fresh.nextSlotNo = s.nextSlotNo + fresh.slots.length;
   }
   return fresh;
 }

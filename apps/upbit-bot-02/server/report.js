@@ -58,7 +58,8 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
       pnlPctOfBudget: budget > 0 ? num(((realized + unrealized) / budget) * 100, 2) : null,
       maxDrawdown: num(account.perf?.maxDrawdown || 0),
       maxLossPct,
-      stoppedByMaxLoss: !!account.guard?.tripped
+      stoppedByMaxLoss: !!account.guard?.tripped,
+      maxLossSellInterrupted: !!account.guard?.tripped?.interrupted
     },
     markets: rows,
     tradeDays: TRADE_DAYS,

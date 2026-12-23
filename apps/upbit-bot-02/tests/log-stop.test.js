@@ -22,7 +22,7 @@ function fixture({ broker } = {}) {
   const acc = { krw: 1000000, coins: { BTC: { qty: 0.001, avgPrice: 100000000 }, ETH: { qty: 0.001, avgPrice: 100000000 } }, initialKrw: 1000000, createdAt: T0 };
   const b = broker ? broker(acc, prices, () => now) : new PaperBroker({ load: () => acc, getPrice: (m) => prices[m], now: () => now });
   const settings = defaultSettings2();
-  settings.slots = markets.map((m, i) => ({ ...defaultSlot(`s${i + 1}`, m), params: { pullback: { maDays: 50, gapMult: 10, splits: 1, budgetKrw: 100050 } } }));
+  settings.slots = markets.map((m, i) => ({ ...defaultSlot(`s${i + 1}`, m), strategyId: 'pullback', params: { pullback: { maDays: 50, gapMult: 10, splits: 1, budgetKrw: 100050 } } }));
   let saved = null;
   const logs = [];
   const manager = new BotManager({

@@ -20,7 +20,7 @@ import { PaperBroker } from '../lib/brokers.js';
 import { createFileStorage } from '../server/file-storage.js';
 import { createApp, loadConfig } from '../server/server.js';
 import { RemoteManager } from '../ui/remote.js';
-import { makeDays, makeHours } from './helpers.js';
+import { makeDays, makeHours, oneSlotSettings } from './helpers.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DAY = 86400000;
@@ -40,11 +40,13 @@ async function until(fn, ms = 3000) {
 
 // ---------- 1. 입력 경계 ----------
 test('PARAM_SPECS 경계값이 종목 검증에 그대로 쓰인다, 소수점 쉼표 오류', () => {
-  const errs = (k, v) => {
-    const slot = defaultSlot('s1');
-    slot.params.pullback[k] = v;
+  const errsOf = (sid) => (k, v) => {
+    const slot = { ...defaultSlot('s1'), strategyId: sid };
+    slot.params[sid][k] = v;
     return validateSlotDetailed(slot, [slot]).params.length;
   };
+  const errs = errsOf('pullback');
+  const errsTrend = errsOf('trend');
   assert.deepEqual(validateSlotDetailed(defaultSlot('s1'), []), { market: [], params: [], safety: [] });
   assert.equal(PARAM_SPECS.pullback.length, 4);
   for (const spec of PARAM_SPECS.pullback) {
@@ -53,6 +55,10 @@ test('PARAM_SPECS 경계값이 종목 검증에 그대로 쓰인다, 소수점 �
     assert.equal(errs(spec.key, spec.min - 1), 1, `${spec.key} 최솟값 밑`);
     assert.ok(errs(spec.key, spec.max + 1) > 0, `${spec.key} 최댓값 위`);
     assert.ok(errs(spec.key, NaN) > 0, `${spec.key} 빈 값`);
+  }
+  assert.deepEqual(PARAM_SPECS.trend.map((s) => s.key), ['budgetKrw', 'maDays']);
+  for (const spec of PARAM_SPECS.trend) {
+    for (const [v, n] of [[spec.min, 0], [spec.min - 1, 1], [spec.max, 0], [spec.max + 1, 1], [NaN, 1]]) assert.equal(errsTrend(spec.key, v), n, `trend ${spec.key} ${v}`);
   }
   assert.match(pctCommaError('0,5'), /소수점은 \. 으로/);
   assert.equal(pctCommaError('0.5'), '');
@@ -237,7 +243,7 @@ async function bootServer({ dir = tmpDir(), keys = false, dryRun = true, pagesOr
 
 // 간격 = 시간당 변동폭(100,000)×gapMult. 기본 5배 = 500,000원
 function browserSettings({ gapMult = 5, notify = { on: true, paper: true, alerts: false } } = {}) {
-  const s = defaultSettings2();
+  const s = oneSlotSettings();
   Object.assign(s.slots[0].params.pullback, { gapMult });
   s.notify = notify;
   return s;
@@ -543,7 +549,7 @@ test('서버 실행 종목 수: API로 10개까지 추가·11번째 거부, impo
 
     const imp11 = await t.call('POST', '/api/engine/import', { mode: 'paper', settings2: eleven, force: true });
     assert.equal(imp11.status, 400);
-    const ten = defaultSettings2();
+    const ten = oneSlotSettings();
     for (let i = 1; i < MAX_SLOTS_SERVER; i++) addSlot(ten, { max: MAX_SLOTS_SERVER });
     const imp10 = await t.call('POST', '/api/engine/import', { mode: 'paper', settings2: ten, force: true });
     assert.equal(imp10.status, 200);
@@ -574,7 +580,7 @@ test('v2.12 모드별 종목 목록(서버): 실거래로 바꾸면 새 목록, 
     assert.equal(r.status, 200, JSON.stringify(r.body));
     st = await t.call('GET', '/api/engine/state');
     assert.equal(st.body.settings2.slotsMode, 'live');
-    assert.equal(st.body.settings2.slots.length, 1, '실거래는 기본 종목 하나로 시작');
+    assert.equal(st.body.settings2.slots.length, 2, '실거래는 기본 종목(BTC·ETH)으로 시작');
     assert.ok(!paperIds.includes(st.body.settings2.slots[0].id), '새 ID');
     assert.deepEqual(st.body.settings2.parked.slots.map((s) => s.id), paperIds);
     r = await t.call('PUT', '/api/engine/settings', { settings2: stale });
@@ -585,6 +591,46 @@ test('v2.12 모드별 종목 목록(서버): 실거래로 바꾸면 새 목록, 
     st = await t.call('GET', '/api/engine/state');
     assert.deepEqual(st.body.settings2.slots.map((s) => s.id), paperIds, '모의 목록 복원');
     assert.equal(st.body.settings2.parked.mode, 'live');
+  } finally {
+    await t.close();
+  }
+});
+
+test('전략 바꾸기·손실 한도 정리 해제(서버): 보유 중 전략 변경은 400, 파는 도중 꺼진 실거래는 시작을 막고 해제하면 풀린다', async () => {
+  FakeWS.all = [];
+  const t = await bootServer({ keys: true });
+  try {
+    const settings2 = browserSettings();
+    const position = { market: 'KRW-BTC', qty: 0.0005, avgPrice: 100000000, cost: 50025, buys: 1, stage: 1, lastBuy: 100000000, enteredAt: 1, dryRun: false };
+    const live = { version: 2, slots: { s1: { running: false, position, memo: {} } }, account: { guard: { realized: 0, tripped: { at: 1, reason: '전체 손실 한도 −20%', selling: true, tries: 1 } } }, wasRunning: [] };
+    const imp = await t.call('POST', '/api/engine/import', { mode: 'live', settings2, bot2: { paper: null, live }, confirmPhrase: '실거래 시작' });
+    assert.equal(imp.status, 200, JSON.stringify(imp.body));
+    t.engine.tick();
+    let st = (await t.call('GET', '/api/engine/state')).body;
+    assert.equal(st.account.guard.tripped.interrupted, true, '화면이 받는 상태에 남는다');
+    assert.equal(t.engine.report().total.maxLossSellInterrupted, true);
+
+    const next = structuredClone(st.settings2);
+    next.slots[0].strategyId = 'trend';
+    const put = await t.call('PUT', '/api/engine/settings', { settings2: next });
+    assert.equal(put.status, 400);
+    assert.match(put.body.message, /보유 중에는 전략을/);
+
+    const start = await t.call('POST', '/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작' });
+    assert.match(start.body.results[0].error, /정리 중 멈춤/);
+    const buy = await t.call('POST', '/api/engine/buy', { id: 's1', krw: 6000, expectAdd: true, confirmPhrase: '실거래 시작' });
+    assert.match(buy.body.result.error, /정리 중 멈춤/);
+    assert.equal((await t.call('POST', '/api/engine/guard/release')).status, 200);
+    st = (await t.call('GET', '/api/engine/state')).body;
+    assert.equal(st.account.guard.tripped, null);
+    assert.ok(st.slots.s1.state.position, '보유분은 그대로');
+    assert.equal((await t.call('POST', '/api/engine/guard/release')).status, 409);
+
+    // 비어 있으면 바꿀 수 있다
+    await t.call('POST', '/api/engine/mode', { mode: 'paper' });
+    const p2 = structuredClone((await t.call('GET', '/api/engine/state')).body.settings2);
+    p2.slots[0].strategyId = p2.slots[0].strategyId === 'trend' ? 'pullback' : 'trend';
+    assert.equal((await t.call('PUT', '/api/engine/settings', { settings2: p2 })).status, 200);
   } finally {
     await t.close();
   }

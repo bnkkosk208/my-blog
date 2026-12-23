@@ -39,15 +39,33 @@ export function tradePoints({ result = null, position = null }) {
 /**
  * 비어 있는 종목에서 가격선 대신 보여 줄 한 줄. 가격선을 보여 줄 때는 ''
  * 정지 중이면 기준 고점이 없어(시작할 때 가격부터 다시 봄) 거리 대신 얼마나 내려야 사는지만 알려 준다
- * @param {{ result, position?:object|null, running?:boolean, price?:number }} o
+ * @param {{ result, position?:object|null, running?:boolean, price?:number, strategyId?:string }} o
  */
-export function idleText({ result = null, position = null, running = false, price = 0 }) {
+export function idleText({ result = null, position = null, running = false, price = 0, strategyId = '' }) {
   if (position || !result) return '';
   const i = result.indicators || {};
+  if (strategyId === 'trend') {
+    if (!i.ready) return running ? result.reason : i.trend ? '새 일봉을 기다리는 중' : '봉 데이터가 아직 부족해요';
+    if (i.trend === 'down') return running ? '추세 아래라 기다리는 중' : '지금은 추세가 아래예요';
+    return running ? '추세 위 · 살 차례예요' : '추세 위 · 시작하면 바로 사요';
+  }
   if (i.trend === 'down') return running ? '추세가 아래라 기다리는 중' : '지금은 추세가 아래예요';
   if (!i.ready) return running ? '봉 데이터를 기다리는 중' : '봉 데이터가 아직 부족해요';
   if (running) return '';
   return price > 0 ? `시작하면 현재가 ${fmtGapPct(-i.gap / price)}부터` : '시작하면 현재가 기준';
+}
+
+/**
+ * 추세 따라가기 카드: 지금 추세(위·아래)와 평균값, 평균까지 남은 비율. 자료가 없으면 null
+ * 평균은 닿는다고 바로 주문이 나가는 선이 아니라 하루 한 번 종가와 견주는 값이라 '도달'로 표시하지 않는다
+ */
+export function trendCardPoint({ result = null, position = null, running = false, maDays = 0 }) {
+  const i = result?.indicators || {};
+  if (!i.trend || !(i.ma > 0)) return null;
+  const head = position ? (i.ready ? (i.trend === 'up' ? '추세 위 · 들고 있어요' : '추세 아래 · 팔 차례예요') : result.reason) : idleText({ result, running, strategyId: 'trend' });
+  const gapText = Number.isFinite(i.maGap) ? `평균까지 ${fmtGapPct(i.maGap)}` : '';
+  const line = { kind: i.trend === 'up' ? 'trend-up' : 'trend-down', name: `${maDays}일 평균`, price: i.ma, gapText, hit: false };
+  return { state: 'lines', head, text: [head, gapText].filter(Boolean).join(' · '), lines: [line] };
 }
 
 /**

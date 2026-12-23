@@ -1,7 +1,7 @@
 // spec 8장 계산 케이스. Node: `node --test apps/upbit-bot-02/tests/` / 브라우저: tests/index.html
 import { rsiWilder, round, liveRsi, RSI_PERIOD } from '../lib/indicators.js';
 import * as strategiesMod from '../lib/strategies.js';
-import { evaluate, validateParams, STRATEGIES, STRATEGY_UNITS, PARAM_SPECS } from '../lib/strategies.js';
+import { evaluate, validateParams, STRATEGIES, STRATEGY_UNITS, PARAM_SPECS, DEFAULT_STRATEGY, strategyUnits } from '../lib/strategies.js';
 import { normalizeCandles, closedOnly, nextCloseTime, isClosed } from '../lib/candles.js';
 import { calcOrderKrw, floor8, tickSize, roundToTick, simulateBuy, simulateSell, realizedPnl, canSell } from '../lib/market-rules.js';
 import { PaperBroker } from '../lib/brokers.js';
@@ -30,9 +30,13 @@ const mk = (closes, unitMs = H, start = T0) => closes.map((c, i) => ({ t: start 
 export const cases = [];
 const test = (name, fn) => cases.push({ name, fn });
 
-test('전략 정리: STRATEGIES·PARAM_SPECS는 pullback만, 일봉+1시간 봉, 지운 전략은 evaluate·백테스트에서 throw', () => {
-  eq(Object.keys(STRATEGIES), ['pullback']);
-  eq(Object.keys(PARAM_SPECS), ['pullback']);
+test('전략 정리: trend(기본)·pullback 둘, 추세는 일봉만·눌림은 일봉+1시간 봉, 지운 전략은 evaluate·백테스트에서 throw', () => {
+  eq(Object.keys(STRATEGIES), ['trend', 'pullback']);
+  eq(DEFAULT_STRATEGY, 'trend');
+  eq(Object.keys(PARAM_SPECS), ['trend', 'pullback']);
+  eq([...strategyUnits('trend')], ['days']);
+  eq([...strategyUnits('pullback')], ['days', 'minutes/60']);
+  eq(STRATEGIES.trend.defaults, { maDays: 50, budgetKrw: 60000 });
   eq([...STRATEGY_UNITS], ['days', 'minutes/60']);
   eq(STRATEGIES.pullback.defaults, { maDays: 50, gapMult: 6, splits: 3, budgetKrw: 60000 });
   for (const name of ['STRATEGY_UNIT', 'dipBuyLine', 'dipTakeProfit', 'dipStopLine', 'maCross', 'rsiCross', 'vbTarget']) {

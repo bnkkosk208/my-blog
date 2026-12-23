@@ -5,6 +5,13 @@ import { FEE_RATE, MIN_ORDER_KRW } from './market-rules.js';
 const HOUR_MS = 60 * 60 * 1000;
 
 export const STRATEGIES = {
+  trend: {
+    id: 'trend',
+    name: '추세 따라가기',
+    defaults: { maDays: 50, budgetKrw: 60000 },
+    summary: '값이 오르는 추세면 한 번에 사서 들고 있고, 추세가 꺾이면 모두 팔아요. 하루에 한 번, 오전 9시에 정해요.',
+    desc: '어제까지의 일봉 종가가 이동평균보다 높으면 이 종목에 쓸 돈만큼 한 번에 사고, 평균과 같거나 낮아지면 손실이어도 모두 팝니다. 추세가 다시 위로 바뀌면 다시 삽니다. 시작할 때 이미 추세가 위면 바로 삽니다. 하루 중에 가격이 평균을 오르내려도 그날 종가가 정해질 때까지는 사고팔지 않습니다.'
+  },
   pullback: {
     id: 'pullback',
     name: '추세 눌림 분할',
@@ -13,12 +20,16 @@ export const STRATEGIES = {
     desc: '어제까지의 일봉 종가가 이동평균보다 높을 때만 삽니다. 기다리는 동안의 최고가에서 간격만큼 내려오면 1회분을 사고, 더 내려오면 남은 횟수만큼 더 삽니다. 산 값의 평균보다 간격만큼 오르면 절반을 팔고, 나머지는 고점에서 간격의 절반만큼 내려오면 팝니다. 추세가 아래로 바뀌면 손실이어도 모두 팝니다. 모두 판 뒤에는 멈추지 않고 다시 기다립니다. 간격은 최근 24시간의 1시간 변동폭으로 매시간 다시 정합니다.'
   }
 };
-export const DEFAULT_STRATEGY = 'pullback';
+export const DEFAULT_STRATEGY = 'trend';
 
 // 전략이 쓰는 캔들: 추세는 일봉, 간격은 1시간 봉
 export const TREND_UNIT = 'days';
 export const GAP_UNIT = 'minutes/60';
 export const STRATEGY_UNITS = [TREND_UNIT, GAP_UNIT];
+/** 이 전략이 판단에 쓰는 캔들 */
+export function strategyUnits(strategyId) {
+  return strategyId === 'trend' ? [TREND_UNIT] : STRATEGY_UNITS;
+}
 
 /** 간격 계산에 쓰는 1시간 봉 수 */
 export const RANGE_BARS = 24;
@@ -32,6 +43,10 @@ export const HOUR_GRACE_MS = 5 * 60 * 1000;
 
 // 숫자 파라미터 범위 (UI 입력과 검증에 같이 사용)
 export const PARAM_SPECS = {
+  trend: [
+    { key: 'budgetKrw', label: '이 종목에 쓸 돈(원)', min: MIN_UNIT_KRW, max: 1000000000, int: true },
+    { key: 'maDays', label: '추세를 보는 날수', min: 10, max: 100, int: true }
+  ],
   pullback: [
     { key: 'budgetKrw', label: '이 종목에 쓸 돈(원)', min: MIN_UNIT_KRW, max: 1000000000, int: true },
     { key: 'splits', label: '나눠 사는 횟수', min: 1, max: 10, int: true },
@@ -66,8 +81,8 @@ export function validateParams(strategyId, params = {}) {
 }
 
 // ---------- 규칙의 값(실시간 판단과 백테스트가 함께 쓴다) ----------
-/** 1회분 = 한도 ÷ 횟수. 매수 수수료까지 포함해 쓰는 돈이다 */
-export function unitKrw({ budgetKrw, splits }) {
+/** 1회분 = 한도 ÷ 횟수(횟수가 없는 추세 따라가기는 한도 전부). 매수 수수료까지 포함해 쓰는 돈이다 */
+export function unitKrw({ budgetKrw, splits = 1 }) {
   return budgetKrw / splits;
 }
 /** 1회분을 넘지 않는 주문 금액(업비트는 수수료를 따로 더 뺀다) */
@@ -103,7 +118,8 @@ export function dailyTrend(days, maDays, end = days.length - 1) {
   let sum = 0;
   for (let i = end - maDays + 1; i <= end; i++) sum += days[i].c;
   const ma = sum / maDays;
-  return { up: days[end].c > ma, ma, close: days[end].c };
+  // 소수 가격은 더하면서 생긴 반올림 오차로 '종가 = 평균'이 살짝 위로 보일 수 있어 그만큼은 같다고 본다
+  return { up: days[end].c - ma > ma * 1e-12, ma, close: days[end].c };
 }
 
 /** 마지막 마감 일봉이 어제(09:00 KST 기준) 것인지 */
@@ -120,6 +136,27 @@ export function hoursFresh(hours, now) {
 }
 
 // ---------- 실시간 판단 ----------
+/**
+ * 추세 따라가기(trend). 마감된 일봉만 보고 정한다: 비어 있고 추세 위면 한도만큼 매수, 보유 중 추세 아래면 전량 매도
+ * 어제 일봉이 아직 확인되지 않았으면(09:00 직후·오래된 자료) 사지도 팔지도 않는다
+ */
+function evalTrend({ days, price, now, position, memo, params, feeRate }) {
+  const { maDays } = params;
+  const trend = dailyTrend(days, maDays);
+  const ready = !!trend && daysFresh(days, now);
+  const ind = { trend: trend ? (trend.up ? 'up' : 'down') : null, trendFresh: ready, ma: trend?.ma ?? null, dayClose: trend?.close ?? null, ready };
+  if (trend && price > 0) ind.maGap = trend.ma / price - 1;
+  if (position) Object.assign(ind, { buys: position.buys || 1, avg: costAvg(position) });
+  const out = (action, reason, extra = {}) => ({ action, reason, memo: { ...memo }, indicators: ind, ...extra });
+  if (!ready) return out('hold', trend ? '새 일봉을 기다리는 중' : `일봉 ${maDays}개를 기다리는 중`);
+  if (!(price > 0)) return out('hold', '현재가를 기다리는 중');
+  if (position) {
+    return trend.up ? out('hold', '추세 위라 계속 보유 중') : out('sell', `추세가 아래로 바뀜(${maDays}일 평균 아래)`, { kind: 'trend', ratio: 1 });
+  }
+  if (!trend.up) return out('hold', '추세 아래라 기다리는 중');
+  return out('buy', `추세가 위라 매수(${maDays}일 평균 위)`, { kind: 'first', amount: unitOrderKrw(params, feeRate) });
+}
+
 /**
  * 추세 눌림 분할(pullback). 한 번에 주문 하나만 낸다
  * 우선순위: (전체 손실 한도는 매니저) → 추세 이탈 → 2단계 매도 → 추가 매수 → 절반 매도
@@ -196,7 +233,7 @@ function evalPullback({ days, hours, price, now, position, memo, params, feeRate
 }
 
 /**
- * @param {'pullback'} strategyId 다른 값이면 throw
+ * @param {'trend'|'pullback'} strategyId 다른 값이면 throw
  * @param {{days, hours, price, now, position, memo, params, feeRate?}} input
  *   days·hours: 과거→최신, 마감이 확인된 봉만(형성 중인 봉은 넣지 않는다)
  * @returns {{action:'buy'|'sell'|'hold', reason:string, memo:object, indicators:object,
@@ -204,9 +241,9 @@ function evalPullback({ days, hours, price, now, position, memo, params, feeRate
  *   amount: 매수 주문 금액(원), ratio: 매도 비율(0.5 또는 1)
  */
 export function evaluate(strategyId, input) {
-  if (strategyId !== 'pullback') throw new Error(`알 수 없는 전략: ${strategyId}`);
-  return evalPullback({
+  if (!Object.hasOwn(STRATEGIES, strategyId)) throw new Error(`알 수 없는 전략: ${strategyId}`);
+  return (strategyId === 'trend' ? evalTrend : evalPullback)({
     days: [], hours: [], position: null, memo: {}, feeRate: FEE_RATE, ...input,
-    params: { ...STRATEGIES.pullback.defaults, ...(input.params || {}) }
+    params: { ...STRATEGIES[strategyId].defaults, ...(input.params || {}) }
   });
 }

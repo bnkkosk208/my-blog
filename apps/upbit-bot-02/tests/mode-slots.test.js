@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultSettings2, addSlot, slotsForMode, normalizeSettings2 } from '../lib/slots.js';
+import { addSlot, slotsForMode, normalizeSettings2 } from '../lib/slots.js';
+import { oneSlotSettings } from './helpers.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function paperList() {
-  const s = defaultSettings2();
+  const s = oneSlotSettings();
   addSlot(s, { market: 'KRW-ETH', max: 10 });
   addSlot(s, { market: 'KRW-XRP', max: 10 });
   return s;
@@ -24,15 +25,15 @@ test('예전 공용 목록: 처음 부르면 지금 모드 목록으로 표시�
   assert.deepEqual(slotsForMode(s, 'paper'), { changed: false });
 });
 
-test('실거래로 처음 가면 기본 종목 하나(새 ID), 모의로 돌아오면 원래 목록 그대로', () => {
+test('실거래로 처음 가면 기본 종목 BTC·ETH(새 ID), 모의로 돌아오면 원래 목록 그대로', () => {
   const s = paperList();
   slotsForMode(s, 'paper');
   const ids = s.slots.map((x) => x.id);
   s.selectedSlotId = ids[1];
   slotsForMode(s, 'live');
   assert.equal(s.slotsMode, 'live');
-  assert.equal(s.slots.length, 1);
-  assert.ok(!ids.includes(s.slots[0].id));
+  assert.deepEqual(s.slots.map((x) => [x.market, x.strategyId]), [['KRW-BTC', 'trend'], ['KRW-ETH', 'trend']]);
+  assert.ok(s.slots.every((x) => !ids.includes(x.id)));
   assert.equal(s.selectedSlotId, s.slots[0].id);
   addSlot(s, { market: 'KRW-SOL', max: 10 });
   const liveIds = s.slots.map((x) => x.id);

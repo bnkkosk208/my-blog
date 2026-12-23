@@ -12,7 +12,7 @@ import { createCandleCache } from '../lib/candle-cache.js';
 import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
 import {
-  SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser, slotsForMode
+  SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser, slotsForMode, canChangeStrategy
 } from '../lib/slots.js';
 import { kstStamp, clampText } from '../lib/notify-format.js';
 import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
@@ -688,6 +688,8 @@ export function createEngineHost({
         if (['paper', 'live'].some((m) => states[m]?.[s.id]?.pendingOrder)) return bad(400, 'held_slot', '결과를 확인하지 못한 주문이 있는 종목은 지우거나 마켓을 바꿀 수 없습니다');
         if (n && ['paper', 'live'].some((m) => states[m]?.[s.id]?.position)) return bad(400, 'held_slot', '보유 중인 종목은 마켓을 바꿀 수 없습니다');
       }
+      const cs = n ? canChangeStrategy(s, n.strategyId, states) : { ok: true };
+      if (!cs.ok) return bad(400, 'held_slot', cs.error);
     }
     const removed = settings.slots.filter((s) => !next.slots.some((x) => x.id === s.id)).map((s) => s.id);
     applySettings(next);
@@ -830,6 +832,11 @@ export function createEngineHost({
     // v2.15 오라버니 요청: 원격 실거래 매매(바로 매수·추가 매수·매도·전량 매도)·실거래 시작·전환은 PIN을 묻는다(문구는 전량 매도만)
     if (route === 'POST /api/engine/buy') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' }) || doBuy(body));
     if (route === 'POST /api/engine/sell') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' }) || doSell(body));
+    // 손실 한도 정리 중 멈춤 해제: 막아 둔 새 매수를 다시 여는 일이라 원격 실거래는 PIN을 묻는다
+    if (route === 'POST /api/engine/guard/release') {
+      return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' })
+        || (manager.releaseGuard() ? ok() : bad(409, 'not_stuck', '손실 한도 정리 중 멈춤 상태가 아닙니다')));
+    }
     if (route === 'POST /api/engine/paper/reset') return lock(() => remoteGate(ctx, body, { phrase: RESET_PHRASE }) || doPaperReset());
     if (route === 'POST /api/engine/mode') {
       return lock(() => remoteGate(ctx, body, body?.mode === 'live' && manager.mode !== 'live' ? { pin: true } : {}) || doMode(body));

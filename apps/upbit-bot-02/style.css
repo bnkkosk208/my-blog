@@ -144,6 +144,8 @@ body:not(.is-live) #server-chip { display: none; }
   padding: 8px 12px; border: 1px solid var(--warn); border-radius: var(--radius); background: var(--bg-subtle);
 }
 .banner-actions { display: flex; gap: 6px; }
+/* 바로 아래 계좌 카드의 바깥 띠(10px)가 테두리를 가리지 않게 */
+#guard-banner { margin-bottom: 4px; }
 
 /* ========== 레이아웃(v2.1: 계좌 요약 → 종목 보드 → 패널, 한 열) ========== */
 /* 하단 고지 띠(sticky)가 마지막 내용을 가리지 않도록 아래 여백을 둔다 */
@@ -277,7 +279,8 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
   background: color-mix(in srgb, var(--c) 9%, var(--bg)); border: 1px solid color-mix(in srgb, var(--c) 35%, transparent);
 }
 .cp-line.buy, .cp-line.sell-up { --c: var(--up); }
-.cp-line.sell-down { --c: var(--down); }
+.cp-line.sell-down, .cp-line.trend-down { --c: var(--down); }
+.cp-line.trend-up { --c: var(--up); }
 .cp-name { flex: none; font-weight: 700; color: var(--c); }
 .cp-price { flex: 1 1 auto; min-width: 0; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cp-gap { flex: none; font-weight: 700; font-size: 0.8rem; }
@@ -388,6 +391,10 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 }
 .seg button:last-child { border-right: 0; }
 .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+/* 전략 고르기: 두 칸을 나란히 꽉 채운다 */
+.strategy-pick { display: flex; }
+.strategy-pick button { flex: 1 1 0; }
+.strategy-pick button:disabled:not([aria-pressed="true"]) { color: var(--text-muted); cursor: not-allowed; }
 .btn {
   min-height: 44px; padding: 0 14px; border-radius: var(--radius); border: 1px solid var(--border);
   background: var(--bg-subtle); color: var(--text); font: inherit; font-weight: 600; cursor: pointer;

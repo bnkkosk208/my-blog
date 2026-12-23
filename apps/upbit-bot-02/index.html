@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>업비트 봇 02호 (모의투자 · 여러 종목)</title>
-  <meta name="description" content="업비트 실시간 시세로 추세 눌림 분할 전략을 가상 잔고로 돌려 보고 RSI 지수를 함께 보는 자동매매 봇">
+  <meta name="description" content="업비트 실시간 시세로 추세 따라가기·눌림 분할 전략을 가상 잔고로 돌려 보고 RSI 지수를 함께 보는 자동매매 봇">
   <script>
     // 블로그에 저장된 테마를 먼저 반영해 깜빡임을 줄인다
     try {
@@ -25,40 +25,40 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=0.1.0">
+  <link rel="stylesheet" href="./style.css?v=0.2.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=0.1.0",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.1.0",
-    "./lib/bot.js": "./lib/bot.js?v=0.1.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=0.1.0",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=0.1.0",
-    "./lib/candles.js": "./lib/candles.js?v=0.1.0",
-    "./lib/indicators.js": "./lib/indicators.js?v=0.1.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=0.1.0",
-    "./lib/notify-format.js": "./lib/notify-format.js?v=0.1.0",
-    "./lib/slots.js": "./lib/slots.js?v=0.1.0",
-    "./lib/store.js": "./lib/store.js?v=0.1.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=0.1.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=0.1.0",
-    "./ui/board.js": "./ui/board.js?v=0.1.0",
-    "./ui/keys.js": "./ui/keys.js?v=0.1.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=0.1.0",
-    "./ui/manual-buy.js": "./ui/manual-buy.js?v=0.1.0",
-    "./ui/market-picker.js": "./ui/market-picker.js?v=0.1.0",
-    "./ui/notify.js": "./ui/notify.js?v=0.1.0",
-    "./ui/points.js": "./ui/points.js?v=0.1.0",
-    "./ui/remote-access.js": "./ui/remote-access.js?v=0.1.0",
-    "./ui/remote.js": "./ui/remote.js?v=0.1.0",
-    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.1.0",
-    "./ui/slots.js": "./ui/slots.js?v=0.1.0",
-    "./ui/views.js": "./ui/views.js?v=0.1.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=0.2.0",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.2.0",
+    "./lib/bot.js": "./lib/bot.js?v=0.2.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=0.2.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=0.2.0",
+    "./lib/candles.js": "./lib/candles.js?v=0.2.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=0.2.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=0.2.0",
+    "./lib/notify-format.js": "./lib/notify-format.js?v=0.2.0",
+    "./lib/slots.js": "./lib/slots.js?v=0.2.0",
+    "./lib/store.js": "./lib/store.js?v=0.2.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=0.2.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=0.2.0",
+    "./ui/board.js": "./ui/board.js?v=0.2.0",
+    "./ui/keys.js": "./ui/keys.js?v=0.2.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=0.2.0",
+    "./ui/manual-buy.js": "./ui/manual-buy.js?v=0.2.0",
+    "./ui/market-picker.js": "./ui/market-picker.js?v=0.2.0",
+    "./ui/notify.js": "./ui/notify.js?v=0.2.0",
+    "./ui/points.js": "./ui/points.js?v=0.2.0",
+    "./ui/remote-access.js": "./ui/remote-access.js?v=0.2.0",
+    "./ui/remote.js": "./ui/remote.js?v=0.2.0",
+    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.2.0",
+    "./ui/slots.js": "./ui/slots.js?v=0.2.0",
+    "./ui/views.js": "./ui/views.js?v=0.2.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=0.1.0"></script>
+  <script type="module" src="./main.js?v=0.2.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -83,6 +83,10 @@
 
   <div id="guard-banner" class="banner" role="alert" hidden>
     <span>⛔ <span id="guard-text"></span></span>
+    <span class="banner-actions" id="guard-actions" hidden>
+      <button type="button" class="btn small danger" id="guard-sell-btn">남은 보유분 모두 매도</button>
+      <button type="button" class="btn small" id="guard-release-btn">해제</button>
+    </span>
   </div>
 
   <div id="restore-banner" class="banner" hidden>
@@ -317,7 +321,7 @@
           </div>
           <div class="toggle-row">
             <label for="max-loss-pct">전체 손실 한도</label>
-            <input class="input num-input short" id="max-loss-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="10" aria-describedby="max-loss-note"><span class="unit">% 손실 시 모두 팔고 멈춤</span>
+            <input class="input num-input short" id="max-loss-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="20" aria-describedby="max-loss-note"><span class="unit">% 손실 시 모두 팔고 멈춤</span>
           </div>
           <p class="muted small" id="max-loss-note">모든 종목의 "쓸 돈"을 더한 금액에서 이만큼 잃으면(판 손익 + 지금 손익) 전부 팔고 멈춰요. 끌 수 없고, 직접 다시 시작해야 풀려요.</p>
           <div class="toggle-row">
@@ -467,7 +471,12 @@
           <p class="error small" id="market-error" role="alert"></p>
         </div>
         <div class="field">
-          <span class="field-label" id="strategy-label">전략 · 추세 눌림 분할</span>
+          <span class="field-label" id="strategy-label">전략</span>
+          <div class="seg strategy-pick" id="strategy-pick" role="group" aria-labelledby="strategy-label">
+            <button type="button" data-strategy="trend" aria-pressed="true">추세 따라가기</button>
+            <button type="button" data-strategy="pullback" aria-pressed="false">추세 눌림 분할</button>
+          </div>
+          <p class="notice small" id="strategy-lock"></p>
           <p class="muted small" id="strategy-desc"></p>
         </div>
         <div class="params" id="params"></div>

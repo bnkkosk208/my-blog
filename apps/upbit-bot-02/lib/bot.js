@@ -1,6 +1,6 @@
 // BotEngine: 스케줄, 안전장치, 신호→주문, 이벤트 발행. 브로커 종류를 모른다
 // 단계·횟수·마지막 매수가는 체결이 확인된 뒤에만 바꾸고, 주문을 보내기 전에 pendingOrder를 저장해 재시작 때 이어서 확인한다
-import { evaluate, validateParams, STRATEGIES, STRATEGY_UNITS, TREND_UNIT, GAP_UNIT, dailyTrend, daysFresh, hoursFresh } from './strategies.js';
+import { evaluate, validateParams, STRATEGIES, strategyUnits, TREND_UNIT, GAP_UNIT, dailyTrend, daysFresh, hoursFresh } from './strategies.js';
 import { kstDateKey, formatKst, confirmedOnly, nextCloseTime } from './candles.js';
 import { calcOrderKrw, canSell, realizedPnl, floor8, FEE_RATE } from './market-rules.js';
 import { coinOf } from './brokers.js';
@@ -207,7 +207,8 @@ export class BotEngine extends EventTarget {
     const now = this.now();
     const lastHour = this.hours[this.hours.length - 1];
     const hourMs = 60 * 60 * 1000;
-    const current = lastHour && lastHour.t + 2 * hourMs > now && daysFresh(this.days, now);
+    const needHours = strategyUnits(this.config.strategyId).includes(GAP_UNIT);
+    const current = (!needHours || (lastHour && lastHour.t + 2 * hourMs > now)) && daysFresh(this.days, now);
     const next = nextCloseTime(now, GAP_UNIT) + CANDLE_REFRESH_DELAY_MS;
     if (current || this.lateRetries >= LATE_RETRY_MS.length) {
       this.lateRetries = 0;
@@ -218,14 +219,15 @@ export class BotEngine extends EventTarget {
     }
   }
 
-  /** 일봉과 1시간 봉을 받아 마감이 확인된 봉만 둔다. 하나가 실패해도 받은 쪽은 쓰고 오류를 던진다 */
+  /** 전략이 쓰는 봉(일봉, 1시간 봉)을 받아 마감이 확인된 봉만 둔다. 하나가 실패해도 받은 쪽은 쓰고 오류를 던진다 */
   async refreshCandles() {
     const market = this.config.market;
-    const got = await Promise.allSettled(STRATEGY_UNITS.map((u) => this.getCandles(u, market)));
+    const units = strategyUnits(this.config.strategyId);
+    const got = await Promise.allSettled(units.map((u) => this.getCandles(u, market)));
     const now = this.now();
     got.forEach((r, i) => {
       if (r.status !== 'fulfilled') return;
-      const unit = STRATEGY_UNITS[i];
+      const unit = units[i];
       const list = confirmedOnly(r.value, unit, now);
       if (unit === TREND_UNIT) this.days = list;
       else this.hours = list;
@@ -264,7 +266,8 @@ export class BotEngine extends EventTarget {
       this.log('warn', `수수료 정보 조회 실패, 기본값 ${FEE_RATE * 100}% 사용: ${e.message}`);
     }
     await this.refreshCandles();
-    if (!this.trendNow() || !hoursFresh(this.hours, this.now())) {
+    const needHours = strategyUnits(this.config.strategyId).includes(GAP_UNIT);
+    if (!this.trendNow() || (needHours && !hoursFresh(this.hours, this.now()))) {
       this.log('warn', '봉 데이터가 부족하거나 오래됨 — 새로 받을 때까지 사지 않습니다');
     }
     await this.checkHeld();
@@ -820,6 +823,10 @@ export class BotEngine extends EventTarget {
     try {
       const market = this.state.position.market || this.config.market;
       await this.executeSell('수동 매도', this.getPrice(market));
+      // 추세 따라가기는 추세가 위면 바로 다시 사므로, 사람이 판 뒤에는 멈춰 둔다
+      if (this.config?.strategyId === 'trend' && this.state.running && !this.state.position) {
+        this.stop('직접 팔아서 이 종목을 멈췄어요 — 다시 시작하면 추세가 위일 때 바로 다시 사요');
+      }
     } finally {
       this.busy = false;
     }

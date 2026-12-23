@@ -399,6 +399,12 @@ export class RemoteManager extends EventTarget {
     return this.send('POST', '/api/engine/halt').finally(() => this.pollNow());
   }
 
+  async releaseGuard() {
+    const r = await this.op(() => this.send('POST', '/api/engine/guard/release'));
+    if (!r.ok) throw new Error(r.message || r.code);
+    return true;
+  }
+
   async liquidateAll() {
     const r = await this.op(() => this.send('POST', '/api/engine/liquidate'));
     if (!r.ok) throw new Error(r.message || r.code);
