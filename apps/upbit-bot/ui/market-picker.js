@@ -133,7 +133,7 @@ export function createQuoteStore({ fetchAll, now = () => Date.now(), onChange = 
  * @param {()=>void} [o.align] 입력칸을 창 위쪽으로 맞추기
  */
 export function createMarketPicker({ els, getMarkets, getState, getLive, isFeedLive, fetchAll, onPick, align = () => {}, now = () => Date.now() }) {
-  const { dlg, root, input, go, panel, note, list, empty, count } = els;
+  const { dlg, root, input, go, current: nowName, panel, note, list, empty, count } = els;
   let open = false;
   let opening = false;
   let query = ''; // 칸에 보이는 종목 이름과 섞이지 않게 검색어는 따로 둔다
@@ -155,15 +155,14 @@ export function createMarketPicker({ els, getMarkets, getState, getLive, isFeedL
   const locked = () => input.matches(':disabled');
   const visible = () => document.visibilityState !== 'hidden';
 
-  // 닫혀 있을 때: 포커스가 없으면 현재 종목 이름, 있으면 비우고 이름은 안내 글자로
+  // v2.16.2 칸은 늘 검색 안내만 보여 '찾는 칸'임을 분명히 하고, 현재 종목은 칸 위 오른쪽에 따로 쓴다
   function showName() {
     const { slot } = getState();
     const info = getMarkets().find((m) => m.market === slot.market);
     const name = `${info?.korean ? `${info.korean} ` : ''}${slot.market || ''}`;
-    input.placeholder = name || '마켓을 고르세요';
-    if (open) return;
-    const text = document.activeElement === input && !locked() ? '' : name;
-    if (input.value !== text) input.value = text;
+    const text = name ? `현재 ${name}` : '아직 고르지 않았어요';
+    if (nowName.textContent !== text) nowName.textContent = text;
+    if (!open && input.value) input.value = '';
   }
 
   function buildRows() {
