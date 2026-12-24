@@ -8,7 +8,7 @@ export const STRATEGIES = {
   hybrid: {
     id: 'hybrid',
     name: '추세 + 단타',
-    defaults: { maDays: 20, corePct: 70, gapMult: 6, splits: 3, budgetKrw: 100000 },
+    defaults: { maDays: 20, corePct: 70, gapMult: 6, splits: 1, budgetKrw: 50000 },
     summary: '오르는 추세면 일부(추세 몫)를 바로 사서 계속 들고 있고, 나머지(단타 몫)로는 눌릴 때 사서 튈 때 팔아요. 추세가 꺾이면 모두 팔아요.',
     desc: '어제까지의 일봉 종가가 이동평균보다 높으면 추세 몫을 바로 한 번에 삽니다. 추세가 위인 동안 단타 몫으로는 고점에서 간격만큼 내려올 때마다 나눠 사고, 단타로 산 값의 평균보다 간격만큼 오르면 절반을, 나머지는 고점에서 간격의 절반만큼 내려오면 팝니다. 단타는 추세 몫을 건드리지 않습니다. 추세가 아래로 바뀌면 손실이어도 추세 몫과 단타 몫을 모두 팔고, 다시 위가 될 때까지 기다립니다.'
   },
