@@ -1,0 +1,20 @@
+# 서버에 설치할 때: <…>를 채워 /etc/systemd/system/upbit-bot-03.service로 복사한 뒤 sudo systemctl daemon-reload
+# 01·02호와 한 번에 하나만 켠다. Conflicts=가 다른 봇을 끄고, 포트(8787)도 같아 두 개가 함께 돌 수 없다
+# Environment=DRY_RUN=…이나 다른 봇의 .env를 가리키는 EnvironmentFile=은 넣지 않는다(이 폴더의 .env보다 우선한다)
+[Unit]
+Description=Upbit bot 03
+Wants=network-online.target
+After=network-online.target upbit-bot.service upbit-bot-02.service
+Conflicts=upbit-bot.service upbit-bot-02.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+User=<다른 봇과 같은 계정>
+WorkingDirectory=<설치 폴더>/apps/upbit-bot-03/server
+ExecStart=<node 경로> server.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

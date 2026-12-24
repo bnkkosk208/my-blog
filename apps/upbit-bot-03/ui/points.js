@@ -1,0 +1,162 @@
+// 종목 카드의 글자(이탈 신호·회차·다음 매수)와 익절가. 전략 함수가 준 값만 보여 준다
+// DOM·전역 상태·네트워크 없음
+import { dayStartUtc, formatKst } from '../lib/candles.js';
+import { POOR_MSG } from '../lib/strategies.js';
+import { fmtPrice } from './views.js';
+
+// 상태 줄용 등락률(예: −3.2%)
+export function fmtGapPct(r, digits = 1) {
+  if (r == null || !Number.isFinite(r)) return '-';
+  const v = r * 100;
+  return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}%`;
+}
+
+/** 전일 종가: 일봉 목록에서 오늘 봉 바로 앞 봉의 종가 */
+export function prevDayClose(candles, now) {
+  const cs = candles || [];
+  const last = cs[cs.length - 1];
+  if (!last) return 0;
+  return last.t === dayStartUtc(now) ? cs[cs.length - 2]?.c || 0 : last.c;
+}
+
+/**
+ * 지금 상황에서 닿으면 주문이 나가는 가격선: 보유 중의 익절가뿐이다
+ * @param {{ result, position }} o result: evaluate 결과
+ * @returns {Array<{kind:'buy'|'sell-up'|'sell-down', label, price}>}
+ */
+export function tradePoints({ result = null, position = null }) {
+  const line = result?.indicators?.takeLine;
+  return position && line > 0 ? [{ kind: 'sell-up', label: '익절가', price: line }] : [];
+}
+
+/** '12/24 오전 9시' (분이 있으면 '오전 9:15') */
+export function kstWhen(ms) {
+  const [date, hm] = formatKst(ms, 'datetime').split(' ');
+  const [h, m] = hm.split(':').map(Number);
+  return `${date} ${h < 12 ? '오전' : '오후'} ${h % 12 || 12}${m ? `:${hm.slice(3)}` : '시'}`;
+}
+
+const won = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
+
+/** 이탈 신호·이탈 주의·평균 위 한 줄(cycleView 값) */
+export function signalText(i = {}, { maDays = 20, held = true } = {}) {
+  if (i.signal === 'on') return held ? `⚠ 이탈 신호 · ${kstWhen(i.signalSince)}부터` : '이탈 신호 · 기다리는 중';
+  if (!i.ready || !i.signal) return `${maDays}일 평균을 확인하는 중`;
+  if (i.signal === 'caution') return `이탈 주의 · 지금 ${maDays}일 평균 아래예요(오전 9시에 확정)`;
+  return `✓ ${maDays}일 평균 위${Number.isFinite(i.maGap) ? ` · ${fmtGapPct(i.maGap)}` : ''}`;
+}
+
+/** 다음 매수 줄: 때가 되면 살 시각과 금액, 아니면 사지 않는 까닭 */
+function nextText(i, { held, running, halted, exitOnly, buyBlock }) {
+  if (!running) return held ? '정지 중 · 익절도 하지 않아요' : '정지 중 · ▶를 누르면 시작해요';
+  if (i.done) return '익절 대기 · 더 사지 않아요';
+  if (halted) return '쉬는 중(손실 한도)';
+  if (buyBlock) return '쉬는 중(확인 필요)';
+  if (i.signal === 'on') return held ? '쉬는 중(이탈 신호)' : '신호가 풀리면 시작해요';
+  if (i.wait === 'nodata') return '확인될 때까지 사지 않아요';
+  if (i.wait === 'poor') return '쉬는 중(돈 부족)';
+  if (exitOnly) return '쉬는 중(하루 한도)';
+  if (i.wait === 'caution') return '평균 위로 올라오면 다시 사요';
+  return `다음 매수 ${formatKst(i.nextBuyAt, 'hm')} · 약 ${won(i.nextBuyKrw)}`;
+}
+
+/**
+ * 종목 카드의 신호·회차·돈 글자(순수 함수)
+ * @param {{ view:object, maDays:number, held:boolean, running:boolean, empty?:boolean, halted?:boolean, exitOnly?:boolean, buyBlock?:string, error?:string }} o
+ *   view: cycleView 결과(지금 보유분으로 계산한 것) / empty: 봉을 받았지만 평균을 낼 만큼 없음 / halted: 전체 손실 한도에 닿음
+ * @returns {{ tone:'ok'|'warn'|'bad'|'wait', alarm:boolean, notes:Array<{cls,text}>, sig:string, sub:string[], cycle:string, round, splits, next:string, spent, left, avgPrice, takeLine, takeGapText, aria:string }}
+ *   alarm: 이탈 신호이고 팔 것이 있음 → 빨간 테두리와 강조된 [매도]
+ */
+export function cardView({ view: i, maDays = 20, held = false, running = false, empty = false, halted = false, exitOnly = false, buyBlock = '', error = '' }) {
+  const on = i.signal === 'on';
+  const known = on || (i.ready && !!i.signal);
+  const tone = on ? (held ? 'bad' : 'wait') : !known ? 'wait' : i.signal === 'caution' ? 'warn' : 'ok';
+  const sig = !known && empty ? `봉이 모자라 ${maDays}일 평균을 낼 수 없어요` : signalText(i, { maDays, held });
+  const sub = [];
+  if (known && i.ma > 0) {
+    const gap = Number.isFinite(i.maGap) && i.signal !== 'off' ? ` (지금 ${fmtGapPct(i.maGap)})` : '';
+    sub.push(`${maDays}일 평균 ${fmtPrice(i.ma)}원${gap}`);
+  }
+  if (on && i.releasing) sub.push('오늘 이대로 마감하면 풀려요');
+  if (on && held) sub.push('봇은 팔지 않아요. 팔려면 [매도]를 누르세요.');
+  const notes = [];
+  if (halted) notes.push({ cls: 'bad', text: '손실 한도 도달 · 새 매수 멈춤' });
+  if (error && !running) notes.push({ cls: 'bad', text: `오류 · ${error}` });
+  if (buyBlock && (running || held)) notes.push({ cls: 'warn', text: `새 매수 멈춤 · ${buyBlock}` });
+  if (running && exitOnly) notes.push({ cls: 'warn', text: '오늘 계좌 한도에 닿아 새로 사지 않아요' });
+  if (running && i.wait === 'poor') notes.push({ cls: 'warn', text: POOR_MSG });
+  const next = nextText(i, { held, running, halted, exitOnly, buyBlock });
+  const cycle = `${i.cycleNo}번째 사이클`;
+  return {
+    tone,
+    alarm: on && held,
+    notes,
+    sig,
+    sub,
+    cycle,
+    round: i.round,
+    splits: i.splits,
+    next,
+    spent: i.spent,
+    left: i.left,
+    avgPrice: held ? i.avgPrice : null,
+    takeLine: held ? i.takeLine : null,
+    takeGapText: held && Number.isFinite(i.takeGap) ? (i.takeGap <= 0 ? '도달' : fmtGapPct(i.takeGap)) : '',
+    aria: [cycle, ...notes.map((n) => n.text), sig, ...sub, `${i.round}/${i.splits}회`, next].join(', ')
+  };
+}
+
+/**
+ * 현재가에서 이 선까지 남은 거리(+면 더 올라야, −면 더 내려야 닿음)와 도달 여부
+ * 내려가서 닿는 선(매수선·나머지 매도선)과 올라가서 닿는 선(절반 매도선)
+ */
+export function pointGap(point, price) {
+  if (!point || !(point.price > 0) || !(price > 0)) return { gap: null, hit: false };
+  const gap = point.price / price - 1;
+  const fromAbove = point.kind === 'sell-down' || point.kind === 'buy';
+  return { gap, hit: fromAbove ? gap >= 0 : gap <= 0 };
+}
+
+/** 가격선 중 현재가에서 가장 가까운 1개(없으면 null) */
+export function nearestPoint(points, price) {
+  let best = null;
+  let bestAbs = Infinity;
+  for (const pt of points || []) {
+    if (!(pt.price > 0)) continue;
+    const g = pointGap(pt, price);
+    const abs = g.gap == null ? Infinity : g.hit ? 0 : Math.abs(g.gap);
+    if (best == null || abs < bestAbs) {
+      best = { ...pt, ...g };
+      bestAbs = abs;
+    }
+  }
+  return best;
+}
+
+// ---------- RSI 지수 표시(v2.3, 참고용 — 매매 판정에 안 씀) ----------
+// 과매도 기준(결정 S4: 45 고정). 화면에 보이는 값(소수 첫째 자리 반올림)으로 판정해 숫자와 배지가 항상 맞는다
+export const OVERSOLD_RSI = 45;
+
+/**
+ * @param {number|null} rsi liveRsi 결과
+ * @returns {{ text:string, value:number|null, oversold:boolean, label:string }}
+ *   text: 화면 글자('RSI 38.2' / 'RSI —'), label: 스크린리더 문구
+ */
+export function rsiView(rsi) {
+  if (typeof rsi !== 'number' || !Number.isFinite(rsi)) return { text: 'RSI —', value: null, oversold: false, label: 'RSI 데이터 없음' };
+  const value = Math.round(rsi * 10) / 10;
+  const oversold = value <= OVERSOLD_RSI;
+  const text = `RSI ${value.toFixed(1)}`;
+  return { text, value, oversold, label: oversold ? `${text} 과매도` : text };
+}
+
+/** 보유 중인 종목을 시작하면 첫 판단에서 바로 팔리는지. evaluate 결과로 본다(아니면 '') */
+export function startSellWarning({ position = null, result = null }) {
+  if (!position || result?.action !== 'sell') return '';
+  return `⚠ 시작하면 바로 시장가로 모두 팔아요 — ${result.reason}`;
+}
+
+/** 숫자 칸(간격 등 소수)에 쉼표가 있으면 오류 문구(천 단위 쉼표로 읽혀 값이 크게 바뀌는 것을 막는다) */
+export function pctCommaError(raw) {
+  return String(raw ?? '').includes(',') ? '소수점은 . 으로 입력하세요(예: 0.5)' : '';
+}
