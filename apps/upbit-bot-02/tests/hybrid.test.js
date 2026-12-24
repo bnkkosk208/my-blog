@@ -404,7 +404,7 @@ test('시작 전 한도: 추세 몫이 1회 최대보다 크면 나눠 사지 �
   await b.m.start('s1');
   assert.ok(b.pos().core);
   const s = defaultSlot('s1');
-  const live = (o = {}) => startLimitError(s, { mode: 'live', maxOrderKrw: 40000, maxMarketKrw: 50000, ...o });
+  const live = (o = {}) => startLimitError(s, { mode: 'live', maxOrderKrw: 70000, maxMarketKrw: 100000, ...o });
   assert.equal(live(), '', '.env.example의 기본 한도로 바로 시작');
   assert.match(live({ maxOrderKrw: 30000 }), /MAX_ORDER_KRW.*이상으로 올리/);
   assert.match(live({ maxMarketKrw: 40000 }), /MAX_MARKET_KRW/);
@@ -412,7 +412,7 @@ test('시작 전 한도: 추세 몫이 1회 최대보다 크면 나눠 사지 �
   assert.match(live(), /1회 최대 주문금액\(실거래\)/);
   assert.equal(startLimitError(s, { mode: 'paper' }), '');
   const env = fs.readFileSync(new URL('../server/.env.example', import.meta.url), 'utf8');
-  for (const line of ['DRY_RUN=true', 'MAX_ORDER_KRW=40000', 'MAX_MARKET_KRW=50000']) assert.match(env, new RegExp(`^${line}$`, 'm'));
+  for (const line of ['DRY_RUN=true', 'MAX_ORDER_KRW=70000', 'MAX_MARKET_KRW=100000']) assert.match(env, new RegExp(`^${line}$`, 'm'));
 });
 
 test('기본값(종목당 50,000원·단타 1번): 추세 몫 35,000원, 단타 15,000원 한 번, 절반 매도도 최소 주문을 넘는다', async () => {

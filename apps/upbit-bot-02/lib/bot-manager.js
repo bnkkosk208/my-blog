@@ -208,9 +208,10 @@ export class BotManager extends EventTarget {
    * @param {()=>object|null} o.load bot2:{mode} 저장값
    * @param {(obj)=>void} o.save
    * @param {()=>object} o.getAccountSettings { dailyMaxOrders, dailyLossLimit, maxLossPct }
+   * @param {()=>{maxOrderKrw?:number, maxMarketKrw?:number}} [o.getCaps] 서버(.env) 한도(번 돈 다시 투자가 넘지 않을 금액)
    * @param {()=>void} [o.commit] save한 값을 디스크까지 바로 쓴다(서버). 실패하면 throw
    */
-  constructor({ mode = 'paper', broker, getCandles, getPrice, now = () => Date.now(), load = () => null, save = () => {}, getAccountSettings, maxSlots = MAX_SLOTS_SERVER, saveDebounceMs = 250, allowPartial = false, commit = () => {} }) {
+  constructor({ mode = 'paper', broker, getCandles, getPrice, now = () => Date.now(), load = () => null, save = () => {}, getAccountSettings, maxSlots = MAX_SLOTS_SERVER, saveDebounceMs = 250, allowPartial = false, commit = () => {}, getCaps = () => ({}) }) {
     super();
     this.mode = mode;
     this.broker = broker;
@@ -219,6 +220,7 @@ export class BotManager extends EventTarget {
     this.now = now;
     this.saveFn = save;
     this.commitFn = commit;
+    this.getCaps = getCaps;
     this.getAccountSettings = getAccountSettings || (() => ({ dailyMaxOrders: 20, dailyLossLimit: { on: false, pct: 5 }, maxLossPct: DEFAULT_MAX_LOSS_PCT }));
     this.maxSlots = maxSlots;
     this.saveDebounceMs = saveDebounceMs;
@@ -350,6 +352,7 @@ export class BotManager extends EventTarget {
       onHaltRequest: (reason) => this.haltBuys(reason),
       onDataError: (err) => this.onDataError(id, err),
       allowPartial: this.allowPartial,
+      getCaps: this.getCaps,
       commit: () => {
         this.flush();
         this.commitFn();

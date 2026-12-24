@@ -25,40 +25,40 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=0.4.0">
+  <link rel="stylesheet" href="./style.css?v=0.5.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=0.4.0",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.4.0",
-    "./lib/bot.js": "./lib/bot.js?v=0.4.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=0.4.0",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=0.4.0",
-    "./lib/candles.js": "./lib/candles.js?v=0.4.0",
-    "./lib/indicators.js": "./lib/indicators.js?v=0.4.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=0.4.0",
-    "./lib/notify-format.js": "./lib/notify-format.js?v=0.4.0",
-    "./lib/slots.js": "./lib/slots.js?v=0.4.0",
-    "./lib/store.js": "./lib/store.js?v=0.4.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=0.4.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=0.4.0",
-    "./ui/board.js": "./ui/board.js?v=0.4.0",
-    "./ui/keys.js": "./ui/keys.js?v=0.4.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=0.4.0",
-    "./ui/manual-buy.js": "./ui/manual-buy.js?v=0.4.0",
-    "./ui/market-picker.js": "./ui/market-picker.js?v=0.4.0",
-    "./ui/notify.js": "./ui/notify.js?v=0.4.0",
-    "./ui/points.js": "./ui/points.js?v=0.4.0",
-    "./ui/remote-access.js": "./ui/remote-access.js?v=0.4.0",
-    "./ui/remote.js": "./ui/remote.js?v=0.4.0",
-    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.4.0",
-    "./ui/slots.js": "./ui/slots.js?v=0.4.0",
-    "./ui/views.js": "./ui/views.js?v=0.4.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=0.5.0",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.5.0",
+    "./lib/bot.js": "./lib/bot.js?v=0.5.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=0.5.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=0.5.0",
+    "./lib/candles.js": "./lib/candles.js?v=0.5.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=0.5.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=0.5.0",
+    "./lib/notify-format.js": "./lib/notify-format.js?v=0.5.0",
+    "./lib/slots.js": "./lib/slots.js?v=0.5.0",
+    "./lib/store.js": "./lib/store.js?v=0.5.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=0.5.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=0.5.0",
+    "./ui/board.js": "./ui/board.js?v=0.5.0",
+    "./ui/keys.js": "./ui/keys.js?v=0.5.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=0.5.0",
+    "./ui/manual-buy.js": "./ui/manual-buy.js?v=0.5.0",
+    "./ui/market-picker.js": "./ui/market-picker.js?v=0.5.0",
+    "./ui/notify.js": "./ui/notify.js?v=0.5.0",
+    "./ui/points.js": "./ui/points.js?v=0.5.0",
+    "./ui/remote-access.js": "./ui/remote-access.js?v=0.5.0",
+    "./ui/remote.js": "./ui/remote.js?v=0.5.0",
+    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.5.0",
+    "./ui/slots.js": "./ui/slots.js?v=0.5.0",
+    "./ui/views.js": "./ui/views.js?v=0.5.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=0.4.0"></script>
+  <script type="module" src="./main.js?v=0.5.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -482,6 +482,8 @@
         </div>
         <div class="params" id="params"></div>
         <p class="error small" id="param-error" role="alert"></p>
+        <label class="check block"><input type="checkbox" id="reinvest-on"> 번 돈도 다시 투자</label>
+        <p class="muted small" id="reinvest-note"></p>
         <p class="muted small" id="param-warn"></p>
 
         <details class="slot-safety" id="slot-safety">
@@ -493,7 +495,7 @@
             </label>
             <label class="field">
               <span class="field-label">실거래(원)</span>
-              <input class="input" id="max-order-live" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="40000">
+              <input class="input" id="max-order-live" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="70000">
             </label>
           </div>
         </details>

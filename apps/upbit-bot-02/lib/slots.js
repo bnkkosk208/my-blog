@@ -1,5 +1,5 @@
 // 종목 슬롯: 기본값·검증·추가/삭제/복사. DOM 없는 순수 모듈
-import { STRATEGIES, DEFAULT_STRATEGY, validateParams, largestUnitKrw, unitOrderKrw, orderCapError } from './strategies.js';
+import { STRATEGIES, DEFAULT_STRATEGY, validateParams, largestUnitKrw, unitOrderKrw, orderCapError, reinvestedParams, reinvestGain } from './strategies.js';
 import { MIN_ORDER_KRW } from './market-rules.js';
 
 // 종목 수 한도: v2.7부터 브라우저·로컬 서버 실행 모두 10개(오라버니 요청).
@@ -42,11 +42,11 @@ export function defaultParams() {
 }
 
 export function defaultSafety() {
-  return { maxOrderPaper: 0, maxOrderLive: 40000 };
+  return { maxOrderPaper: 0, maxOrderLive: 70000 };
 }
 
 export function defaultSlot(id, market = 'KRW-BTC') {
-  return { id, market, strategyId: DEFAULT_STRATEGY, params: defaultParams(), safety: defaultSafety() };
+  return { id, market, strategyId: DEFAULT_STRATEGY, params: defaultParams(), safety: defaultSafety(), reinvest: true };
 }
 
 export function defaultAccount(dailyMaxOrders = NEW_USER_DAILY_MAX) {
@@ -74,7 +74,9 @@ export function normalizeSlot(raw = {}) {
     market: typeof raw.market === 'string' ? raw.market : d.market,
     strategyId: raw.strategyId == null ? DEFAULT_STRATEGY : String(raw.strategyId),
     params: Object.fromEntries(Object.entries(d.params).map(([sid, p]) => [sid, { ...p, ...pick(raw.params?.[sid], Object.keys(p)) }])),
-    safety: { ...d.safety, ...pick(raw.safety, Object.keys(d.safety)) }
+    safety: { ...d.safety, ...pick(raw.safety, Object.keys(d.safety)) },
+    // v0.5 번 돈 다시 투자: 값이 없는 예전 설정은 끈 채로 둔다
+    reinvest: raw.reinvest === true
   };
 }
 
@@ -313,7 +315,23 @@ export function copySlotSettings(from, to) {
   to.strategyId = from.strategyId;
   to.params = structuredClone(from.params);
   to.safety = structuredClone(from.safety);
+  to.reinvest = from.reinvest === true;
   return to;
+}
+
+/**
+ * 지금 실제로 쓰는 매개변수: 번 돈 다시 투자를 켰으면 쓸 돈에 그동안의 손익을 더한다(화면·요약용, 엔진과 같은 계산)
+ * @param {{mode:'paper'|'live', maxOrderKrw?:number, maxMarketKrw?:number, feeRate?:number}} o 서버 한도는 실거래에서만 본다
+ */
+export function activeParams(slot, state, { mode, maxOrderKrw = 0, maxMarketKrw = 0, feeRate } = {}) {
+  const p = slot.params[slot.strategyId];
+  if (!slot.reinvest) return p;
+  const live = mode === 'live';
+  const own = live ? slot.safety.maxOrderLive : slot.safety.maxOrderPaper;
+  const orders = [own, live ? maxOrderKrw : 0].filter((x) => x > 0);
+  return reinvestedParams(p, reinvestGain(state?.reinvest, slot.market, p), {
+    maxOrderKrw: orders.length ? Math.min(...orders) : 0, maxMarketKrw: live ? maxMarketKrw : 0
+  }, slot.strategyId, feeRate);
 }
 
 /** 엔진 설정(모드별 1회 최대 주문금액). 하루 횟수·손실 한도는 계좌 단위(AccountLimits)라 엔진에는 넣지 않는다 */
@@ -322,6 +340,7 @@ export function slotConfig(slot, mode) {
     market: slot.market,
     strategyId: slot.strategyId,
     params: slot.params[slot.strategyId],
+    reinvest: slot.reinvest === true,
     safety: {
       maxOrderKrw: mode === 'live' ? slot.safety.maxOrderLive : slot.safety.maxOrderPaper,
       dailyMaxOrders: 0,
@@ -333,7 +352,7 @@ export function slotConfig(slot, mode) {
 // ---------- 저장 상태 ----------
 
 export function freshSlotState() {
-  return { running: false, position: null, memo: {}, lastCandleT: null, realizedPnl: 0, lastBeat: null, error: null, buyBlock: '', exitOnly: false, pendingOrder: null };
+  return { running: false, position: null, memo: {}, lastCandleT: null, realizedPnl: 0, lastBeat: null, error: null, buyBlock: '', exitOnly: false, pendingOrder: null, reinvest: null };
 }
 
 /**

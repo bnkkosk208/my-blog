@@ -1,7 +1,7 @@
 // 엔트리(v2 · 여러 종목): 상태 초기화, 슬롯·매니저 연결, 이벤트 바인딩
 import { createStore, tokenStore } from './lib/store.js';
 import { createPublicClient, createPriceFeed, normalizeMarkets, ORIGIN_INTERVAL_MS, candleKey } from './lib/upbit-public.js';
-import { STRATEGIES, PARAM_SPECS, hybridParts, swingOf, TREND_UNIT, GAP_UNIT, STRATEGY_UNITS, strategyUnits, RANGE_BARS, unitOrderKrw, evaluate, validateParams } from './lib/strategies.js';
+import { STRATEGIES, PARAM_SPECS, hybridParts, swingOf, TREND_UNIT, GAP_UNIT, STRATEGY_UNITS, strategyUnits, RANGE_BARS, unitOrderKrw, evaluate, validateParams, reinvestGain } from './lib/strategies.js';
 import { CANDLE_UNITS, confirmedOnly, formatKst } from './lib/candles.js';
 import { runBacktest } from './lib/backtest.js';
 import { liveRsi } from './lib/indicators.js';
@@ -11,7 +11,8 @@ import { BotManager, GUARD_STUCK_MSG } from './lib/bot-manager.js';
 import { createCandleCache } from './lib/candle-cache.js';
 import {
   MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, maxSlotsFor, canReturnToBrowser, startLimitError, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
-  addSlot, removeSlot, removeAllSlots, slotsForMode, canChangeMarket, canChangeStrategy, copySlotSettings, freshAccountState, normalizeSettings2, defaultSettings2
+  addSlot, removeSlot, removeAllSlots, slotsForMode, canChangeMarket, canChangeStrategy, copySlotSettings, freshAccountState, normalizeSettings2, defaultSettings2,
+  activeParams
 } from './lib/slots.js';
 import * as V from './ui/views.js';
 import { tradePoints, nearestPoint, cardPointLines, buyHitNote, prevDayClose, idleText, trendCardPoint, hybridCardPoint, swingText, rsiView, startSellWarning, pctCommaError, fmtGapPct } from './ui/points.js';
@@ -26,7 +27,7 @@ import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remote
 import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 
-export const APP_VERSION = '0.4.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '0.5.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -169,6 +170,16 @@ function serverAllows(slot) {
   return app.mode !== 'live' || allowedMarkets().includes(slot.market);
 }
 
+/** 서버(.env)의 1회·종목당 한도. 연결 전이면 비어 있다 */
+function serverCaps() {
+  const s = monitor?.state || {};
+  return s.reachable ? { maxOrderKrw: s.maxOrderKrw, maxMarketKrw: s.maxMarketKrw } : {};
+}
+/** 지금 쓰는 매개변수(번 돈 다시 투자 포함) */
+function slotParams(slot, mode = app.mode) {
+  const e = mode === app.mode ? engineOf(slot.id) : null;
+  return activeParams(slot, e?.state, { mode, ...serverCaps(), feeRate: e?.feeRate });
+}
 function slotValid(slot) {
   return validateSlot(slot, settings.slots).length === 0;
 }
@@ -923,9 +934,10 @@ function pctValue(raw, key) {
 // 1회분 안내(오류 아님)
 function renderParamWarn() {
   const slot = selected();
-  const p = slot.params[slot.strategyId];
+  const p = slotParams(slot);
   const lines = [];
-  if (validateParams(slot.strategyId, p).ok) {
+  renderReinvest(slot, p);
+  if (validateParams(slot.strategyId, slot.params[slot.strategyId]).ok) {
     const parts = slot.strategyId === 'hybrid' ? hybridParts(p) : null;
     const unit = unitOrderKrw(parts ? parts.core : p);
     lines.push(parts ? `추세가 위면 약 ${V.fmtKrw(unit)}을 바로 사고(추세 몫), 단타로 약 ${V.fmtKrw(unitOrderKrw(parts.swing))}씩 최대 ${p.splits}번 사요.` : slot.strategyId === 'trend' ? `추세가 위면 약 ${V.fmtKrw(unit)}을 한 번에 사요.` : `한 번에 약 ${V.fmtKrw(unit)}씩 최대 ${p.splits}번 사요.`);
@@ -935,6 +947,19 @@ function renderParamWarn() {
     else if (max > 0 && unit > max) lines.push(`⚠ 실거래는 1회 최대 ${V.fmtKrw(max)}까지만 사요. 아래 "1회 최대 주문금액"을 함께 올리세요.`);
   }
   V.setText($('param-warn'), lines.join(' '));
+}
+
+/** 번 돈 다시 투자: 켬/끔과 지금 쓸 돈 */
+function renderReinvest(slot, p) {
+  $('reinvest-on').checked = !!slot.reinvest;
+  const base = slot.params[slot.strategyId].budgetKrw;
+  const gain = slot.reinvest ? reinvestGain(engineOf(slot.id)?.state.reinvest, slot.market, slot.params[slot.strategyId]) : 0;
+  let text = slot.reinvest ? '번 만큼 쓸 돈이 늘고, 잃은 만큼 줄어요. 정한 돈을 바꾸면 0부터 다시 세요.' : '늘 정한 돈까지만 써요.';
+  if (gain) {
+    text = `지금 쓸 돈 ${V.fmtKrw(p.budgetKrw)}(정한 돈 ${V.fmtKrw(base)} ${gain > 0 ? '+ 번 돈' : '− 잃은 돈'} ${V.fmtKrw(Math.abs(gain))}). ${text}`;
+    if (gain > 0 && p.budgetKrw < Math.floor(base + gain)) text += ' ⚠ 1회 최대나 서버의 종목당 한도에 걸려 더 늘지 않아요.';
+  }
+  V.setText($('reinvest-note'), text);
 }
 
 function renderSelectedHeader() {
@@ -1091,6 +1116,7 @@ function initForms() {
   const bindSlotNum = (id, set) => $(id).addEventListener('input', (e) => { set(selected().safety, parseNum(e.target.value)); onSlotEdited(); renderIndicators(); });
   bindSlotNum('max-order-paper', (s, v) => { s.maxOrderPaper = v; });
   bindSlotNum('max-order-live', (s, v) => { s.maxOrderLive = v; });
+  $('reinvest-on').addEventListener('change', (e) => { selected().reinvest = e.target.checked; onSlotEdited(); });
 
   // 계좌 설정(설정 탭)
   const acc = settings.account;
@@ -1367,7 +1393,8 @@ function makeManager(mode) {
     load: () => store.get(botKey(mode)),
     save: (d) => { if (canWrite()) store.set(botKey(mode), d); },
     getAccountSettings: () => settings.account,
-    allowPartial: false // 결정 M2: 잔고가 설정 금액보다 적으면 사지 않음
+    allowPartial: false, // 결정 M2: 잔고가 설정 금액보다 적으면 사지 않음
+    getCaps: () => (mode === 'live' ? serverCaps() : {})
   });
   wireManager(m);
   m.sync(settings.slots);
@@ -1467,7 +1494,7 @@ function renderRestoreBanner() {
 
 function slotSummaryLine(slot) {
   const sid = slot.strategyId;
-  const p = slot.params[sid];
+  const p = slotParams(slot);
   if (sid === 'hybrid') {
     const { core, swing } = hybridParts(p);
     return `${slotName(slot)} ${slot.market} · ${STRATEGIES[sid].name} · 추세 몫 약 ${V.fmtKrw(unitOrderKrw(core))} 한 번에 · 단타 몫 약 ${V.fmtKrw(unitOrderKrw(swing))}씩 최대 ${p.splits}번 · 간격 ${p.gapMult}배 · 추세 ${p.maDays}일`;
@@ -1734,7 +1761,7 @@ function buyModel(slot, openedWithPos) {
   const s = monitor?.state || {};
   // 추세 + 단타: 직접 살 때도 추세 몫·단타 몫 가운데 한쪽의 한도와 평단으로 본다
   const leg = slot.strategyId === 'hybrid' ? (pos?.core ? 'swing' : 'core') : '';
-  const params = leg ? hybridParts(slot.params.hybrid)[leg] : slot.params[slot.strategyId];
+  const params = leg ? hybridParts(slotParams(slot))[leg] : slotParams(slot);
   const partName = leg ? (leg === 'core' ? '추세 몫' : '단타 몫') : '';
   const part = leg ? pos?.[leg] || null : pos;
   const ind = slotResult(slot)?.indicators || {};

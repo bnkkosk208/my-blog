@@ -123,6 +123,27 @@ export function largestUnitKrw(strategyId, params) {
   return Math.max(unitKrw(core), unitKrw(swing));
 }
 /**
+ * 번 돈 다시 투자: 쓸 돈 = 정한 돈 + gain(그 뒤 번 돈, 잃었으면 음수)
+ * 늘어난 돈은 1회 최대·종목당 한도에 걸리는 금액까지만 쓴다(넘기면 주문이 거부돼 매매가 멈춘다). 정한 돈보다 줄이지는 않는다
+ * @param {{maxOrderKrw?:number, maxMarketKrw?:number}} caps 0·없음 = 제한 없음
+ */
+export function reinvestedParams(params, gain, { maxOrderKrw = 0, maxMarketKrw = 0 } = {}, strategyId = DEFAULT_STRATEGY, feeRate = FEE_RATE) {
+  const base = Number(params?.budgetKrw);
+  if (!Number.isFinite(base) || !Number.isFinite(gain) || gain === 0) return params;
+  let budgetKrw = Math.max(0, Math.floor(base + gain));
+  if (gain > 0) {
+    const share = largestUnitKrw(strategyId, { ...params, budgetKrw: 1 });
+    if (maxMarketKrw > 0) budgetKrw = Math.min(budgetKrw, Math.floor(maxMarketKrw));
+    if (maxOrderKrw > 0 && share > 0) budgetKrw = Math.min(budgetKrw, Math.floor((maxOrderKrw * (1 + feeRate)) / share));
+    budgetKrw = Math.max(base, budgetKrw);
+  }
+  return { ...params, budgetKrw };
+}
+/** 지금 설정(마켓·정한 돈)으로 쌓인 손익. 설정이 달라졌으면 0부터 다시 센다 */
+export function reinvestGain(record, market, params) {
+  return record && record.market === market && record.base === params?.budgetKrw && Number.isFinite(record.gain) ? record.gain : 0;
+}
+/**
  * 한 번에 나가는 가장 큰 주문이 1회 최대 주문 금액보다 커서 시작하면 안 되는지. 아니면 ''
  * 추세 + 단타만 막는다: 추세 몫이 잘려 사지면 정한 비율이 깨진다
  */
