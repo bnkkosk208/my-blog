@@ -373,7 +373,7 @@ test('서버: /health features, /api/notify/* 로컬 토큰 없으면 401, 업�
   try {
     const h = await s.call('GET', '/health', undefined, null);
     assert.deepEqual(h.body.features, ['notify', 'engine', 'remote', 'keys', 'account-switch', 'kakao-setup']);
-    assert.equal(h.body.version, '0.1.0');
+    assert.equal(h.body.version, '0.3.0');
     assert.equal(h.body.keyConfigured, false);
     assert.equal((await s.call('GET', '/api/notify/status', undefined, null)).status, 401);
     assert.equal((await s.call('POST', '/api/notify/send', { id: 'x', text: 'y' }, 'bad')).status, 401);
@@ -619,26 +619,30 @@ const DAY24 = Date.UTC(2026, 11, 23);
 const noticeEntry = (extra) => ({ at: Date.UTC(2026, 11, 24, 0, 0, 6), mode: 'paper', kind: 'warn', slotId: 's1', market: 'KRW-BTC', msg: 'x', cycle: 3, round: 12, splits: 40, ma: 61900000, maDays: 20, close: 61000000, day: DAY24, held: true, pnlPct: -0.0312, ...extra });
 const textOf = (extra) => notifyPlan(noticeEntry(extra), ON, { korean: '비트코인' })?.text;
 
-test('알림 문구: 이탈 신호 발생·해제, 익절, 회차 소진', () => {
-  assert.equal(textOf({ notice: 'signal-on' }), '[모의] ⚠ 이탈 신호 · 비트코인(BTC)\n종가 61,000,000원 · 20일 평균 61,900,000원\n12/40회 · 손익 −3.1%\n봇은 팔지 않아요. 앱에서 확인하세요\n12/24 09:00:06 KST');
-  assert.match(textOf({ notice: 'signal-on', held: false, round: 0, pnlPct: undefined }), /보유 없음\n신호가 풀릴 때까지 새로 사지 않아요/);
+test('알림 문구: 이탈 매도·실패, 신호 해제, 익절, 회차 소진', () => {
+  for (const held of [true, false]) assert.equal(textOf({ notice: 'signal-on', held }), undefined, '신호가 뜬 것만으로는 보내지 않는다');
+  assert.equal(textOf({ notice: 'exit', pnl: -8120.4, pnlPct: -0.0541 }), '[모의] 이탈 매도 · 비트코인(BTC)\n−8,120원(−5.4%) · 3번째 사이클 끝\n평균 위로 돌아오면 다시 사요\n12/24 09:00:06 KST');
+  assert.match(textOf({ notice: 'exit', pnl: 1, pnlPct: 0, halted: true }), /손실 한도에 닿아 새 매수는 멈춰 있어요/);
+  assert.match(textOf({ notice: 'exit-fail' }), /⚠ 이탈 매도 실패 · 비트코인\(BTC\)\n손익 −3\.1%\n다시 시도하고 있어요/);
+  assert.equal(notifyPlan(noticeEntry({ kind: 'sell', notice: undefined, exit: true, part: false }), ON), null, '다 판 체결은 이탈 매도 알림 하나로');
+  assert.match(notifyPlan(noticeEntry({ kind: 'sell', notice: undefined, exit: true, part: true, msg: '매도 체결 (이탈 매도)' }), ON).text, /사유 이탈 매도/);
   assert.match(textOf({ notice: 'signal-off' }), /이탈 신호 해제 · 비트코인\(BTC\)[\s\S]*다시 사기 시작해요/);
   assert.match(textOf({ notice: 'signal-off', round: 40 }), /다 산 상태라 익절을 기다려요/);
   assert.match(textOf({ notice: 'signal-off', halted: true }), /새 매수는 아직 멈춰 있어요/);
   assert.match(textOf({ notice: 'take-profit', pnl: 12300.4, pnlPct: 0.0487 }), /익절 · 비트코인\(BTC\)\n\+12,300원\(\+4\.9%\) · 3번째 사이클 끝/);
   assert.match(textOf({ notice: 'splits-done', round: 40 }), /40\/40회 다 샀어요 · 비트코인\(BTC\)\n익절 대기/);
   assert.equal(textOf({ notice: '모르는 것' }), undefined);
-  const long = notifyPlan(noticeEntry({ notice: 'signal-on' }), ON, { korean: '가'.repeat(60) });
+  const long = notifyPlan(noticeEntry({ notice: 'signal-off' }), ON, { korean: '가'.repeat(60) });
   assert.ok(len(long.text) <= 193 && NOTIFY_ID_RE.test(long.id));
-  assert.equal(notifyPlan(noticeEntry({ notice: 'signal-on' }), { ...ON, paper: false }), null);
-  assert.equal(notifyPlan(noticeEntry({ notice: 'signal-on' }), { ...ON, on: false }), null);
+  assert.equal(notifyPlan(noticeEntry({ notice: 'exit' }), { ...ON, paper: false }), null);
+  assert.equal(notifyPlan(noticeEntry({ notice: 'exit' }), { ...ON, on: false }), null);
   // 같은 하루 봉의 신호는 언제 다시 와도 같은 id(카카오 쪽에서도 한 번), 다음 날은 다른 id
-  const id = (extra) => notifyPlan(noticeEntry({ notice: 'signal-on', ...extra }), ON).id;
+  const id = (extra) => notifyPlan(noticeEntry({ notice: 'signal-off', ...extra }), ON).id;
   assert.equal(id({}), id({ at: 1 }));
   assert.notEqual(id({}), id({ day: DAY24 + 86400000 }));
 });
 
-test('알림 흐름: 매수 40번에 카톡 0건, 회차 소진·신호·해제·익절 각 1건. 신호 중 다시 켜도 겹치지 않는다', async () => {
+test('알림 흐름: 매수 40번에 카톡 0건, 회차 소진·이탈 매도·해제·익절 각 1건. 신호 중 다시 켜도 겹치지 않는다', async () => {
   const b = bench({ params: { budgetKrw: 250000, splits: 40 } });
   const sent = () => b.logs.map((l) => notifyPlan(l, ON)).filter(Boolean).map((p) => p.id.split(':')[3]);
   await b.m.start('s1');
@@ -652,10 +656,11 @@ test('알림 흐름: 매수 40번에 카톡 0건, 회차 소진·신호·해제�
     await b.m.start('s1');
     await b.bar(2);
   }
-  assert.deepEqual(sent(), ['splits-done', 'signal-on']);
+  assert.deepEqual(sent(), ['splits-done', 'exit']);
   await b.nextDay(true);
+  assert.ok(b.pos(), '풀리면 새 사이클');
   await b.tick(106000);
-  assert.deepEqual(sent(), ['splits-done', 'signal-on', 'signal-off', 'take-profit']);
+  assert.deepEqual(sent(), ['splits-done', 'exit', 'signal-off', 'take-profit']);
   assert.equal((await b.e().sellPosition()).ok, false);
   await b.bar();
   await b.e().sellPosition();

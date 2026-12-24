@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp, loadConfig, FEATURES, VERSION } from '../server/server.js';
 import { parseEnv, setUpbitKeys, clearUpbitKeys, setEnvValue, keysFromProcessEnv, loadEnv } from '../server/env.js';
 import { decodeJwtUnsigned } from '../server/upbit-auth.js';
-import { defaultSettings2 } from '../lib/slots.js';
+import { pairSettings } from './helpers.js';
 import { keyStatusLine, keysVisible, keyErrorText } from '../ui/keys.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -176,7 +176,7 @@ async function boot({ env = {}, processEnv = {}, up = {}, envText = ENV_TEXT, le
     return { cookie: [].concat(f.headers['set-cookie'] || [])[0].split(';')[0] };
   };
   const notifyOn = async (mode = 'paper') => {
-    const s2 = defaultSettings2();
+    const s2 = pairSettings();
     s2.notify = { on: true, paper: true, alerts: false };
     const r = await local('POST', '/api/engine/import', { mode, settings2: s2 });
     assert.equal(r.status, 200, r.text);
@@ -566,7 +566,7 @@ test('지우기: 여기에_…로 되돌림, keyConfigured=false, 실거래 조�
 test('실거래 실행 중이면 저장·지우기 409 live_running, 정지 뒤 장부 보유면 200 + 경고, 키 바꾸면 무장 해제', async () => {
   const t = await boot({ env: { REMOTE_PIN: '' }, ledger: { 'KRW-BTC': 12345 } });
   try {
-    const imp = await t.local('POST', '/api/engine/import', { mode: 'live', settings2: defaultSettings2() });
+    const imp = await t.local('POST', '/api/engine/import', { mode: 'live', settings2: pairSettings() });
     assert.equal(imp.status, 200, imp.text);
     const s = await t.local('POST', '/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작' });
     assert.equal(s.status, 200, s.text);

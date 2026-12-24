@@ -25,41 +25,41 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=0.1.0">
+  <link rel="stylesheet" href="./style.css?v=0.3.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=0.1.0",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.1.0",
-    "./lib/bot.js": "./lib/bot.js?v=0.1.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=0.1.0",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=0.1.0",
-    "./lib/candles.js": "./lib/candles.js?v=0.1.0",
-    "./lib/indicators.js": "./lib/indicators.js?v=0.1.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=0.1.0",
-    "./lib/notify-format.js": "./lib/notify-format.js?v=0.1.0",
-    "./lib/slots.js": "./lib/slots.js?v=0.1.0",
-    "./lib/store.js": "./lib/store.js?v=0.1.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=0.1.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=0.1.0",
-    "./ui/board.js": "./ui/board.js?v=0.1.0",
-    "./ui/kakao-setup.js": "./ui/kakao-setup.js?v=0.1.0",
-    "./ui/keys.js": "./ui/keys.js?v=0.1.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=0.1.0",
-    "./ui/manual-buy.js": "./ui/manual-buy.js?v=0.1.0",
-    "./ui/market-picker.js": "./ui/market-picker.js?v=0.1.0",
-    "./ui/notify.js": "./ui/notify.js?v=0.1.0",
-    "./ui/points.js": "./ui/points.js?v=0.1.0",
-    "./ui/remote-access.js": "./ui/remote-access.js?v=0.1.0",
-    "./ui/remote.js": "./ui/remote.js?v=0.1.0",
-    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.1.0",
-    "./ui/slots.js": "./ui/slots.js?v=0.1.0",
-    "./ui/views.js": "./ui/views.js?v=0.1.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=0.3.0",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.3.0",
+    "./lib/bot.js": "./lib/bot.js?v=0.3.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=0.3.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=0.3.0",
+    "./lib/candles.js": "./lib/candles.js?v=0.3.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=0.3.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=0.3.0",
+    "./lib/notify-format.js": "./lib/notify-format.js?v=0.3.0",
+    "./lib/slots.js": "./lib/slots.js?v=0.3.0",
+    "./lib/store.js": "./lib/store.js?v=0.3.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=0.3.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=0.3.0",
+    "./ui/board.js": "./ui/board.js?v=0.3.0",
+    "./ui/kakao-setup.js": "./ui/kakao-setup.js?v=0.3.0",
+    "./ui/keys.js": "./ui/keys.js?v=0.3.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=0.3.0",
+    "./ui/manual-buy.js": "./ui/manual-buy.js?v=0.3.0",
+    "./ui/market-picker.js": "./ui/market-picker.js?v=0.3.0",
+    "./ui/notify.js": "./ui/notify.js?v=0.3.0",
+    "./ui/points.js": "./ui/points.js?v=0.3.0",
+    "./ui/remote-access.js": "./ui/remote-access.js?v=0.3.0",
+    "./ui/remote.js": "./ui/remote.js?v=0.3.0",
+    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.3.0",
+    "./ui/slots.js": "./ui/slots.js?v=0.3.0",
+    "./ui/views.js": "./ui/views.js?v=0.3.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=0.1.0"></script>
+  <script type="module" src="./main.js?v=0.3.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -324,7 +324,7 @@
             <label for="max-loss-pct">전체 손실 한도</label>
             <input class="input num-input short" id="max-loss-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="20" aria-describedby="max-loss-note"><span class="unit">% 손실 시 새 매수 멈춤</span>
           </div>
-          <p class="muted small" id="max-loss-note">모든 종목의 "쓸 돈"을 더한 금액에서 이만큼 잃으면(판 손익 + 지금 손익) 새 매수만 멈추고 알려요. 봇은 팔지 않고, 익절은 계속해요. 화면 위에서 직접 해제하면 다시 사요.</p>
+          <p class="muted small" id="max-loss-note">모든 종목의 "쓸 돈"을 더한 금액에서 이만큼 잃으면(판 손익 + 지금 손익) 새 매수만 멈추고 알려요. 익절과 이탈 매도는 계속해요. 화면 위에서 직접 해제하면 다시 사요.</p>
           <div class="toggle-row">
             <label class="check"><input type="checkbox" id="dl-on"> 하루 손실 한도</label>
             <input class="input num-input short" id="dl-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="5" aria-label="하루 손실 한도(%)"><span class="unit">% 손실 시 신규 매수 중단</span>
@@ -364,7 +364,7 @@
             <fieldset class="notify-opts">
               <legend class="sr-only">알림 설정</legend>
               <label class="check"><input type="checkbox" id="notify-on"> 알림 켜기</label>
-              <label class="check sub"><input type="checkbox" id="notify-trades" checked disabled> 이탈 신호·익절·회차 소진·직접 사고판 것(항상)</label>
+              <label class="check sub"><input type="checkbox" id="notify-trades" checked disabled> 이탈 매도·신호 해제·익절·회차 소진·직접 사고판 것(항상)</label>
               <label class="check sub"><input type="checkbox" id="notify-paper"> 모의투자도 보내기</label>
               <label class="check sub"><input type="checkbox" id="notify-alerts"> 봇 오류·신규 매수 중단도 보내기</label>
               <label class="check sub"><input type="checkbox" id="notify-daily"> 매일 아침 요약 보내기(오전 9시 10분쯤, 서버 실행일 때)</label>
@@ -409,7 +409,7 @@
             <p class="small notify-msg" id="notify-msg" role="status"></p>
             <p class="small muted notify-recent" id="notify-recent"></p>
           </div>
-          <p class="small muted">ⓘ 카카오톡 "나와의 채팅"으로 옵니다. 카카오 정책상 소리·푸시 알림은 울리지 않아요. 이탈 신호를 놓치지 않게 오전 9시 이후 한 번은 앱을 보세요. 15분마다 사는 것은 보내지 않아요.</p>
+          <p class="small muted">ⓘ 카카오톡 "나와의 채팅"으로 옵니다. 카카오 정책상 소리·푸시 알림은 울리지 않아요. 이탈 매도가 잘 됐는지 오전 9시 이후 한 번은 앱을 보세요. 15분마다 사는 것은 보내지 않아요.</p>
           <p class="small muted">ⓘ 알림 내용(종목·가격·수량·금액·손익·회차)이 카카오 서버를 거쳐 내 카톡에 저장됩니다. 설정 방법은 server 폴더 README의 ⑪을 보세요.</p>
         </div>
         </details>
@@ -499,7 +499,7 @@
           <p class="error small" id="market-error" role="alert"></p>
         </div>
         <p class="muted small" id="strategy-desc"></p>
-        <p class="no-stop small" id="no-stop-note"><strong>수익 보장 없음.</strong> 직접 팔지 않으면 손실을 막는 장치가 없어요. 이탈 신호가 떠도 봇은 팔지 않으니, 오전 9시가 지나면 하루 한 번 확인하세요.</p>
+        <p class="no-stop small" id="no-stop-note"><strong>수익 보장 없음.</strong> 이탈 신호가 오전 9시에 확정되면 손해여도 모두 팔아요. 그 전에 크게 떨어지면 손실이 그만큼 커지고, 정지 중이거나 봇이 꺼져 있으면 팔지 않아요.</p>
         <div class="params" id="params"></div>
         <p class="error small" id="param-error" role="alert"></p>
         <label class="check block"><input type="checkbox" id="reinvest-on"> 번 돈도 다시 투자</label>

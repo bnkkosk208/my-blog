@@ -16,6 +16,15 @@ export function oneSlotSettings() {
   return s;
 }
 
+/** v0.2.0까지의 기본 종목(BTC·ETH, 한도 25만 원)이 저장된 설정 */
+export function pairSettings() {
+  const s = defaultSettings2();
+  s.slots = [defaultSlot('s1', 'KRW-BTC'), defaultSlot('s2', 'KRW-ETH')];
+  for (const x of s.slots) x.params.infinite.budgetKrw = 250000;
+  s.nextSlotNo = 3;
+  return s;
+}
+
 /** 마감된 일봉 n개. up이면 마지막 종가가 평균보다 높다 */
 export function makeDays(now, { n = 100, up = true, price = 100000 } = {}) {
   const today = Math.floor(now / DAY) * DAY;
@@ -38,6 +47,7 @@ export function makeBars(now, { n = 20, price = 100000 } = {}) {
 /**
  * 모의 매니저 1개짜리 실험대. 기본: 100,000원을 10번 나눔(1회분 10,000원), 20일 평균 약 98,950원, 가격 100,000원
  * ctx.dayAt을 주면 일봉이 그때까지만 온다(새 일봉이 늦는 상황). ctx.close를 주면 15분봉 종가가 현재가와 다르다
+ * ctx.daysOf를 주면 일봉을 직접 만든다
  * ctx.up·ctx.close·ctx.now·ctx.prices를 바꾸고 tick()·bar()·nextDay()로 판단시킨다
  */
 export function bench({ slots, params = {}, account = {}, saved = null, broker = null, krw = 1000000, mode = 'paper', commit, now = T0, reinvest = false, getCaps } = {}) {
@@ -58,7 +68,7 @@ export function bench({ slots, params = {}, account = {}, saved = null, broker =
         ctx.requests += 1;
         ctx.units.add(unit);
         if (ctx.fail) throw ctx.fail;
-        return unit === 'days' ? withToday(makeDays(ctx.dayAt ?? ctx.now, { up: ctx.up }), ctx.noToday || ctx.dayAt != null) : makeBars(ctx.now, { price: ctx.close ?? ctx.prices[market] });
+        return unit === 'days' ? withToday((ctx.daysOf || makeDays)(ctx.dayAt ?? ctx.now, { up: ctx.up }), ctx.noToday || ctx.dayAt != null) : makeBars(ctx.now, { price: ctx.close ?? ctx.prices[market] });
       },
       getPrice: (x) => ctx.prices[x],
       load: () => structuredClone(ctx.saved),

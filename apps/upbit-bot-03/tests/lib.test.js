@@ -32,7 +32,7 @@ const test = (name, fn) => cases.push({ name, fn });
 test('전략: infinite 하나, 하루 봉과 15분봉만, 01·02호 전략은 evaluate에서 throw', () => {
   eq(Object.keys(STRATEGIES), ['infinite']);
   eq(DEFAULT_STRATEGY, 'infinite');
-  eq(STRATEGIES.infinite.defaults, { budgetKrw: 250000, splits: 40, takePct: 5, maDays: 20 });
+  eq(STRATEGIES.infinite.defaults, { budgetKrw: 500000, splits: 40, takePct: 5, maDays: 20 });
   eq(Object.keys(PARAM_SPECS), ['infinite']);
   eq([...strategyUnits('infinite')], ['days', 'minutes/15']);
   eq([...STRATEGY_UNITS], ['days', 'minutes/15']);

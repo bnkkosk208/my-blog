@@ -65,7 +65,7 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
       pnlPctOfBudget: budget > 0 ? num(((realized + unrealized) / budget) * 100, 2) : null,
       maxDrawdown: num(account.perf?.maxDrawdown || 0),
       maxLossPct,
-      stoppedByMaxLoss: !!account.guard?.tripped // 새 매수만 멈춤(팔지 않음)
+      stoppedByMaxLoss: !!account.guard?.tripped // 새 매수만 멈춤(익절·이탈 매도는 계속)
     },
     markets: rows,
     tradeDays: TRADE_DAYS,

@@ -1,7 +1,7 @@
 // 엔트리(v2 · 여러 종목): 상태 초기화, 슬롯·매니저 연결, 이벤트 바인딩
 import { createStore, tokenStore } from './lib/store.js';
 import { createPublicClient, createPriceFeed, normalizeMarkets, ORIGIN_INTERVAL_MS, candleKey } from './lib/upbit-public.js';
-import { STRATEGIES, PARAM_SPECS, TREND_UNIT, BAR_UNIT, STRATEGY_UNITS, strategyUnits, unitOrderKrw, evaluate, cycleView, validateParams, reinvestGain } from './lib/strategies.js';
+import { STRATEGIES, PARAM_SPECS, TREND_UNIT, BAR_UNIT, STRATEGY_UNITS, strategyUnits, unitOrderKrw, evaluate, cycleView, validateParams, reinvestGain, SIGNAL_BUY_MSG } from './lib/strategies.js';
 import { runBacktest } from './lib/backtest.js';
 import { CANDLE_UNITS, confirmedOnly, formatKst } from './lib/candles.js';
 import { liveRsi } from './lib/indicators.js';
@@ -15,7 +15,7 @@ import {
   activeParams
 } from './lib/slots.js';
 import * as V from './ui/views.js';
-import { tradePoints, nearestPoint, prevDayClose, signalText, kstWhen, cardView, rsiView, startSellWarning, pctCommaError } from './ui/points.js';
+import { tradePoints, nearestPoint, prevDayClose, signalText, cardView, rsiView, startSellWarning, pctCommaError } from './ui/points.js';
 import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, budgetLeft, minPositive } from './ui/manual-buy.js';
 import { renderBoard, renderAccountSummary, holdingView, cardActionsView, acctDiffView, barRunView } from './ui/slots.js';
 import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote, initSheetKeyboard, alignMarketSearch } from './ui/slot-dialog.js';
@@ -28,11 +28,11 @@ import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 import { createKakaoSetup } from './ui/kakao-setup.js';
 
-export const APP_VERSION = '0.1.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '0.3.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
-  '앱에 포함된 무한매수 전략과 백테스트 결과는 과거 데이터에 기반한 것으로 미래 수익을 보장하지 않습니다. 봇은 이탈 신호가 떠도 팔지 않으므로, 직접 팔지 않으면 손실을 막아 주는 장치가 없습니다. RSI 지수는 참고용 표시일 뿐 매수·매도 신호가 아닙니다.',
+  '앱에 포함된 무한매수 전략과 백테스트 결과는 과거 데이터에 기반한 것으로 미래 수익을 보장하지 않습니다. 봇은 하루 봉이 20일 평균 아래로 마감하면(오전 9시) 손해여도 모두 팝니다. 그 전에 크게 떨어지면 손실이 그만큼 커지고, 봇이 꺼져 있거나 정지 중이면 팔지 않습니다. RSI 지수는 참고용 표시일 뿐 매수·매도 신호가 아닙니다.',
   '실거래 모드에서 발생하는 모든 주문과 그 결과(손실, 수수료, 프로그램 오류·네트워크 장애·거래소 장애로 인한 손해 포함)에 대한 책임은 전적으로 사용자에게 있습니다.',
   '이 프로그램은 각 사용자가 자기 PC에 직접 설치해 본인 계좌·본인 API 키로 쓰는 도구입니다. 모든 거래는 본인 판단이며 책임도 본인에게 있습니다. 배포자는 사용자의 API 키·자산에 접근하지 않으며, 투자 손실이나 키 관리 소홀로 생긴 손해에 책임지지 않습니다.',
   'API 키는 본인 PC의 server/.env에만 보관하고, 출금 권한을 절대 부여하지 마십시오. 유출이 의심되면 즉시 업비트에서 키를 삭제하십시오.',
@@ -503,7 +503,8 @@ function slotView(slot) {
   const r = slotResult(slot);
   const valid = validateParams(slot.strategyId, slot.params[slot.strategyId]).ok;
   return cycleView({
-    signal: r?.signal || st?.signal || null,
+    // 실행 중이면 엔진 상태가 가장 새 값이다(판 뒤·매도 실패 표시 포함)
+    signal: (e?.running && st?.signal) || r?.signal || st?.signal || null,
     ready: !!r?.indicators?.ready,
     price: app.prices[slot.market],
     now: Date.now(),
@@ -567,7 +568,7 @@ function renderIndicators() {
   const i = slotView(slot);
   const pos = e?.state.position || null;
   const parts = [];
-  if (i.ma > 0) parts.push(`${signalText(i, { maDays: slot.params[slot.strategyId].maDays, held: !!pos })} (평균 ${V.fmtPrice(i.ma)} · 어제 종가 ${V.fmtPrice(i.dayClose)})`);
+  if (i.ma > 0) parts.push(`${signalText(i, { maDays: slot.params[slot.strategyId].maDays, held: !!pos, running: !!e?.running })} (평균 ${V.fmtPrice(i.ma)} · 어제 종가 ${V.fmtPrice(i.dayClose)})`);
   parts.push(`${i.cycleNo}번째 사이클 ${i.round}/${i.splits}회 · 쓴 돈 ${V.fmtKrw(i.spent)} · 남은 돈 ${V.fmtKrw(i.left)}`);
   if (pos) parts.push(`평균 매입가 ${V.fmtPrice(i.avgPrice)} · 익절가 ${V.fmtPrice(i.takeLine)}`);
   parts.push(e?.state.buyBlock || (e?.running ? r.reason : '정지 중'));
@@ -1346,7 +1347,7 @@ function wireManager(m) {
   });
 }
 
-// 전체 손실 한도에 닿아 새 매수를 멈춘 기록. 사용자가 해제할 때까지 남는다(익절은 계속)
+// 전체 손실 한도에 닿아 새 매수를 멈춘 기록. 사용자가 해제할 때까지 남는다(익절·이탈 매도는 계속)
 function guardTripped() {
   return (manager?.data?.account || manager?.account)?.guard?.tripped || null;
 }
@@ -1371,7 +1372,7 @@ function renderGuardBanner() {
   $('guard-actions').hidden = !t;
   if (!t) return;
   $('guard-sell-btn').disabled = $('guard-release-btn').disabled = !!lockReason();
-  V.setText($('guard-text'), `${t.reason}에 닿아 새 매수를 멈췄어요(${formatKst(t.at, 'datetime')}). 봇은 팔지 않고, 익절은 계속해요. 해제할 때까지 새로 사지 않아요.`);
+  V.setText($('guard-text'), `${t.reason}에 닿아 새 매수를 멈췄어요(${formatKst(t.at, 'datetime')}). 익절과 이탈 매도는 계속해요. 해제할 때까지 새로 사지 않아요.`);
 }
 
 const DISCARD_WHY = '브라우저가 메모리를 아끼려고 이 탭을 정리해서 봇이 멈췄어요(그 사이 매매 없음). ';
@@ -1400,7 +1401,10 @@ function modeLine() {
   return `모드: ${app.mode === 'live' ? `실거래${monitor.state.dryRun ? ' (서버 DRY-RUN)' : ' — 실제 주문'}` : '모의투자'} · 하루 주문 ${settings.account.dailyMaxOrders}회(전 종목 합산) · 전체 손실 한도 ${settings.account.maxLossPct}%(닿으면 새 매수만 멈춤)`;
 }
 
-/** 시작하자마자 주문이 나가는지: 보유 중이고 이미 익절가를 넘었으면 바로 매도 */
+/** 시작 전에 알리는 이탈 매도 규칙 */
+const EXIT_LINE = '이탈 신호가 오전 9시에 확정되면 손해여도 모두 팔아요. 신호가 풀리면 다시 사요.';
+
+/** 시작하자마자 주문이 나가는지: 보유 중이고 이미 익절가를 넘었거나 이탈 신호면 바로 매도 */
 function startWarning(slot) {
   const position = engineOf(slot.id)?.state.position || null;
   const result = previewResult(slot);
@@ -1434,7 +1438,7 @@ async function startSlot(id, { onConfirmed = null } = {}) {
     await confirmDialog('종목 시작', [`시작할 수 없어요: ${over}`], { cancel: false });
     return;
   }
-  const lines = [slotSummaryLine(slot), modeLine()];
+  const lines = [slotSummaryLine(slot), EXIT_LINE, modeLine()];
   if (marketInfo(slot.market).warning) lines.unshift('⚠ 이 마켓은 투자 유의 종목입니다.');
   if (!app.prices[slot.market]) lines.push('아직 현재가를 받지 못했습니다. 가격이 들어오면 판정합니다.');
   const sellWarn = startWarning(slot);
@@ -1506,7 +1510,7 @@ async function startAllAction() {
     const w = startWarning(s);
     if (w) lines.push(`${slotName(s)}: ${w}`);
   }
-  lines.push(modeLine());
+  lines.push(EXIT_LINE, modeLine());
   if (disallowed.length) lines.push(`⚠ 서버 미허용(시작 안 함): ${disallowed.map((s) => s.market).join(', ')} — server/.env의 ALLOWED_MARKETS에 추가 후 서버 재시작`);
   if (invalid.length) lines.push(`⚠ 설정 오류(시작 안 함): ${invalid.map(slotName).join(', ')}`);
   for (const s of over) lines.push(`⚠ ${slotName(s)}(시작 안 함): ${limitError(s)}`);
@@ -1535,7 +1539,7 @@ async function resumeAction() {
     const w = startWarning(s);
     if (w) lines.push(`${slotName(s)}: ${w}`);
   }
-  lines.push(modeLine());
+  lines.push(EXIT_LINE, modeLine());
   if (app.mode === 'live') lines.push('실제 자산으로 주문이 나갈 수 있습니다. 재개할까요?');
   const yes = await confirmDialog('실행 재개', lines, { okLabel: '재개', danger: app.mode === 'live' });
   if (!yes) return;
@@ -1617,6 +1621,7 @@ function initSlotDialog() {
 function buyAvailability(slot) {
   if (!manager || !slot?.market) return { ok: false, reason: '마켓 없음', quiet: true };
   if (lockReason()) return { ok: false, reason: lockReason() };
+  if (slotView(slot).signal === 'on') return { ok: false, reason: SIGNAL_BUY_MSG };
   if (!(app.prices[slot.market] > 0)) return { ok: false, reason: '현재가 대기' };
   const e = engineOf(slot.id);
   if (manager.limits.halted || (e?.running && e.state.exitOnly)) return { ok: false, reason: '오늘 계좌 한도로 신규 매수 중단' };
@@ -1670,7 +1675,7 @@ function buyModel(slot, openedWithPos) {
     defaultKrw: defaultBuyKrw({ params, position: pos, maxOrderKrw, feeRate }),
     limitCheck,
     limitsText,
-    strategyNote: `${view.signal === 'on' ? '⚠ 이탈 신호 중이에요. ' : ''}${running ? '봇 실행 중' : '봇을 시작하면'}: 평균 매입가보다 ${params.takePct}% 오르면 모두 팔아요. 이탈 신호가 떠도 봇은 팔지 않아요.`,
+    strategyNote: `${view.signal === 'on' ? `⚠ ${SIGNAL_BUY_MSG}. ` : ''}${running ? '봇 실행 중' : '봇을 시작하면'}: 평균 매입가보다 ${params.takePct}% 오르면 모두 팔아요. 이탈 신호가 오전 9시에 확정되면 손해여도 모두 팔아요.`,
     showStartAfter: !running,
     startAfterBlocked,
     live,
@@ -1700,22 +1705,11 @@ async function openBuy(id) {
   });
 }
 
-/** 이탈 신호 중 직접 매수: 막지 않고 한 번 더 묻는다 */
-function confirmSignalBuy(slot, krw) {
-  const i = slotView(slot);
-  return confirmDialog('이탈 신호 중이에요', [
-    `${slotName(slot)} 종목은 ${i.signalSince ? `${kstWhen(i.signalSince)}부터 ` : ''}이탈 신호 중이라 봇은 새로 사지 않고 있어요.`,
-    `그래도 ${V.fmtKrw(krw)}어치를 살까요? 더 떨어져도 봇은 팔지 않아요.`
-  ], { okLabel: '그래도 매수', danger: true });
-}
-
 async function submitBuy(slot, expectAdd, { krw, startAfter, progress = () => {} }) {
   app.buying = true;
   updateButtons();
   scheduleRows();
   try {
-    let ackSignal = slotView(slot).signal === 'on';
-    if (ackSignal && !(await confirmSignalBuy(slot, krw))) return { ok: false, error: '매수를 취소했습니다' };
     if (!(await ensureArmed())) return { ok: false, error: '실거래 진입 확인을 취소했습니다' };
     const name = slotName(slot);
     // (Review) 체결 뒤 봇 시작은 캔들 요청을 기다린다 — 브라우저 실행은 Origin 한도(10초 1회) 줄에서 10~20초 걸릴 수 있어 "주문 중…"에 멈춘 것처럼 보였다
@@ -1723,14 +1717,8 @@ async function submitBuy(slot, expectAdd, { krw, startAfter, progress = () => {}
       progress('체결 · 봇 시작 중…');
       $('start-progress').textContent = `${name} ${expectAdd ? '추가 매수' : '매수'} 체결 · 봇 시작 중(시세 요청 순서를 기다리는 중 — 브라우저 실행은 10~20초 걸릴 수 있어요)`;
     };
-    const send = () => manager.manualBuy(slot.id, { krw, expectAdd, expectNew: !expectAdd, startAfter, ackSignal, onFilled });
-    let r = await send();
-    // 화면에 아직 안 보이던 신호가 그 사이 확정됐으면 봇이 되묻는다
-    if (!r.ok && r.needAck && !ackSignal) {
-      if (!(await confirmSignalBuy(slot, krw))) return { ok: false, error: '매수를 취소했습니다' };
-      ackSignal = true;
-      r = await send();
-    }
+    const send = () => manager.manualBuy(slot.id, { krw, expectAdd, expectNew: !expectAdd, startAfter, onFilled });
+    const r = await send();
     if (!r.ok) return r;
     const parts = [`${name} ${expectAdd ? '추가 매수' : '매수'} 체결`];
     if (r.started) parts.push('봇 시작');

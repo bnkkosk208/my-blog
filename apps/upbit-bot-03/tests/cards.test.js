@@ -109,7 +109,7 @@ test('cards-7 (Review) 카드 매도 뒤 숨은 매도 버튼 대신 같은 카�
 const NOW = Date.UTC(2026, 11, 24, 5, 5);
 const NINE = Date.UTC(2026, 11, 24);
 const P = { budgetKrw: 250000, splits: 40, takePct: 5, maDays: 20 };
-const sigOf = (on) => ({ on, since: NINE - 86400000, day: NINE - 86400000, ma: 100000000, close: on ? 98000000 : 103000000, maDays: 20 });
+const sigOf = (on, o = {}) => ({ on, since: NINE, day: NINE - 86400000, ma: 100000000, close: on ? 98000000 : 103000000, maDays: 20, ...o });
 const posOf = (rounds, avgPrice = 100000000) => ({ market: 'KRW-BTC', qty: (rounds * 6250) / 1.0005 / avgPrice, avgPrice, cost: rounds * 6250, buys: rounds });
 function card({ on = false, price = 103100000, rounds = 0, no = 3, ready = true, signal = sigOf(on), params = P, ...o } = {}) {
   const position = rounds ? posOf(rounds) : null;
@@ -130,17 +130,16 @@ test('상태표 2 이탈 주의', () => {
   assert.deepEqual([v.tone, v.sig, v.round, v.next, v.alarm], ['warn', '이탈 주의 · 지금 20일 평균 아래예요(오전 9시에 확정)', 12, '평균 위로 올라오면 다시 사요', false]);
 });
 
-test('상태표 3 이탈 신호, 보유: 빨간 테두리·강조, 봇은 팔지 않는다는 안내', () => {
+test('상태표 3 이탈 신호, 보유: 모두 파는 중(강조 없음)', () => {
   const v = card({ on: true, rounds: 12, price: 97100000 });
-  assert.deepEqual([v.tone, v.alarm, v.sig], ['bad', true, '⚠ 이탈 신호 · 12/23 오전 9시부터']);
-  assert.deepEqual(v.sub, ['20일 평균 100,000,000원 (지금 −2.9%)', '봇은 팔지 않아요. 팔려면 [매도]를 누르세요.']);
+  assert.deepEqual([v.tone, v.alarm, v.sig, v.sub], ['bad', false, '⚠ 이탈 신호 · 모두 파는 중', ['20일 평균 100,000,000원 (지금 −2.9%)']]);
   assert.deepEqual([v.round, v.next], [12, '쉬는 중(이탈 신호)']);
   assert.match(v.aria, /3번째 사이클, ⚠ 이탈 신호.*12\/40회, 쉬는 중/);
 });
 
 test('상태표 4 이탈 신호인데 현재가는 평균 위', () => {
   const v = card({ on: true, rounds: 12, price: 101000000 });
-  assert.deepEqual([v.tone, v.alarm, v.next], ['bad', true, '쉬는 중(이탈 신호)']);
+  assert.deepEqual([v.tone, v.alarm, v.next], ['bad', false, '쉬는 중(이탈 신호)']);
   assert.ok(v.sub.includes('오늘 이대로 마감하면 풀려요'));
   assert.ok(!card({ on: true, rounds: 12, price: 100000000 }).sub.includes('오늘 이대로 마감하면 풀려요'), '평균과 같으면 풀리지 않는다');
 });
@@ -148,11 +147,26 @@ test('상태표 4 이탈 신호인데 현재가는 평균 위', () => {
 test('상태표 5 이탈 신호, 미보유', () => {
   const v = card({ on: true, price: 97000000 });
   assert.deepEqual([v.tone, v.alarm, v.sig, v.round, v.splits, v.next], ['wait', false, '이탈 신호 · 기다리는 중', 0, 40, '신호가 풀리면 시작해요']);
-  assert.ok(!v.sub.some((t) => t.includes('[매도]')), '팔 것이 없으면 매도 안내도 없다');
+  assert.ok(!v.sub.some((t) => /팔/.test(t)), '봇이 판 것이 아니면 팔았다고 하지 않는다');
+});
+
+test('이탈 매도를 마친 카드: 기다리는 중과 신호가 뜬 시각', () => {
+  const v = card({ signal: sigOf(true, { sold: true }), price: 97000000, no: 4 });
+  assert.deepEqual([v.tone, v.alarm, v.sig, v.sub[0], v.next], ['wait', false, '이탈 신호 · 기다리는 중', '12/24 오전 9시에 신호가 떠서 모두 팔았어요', '신호가 풀리면 시작해요']);
+  assert.ok(!card({ signal: sigOf(false, { sold: true }) }).sub.some((t) => /팔/.test(t)));
+});
+
+test('이탈 신호인데 못 파는 때: 실패와 정지만 [매도]를 강조한다', () => {
+  const at = (o, s = {}) => { const v = card({ signal: sigOf(true, s), rounds: 12, price: 97000000, ...o }); return [v.sig, v.alarm]; };
+  assert.deepEqual(at({}, { exitFail: true }), ['⚠ 이탈 매도에 실패했어요 · 다시 시도해요', true]);
+  assert.deepEqual(at({ running: false }, { exitFail: true }), ['⚠ 이탈 신호 · 정지 중이라 자동으로 팔지 않아요', true]);
+  assert.deepEqual(at({ price: 4000000, rounds: 1 }), ['⚠ 이탈 신호 · 보유분이 5,000원보다 작아 아직 못 팔아요', false]);
+  assert.deepEqual(at({ ready: false }), ['⚠ 이탈 신호 · 새 하루 봉을 확인하는 중', false]);
 });
 
 test('상태표 6 다 삼: 신호 줄은 그대로, 더 사지 않는다', () => {
-  for (const [o, sig] of [[{}, /평균 위/], [{ price: 99000000 }, /이탈 주의/], [{ on: true, price: 97000000 }, /⚠ 이탈 신호/]]) {
+  assert.equal(card({ rounds: 40, on: true, price: 97000000 }).next, '쉬는 중(이탈 신호)');
+  for (const [o, sig] of [[{}, /평균 위/], [{ price: 99000000 }, /이탈 주의/]]) {
     const v = card({ rounds: 40, ...o });
     assert.deepEqual([v.round, v.splits, v.left, v.next], [40, 40, 0, '익절 대기 · 더 사지 않아요']);
     assert.match(v.sig, sig);
@@ -175,7 +189,7 @@ test('상태표 8 손실 한도 닿음: 신호 줄 위에 알리고 회차는 �
 test('상태표 9 정지, 보유: 신호는 계속 보인다', () => {
   const v = card({ on: true, rounds: 12, price: 97000000, running: false });
   assert.deepEqual([v.alarm, v.next], [true, '정지 중 · 익절도 하지 않아요']);
-  assert.match(v.sig, /⚠ 이탈 신호/);
+  assert.equal(v.sig, '⚠ 이탈 신호 · 정지 중이라 자동으로 팔지 않아요');
   assert.equal(card({ rounds: 40, running: false }).next, '정지 중 · 익절도 하지 않아요', '다 산 뒤 정지해도 익절 대기라고 하지 않는다');
   assert.equal(card({ running: false }).next, '정지 중 · ▶를 누르면 시작해요');
 });
@@ -218,11 +232,11 @@ test('kstWhen: 오전·오후·분', () => {
   assert.equal(kstWhen(Date.UTC(2026, 11, 24, 15)), '12/25 오전 12시');
 });
 
-test('설정 창: 수익 보장 없음과 손실을 막는 장치가 없다는 경고가 접히지 않은 채 보인다', () => {
+test('설정 창: 수익 보장 없음과 손해여도 모두 판다는 안내가 접히지 않은 채 보인다', () => {
   const dlg = html.slice(html.indexOf('<dialog id="slot-dialog"'));
   const at = dlg.indexOf('id="no-stop-note"');
   assert.ok(at > 0 && at < dlg.indexOf('<details'));
   const text = dlg.slice(at, dlg.indexOf('</p>', at));
   assert.match(text, /수익 보장 없음/);
-  assert.match(text, /직접 팔지 않으면 손실을 막는 장치가 없어요/);
+  assert.match(text, /오전 9시에 확정되면 손해여도 모두 팔아요/);
 });

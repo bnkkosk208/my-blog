@@ -1,7 +1,7 @@
 // 종목 카드의 글자(이탈 신호·회차·다음 매수)와 익절가. 전략 함수가 준 값만 보여 준다
 // DOM·전역 상태·네트워크 없음
 import { dayStartUtc, formatKst } from '../lib/candles.js';
-import { POOR_MSG } from '../lib/strategies.js';
+import { POOR_MSG, TOO_SMALL_MSG } from '../lib/strategies.js';
 import { fmtPrice } from './views.js';
 
 // 상태 줄용 등락률(예: −3.2%)
@@ -20,7 +20,7 @@ export function prevDayClose(candles, now) {
 }
 
 /**
- * 지금 상황에서 닿으면 주문이 나가는 가격선: 보유 중의 익절가뿐이다
+ * 지금 상황에서 닿으면 주문이 나가는 가격선: 보유 중의 익절가뿐이다(이탈 매도는 가격이 아니라 오전 9시 마감으로 정한다)
  * @param {{ result, position }} o result: evaluate 결과
  * @returns {Array<{kind:'buy'|'sell-up'|'sell-down', label, price}>}
  */
@@ -39,8 +39,14 @@ export function kstWhen(ms) {
 const won = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
 
 /** 이탈 신호·이탈 주의·평균 위 한 줄(cycleView 값) */
-export function signalText(i = {}, { maDays = 20, held = true } = {}) {
-  if (i.signal === 'on') return held ? `⚠ 이탈 신호 · ${kstWhen(i.signalSince)}부터` : '이탈 신호 · 기다리는 중';
+export function signalText(i = {}, { maDays = 20, held = true, running = true } = {}) {
+  if (i.signal === 'on') {
+    if (!held) return '이탈 신호 · 기다리는 중';
+    if (!running) return '⚠ 이탈 신호 · 정지 중이라 자동으로 팔지 않아요';
+    if (i.tooSmall) return `⚠ 이탈 신호 · ${TOO_SMALL_MSG}`;
+    if (i.exitFail) return '⚠ 이탈 매도에 실패했어요 · 다시 시도해요';
+    return i.ready ? '⚠ 이탈 신호 · 모두 파는 중' : '⚠ 이탈 신호 · 새 하루 봉을 확인하는 중';
+  }
   if (!i.ready || !i.signal) return `${maDays}일 평균을 확인하는 중`;
   if (i.signal === 'caution') return `이탈 주의 · 지금 ${maDays}일 평균 아래예요(오전 9시에 확정)`;
   return `✓ ${maDays}일 평균 위${Number.isFinite(i.maGap) ? ` · ${fmtGapPct(i.maGap)}` : ''}`;
@@ -49,7 +55,7 @@ export function signalText(i = {}, { maDays = 20, held = true } = {}) {
 /** 다음 매수 줄: 때가 되면 살 시각과 금액, 아니면 사지 않는 까닭 */
 function nextText(i, { held, running, halted, exitOnly, buyBlock }) {
   if (!running) return held ? '정지 중 · 익절도 하지 않아요' : '정지 중 · ▶를 누르면 시작해요';
-  if (i.done) return '익절 대기 · 더 사지 않아요';
+  if (i.done && i.signal !== 'on') return '익절 대기 · 더 사지 않아요';
   if (halted) return '쉬는 중(손실 한도)';
   if (buyBlock) return '쉬는 중(확인 필요)';
   if (i.signal === 'on') return held ? '쉬는 중(이탈 신호)' : '신호가 풀리면 시작해요';
@@ -65,20 +71,19 @@ function nextText(i, { held, running, halted, exitOnly, buyBlock }) {
  * @param {{ view:object, maDays:number, held:boolean, running:boolean, empty?:boolean, halted?:boolean, exitOnly?:boolean, buyBlock?:string, error?:string }} o
  *   view: cycleView 결과(지금 보유분으로 계산한 것) / empty: 봉을 받았지만 평균을 낼 만큼 없음 / halted: 전체 손실 한도에 닿음
  * @returns {{ tone:'ok'|'warn'|'bad'|'wait', alarm:boolean, notes:Array<{cls,text}>, sig:string, sub:string[], cycle:string, round, splits, next:string, spent, left, avgPrice, takeLine, takeGapText, aria:string }}
- *   alarm: 이탈 신호이고 팔 것이 있음 → 빨간 테두리와 강조된 [매도]
+ *   alarm: 이탈 신호인데 봇이 못 팔고 있음(정지 중이거나 매도 실패) → 빨간 테두리와 강조된 [매도]
  */
 export function cardView({ view: i, maDays = 20, held = false, running = false, empty = false, halted = false, exitOnly = false, buyBlock = '', error = '' }) {
   const on = i.signal === 'on';
   const known = on || (i.ready && !!i.signal);
   const tone = on ? (held ? 'bad' : 'wait') : !known ? 'wait' : i.signal === 'caution' ? 'warn' : 'ok';
-  const sig = !known && empty ? `봉이 모자라 ${maDays}일 평균을 낼 수 없어요` : signalText(i, { maDays, held });
-  const sub = [];
+  const sig = !known && empty ? `봉이 모자라 ${maDays}일 평균을 낼 수 없어요` : signalText(i, { maDays, held, running });
+  const sub = !held && i.sold ? [`${kstWhen(i.signalSince)}에 신호가 떠서 모두 팔았어요`] : [];
   if (known && i.ma > 0) {
     const gap = Number.isFinite(i.maGap) && i.signal !== 'off' ? ` (지금 ${fmtGapPct(i.maGap)})` : '';
     sub.push(`${maDays}일 평균 ${fmtPrice(i.ma)}원${gap}`);
   }
   if (on && i.releasing) sub.push('오늘 이대로 마감하면 풀려요');
-  if (on && held) sub.push('봇은 팔지 않아요. 팔려면 [매도]를 누르세요.');
   const notes = [];
   if (halted) notes.push({ cls: 'bad', text: '손실 한도 도달 · 새 매수 멈춤' });
   if (error && !running) notes.push({ cls: 'bad', text: `오류 · ${error}` });
@@ -89,7 +94,7 @@ export function cardView({ view: i, maDays = 20, held = false, running = false, 
   const cycle = `${i.cycleNo}번째 사이클`;
   return {
     tone,
-    alarm: on && held,
+    alarm: on && held && !i.tooSmall && (!running || i.exitFail),
     notes,
     sig,
     sub,

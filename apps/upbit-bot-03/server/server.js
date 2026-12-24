@@ -13,7 +13,7 @@ import { createEngineHost, remoteGate } from './engine-host.js';
 import { SWITCH_PHRASE, PENDING_RECENT_MS, hashAccessKey, newEpoch, dataFiles, createAccount, readMarker, writeMarker, removeMarker, wipeCopies, verifyWiped, finishAccountSwitch } from './account-switch.js';
 import { createRemoteAuth, hashPin, weakPin, PIN_RE, deviceCookie, clearDeviceCookie, cleanDeviceName } from './devices.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.3.0';
 // /health로 01호와 구분한다
 export const APP_ID = 'upbit-bot-03';
 // v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속) · v2.8 remote: 휴대폰·외부에서 접속(Tailscale serve)
@@ -199,7 +199,7 @@ export function loadConfig(env, { processEnv = process.env } = {}) {
     // 종목 하나에 묶일 수 있는 돈(수수료 포함). 화면 설정과 별개로 서버가 막는다
     maxMarketKrw: Number(env.MAX_MARKET_KRW) || 500000,
     dailyMaxOrders: Number(env.DAILY_MAX_ORDERS) || 200,
-    allowedMarkets: String(env.ALLOWED_MARKETS || 'KRW-BTC').split(',').map((s) => s.trim()).filter(Boolean),
+    allowedMarkets: String(env.ALLOWED_MARKETS || 'KRW-ETH').split(',').map((s) => s.trim()).filter(Boolean),
     localToken: env.LOCAL_TOKEN || crypto.randomBytes(24).toString('base64url'),
     pagesOrigin: parsePagesOrigin(env.ALLOWED_PAGES_ORIGIN),
     // v2.4 카카오톡 매매 알림(선택)
@@ -420,7 +420,9 @@ export function createApp(config, {
 
   function validateOrder(b) {
     if (!b || typeof b !== 'object') return '바디가 올바르지 않습니다';
-    if (!MARKET_RE.test(String(b.market)) || !config.allowedMarkets.includes(b.market)) return ['market_not_allowed', '허용되지 않은 마켓입니다'];
+    // 허용 마켓에서 뺀 뒤에도 봇이 산 것은 팔 수 있어야 한다(수량은 아래에서 장부로 막는다)
+    const mine = () => b.side === 'ask' && (ledger.get(config.dryRun ? 'dry' : 'live', b.market) !== 0 || ledger.pendingList().some((p) => p.market === b.market));
+    if (!MARKET_RE.test(String(b.market)) || !(config.allowedMarkets.includes(b.market) || mine())) return ['market_not_allowed', '허용되지 않은 마켓입니다'];
     if (typeof b.identifier !== 'string' || !IDENT_RE.test(b.identifier)) return 'identifier 형식 오류';
     if (identifiers.has(b.identifier)) return ['duplicate_identifier', '이미 처리한 identifier입니다'];
     if (b.side === 'bid') {

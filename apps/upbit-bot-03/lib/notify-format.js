@@ -128,8 +128,8 @@ export function formatTradeText(entry, { modeLabel, korean = '', max = NOTIFY_MA
 const pct1 = (r) => pct(r, 1);
 
 /**
- * 이탈 신호 발생·해제, 익절, 회차 소진 알림 문구(bot.js notice). 모르는 종류면 ''
- * @param {object} e 로그 항목 { notice, market, cycle, round, splits, ma, maDays, close, held, pnl, pnlPct, halted, at }
+ * 이탈 신호 해제, 이탈 매도와 그 실패, 익절, 회차 소진 알림 문구(bot.js notice). 보내지 않는 종류('signal-on': 매도 결과만 보낸다)와 모르는 종류면 ''
+ * @param {object} e 로그 항목 { notice, market, cycle, round, splits, ma, maDays, close, day, held, pnl, pnlPct, halted, at }
  */
 export function formatNoticeText(e, { modeLabel, korean = '', max = NOTIFY_MAX_CHARS } = {}) {
   const label = modeLabel || modeLabelOf(e);
@@ -138,8 +138,9 @@ export function formatNoticeText(e, { modeLabel, korean = '', max = NOTIFY_MAX_C
   const levels = `종가 ${price(e.close)} · ${e.maDays}일 평균 ${price(e.ma)}`;
   const mine = e.held ? `${round}${Number.isFinite(e.pnlPct) ? ` · 손익 ${pct1(e.pnlPct)}` : ''}` : '보유 없음';
   const body = {
-    'signal-on': () => [`⚠ 이탈 신호 · ${who}`, levels, mine, e.held ? '봇은 팔지 않아요. 앱에서 확인하세요' : '신호가 풀릴 때까지 새로 사지 않아요'],
     'signal-off': () => [`이탈 신호 해제 · ${who}`, levels, mine, e.halted ? '손실 한도에 닿아 새 매수는 아직 멈춰 있어요' : e.held && e.round >= e.splits ? '다 산 상태라 익절을 기다려요' : '다시 사기 시작해요'],
+    exit: () => [`이탈 매도 · ${who}`, `${signedKrw(Math.round(e.pnl))}(${pct1(e.pnlPct)}) · ${e.cycle}번째 사이클 끝`, e.halted ? '손실 한도에 닿아 새 매수는 멈춰 있어요' : '평균 위로 돌아오면 다시 사요'],
+    'exit-fail': () => [`⚠ 이탈 매도 실패 · ${who}`, `손익 ${pct1(e.pnlPct)}`, '다시 시도하고 있어요. 앱에서 확인하세요'],
     'take-profit': () => [`익절 · ${who}`, `${signedKrw(Math.round(e.pnl))}(${pct1(e.pnlPct)}) · ${e.cycle}번째 사이클 끝`],
     'splits-done': () => [`${round} 다 샀어요 · ${who}`, '익절 대기 · 더 사지 않아요']
   }[e.notice];
@@ -148,7 +149,7 @@ export function formatNoticeText(e, { modeLabel, korean = '', max = NOTIFY_MAX_C
   return joinWithin([`${label} ${title}`, ...rest, kstStamp(e.at || Date.now())], -1, max);
 }
 
-/** 신호는 하루 봉마다 하나, 익절·회차 소진은 사이클마다 하나 */
+/** 신호는 종류별로 하루 봉마다 하나, 익절·회차 소진은 사이클마다 하나 */
 export function noticeId(e) {
   const key = String(e.notice).startsWith('signal') ? e.day : `${e.cycle}:${Math.round(e.at || 0)}`;
   return [e.mode || 'x', e.slotId || '', e.market || '', e.notice, key].join(':').replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 100);
@@ -159,7 +160,7 @@ export function formatAlertText(entry, { modeLabel, korean = '', kind = 'error',
   const label = modeLabel || modeLabelOf(entry);
   const msg = String(entry.msg || entry.reason || '');
   if (kind === 'halt' || kind === 'haltAll') {
-    return joinWithin([`${label} ${kind === 'halt' ? '⏸ 신규 매수 중단' : '⛔ 새 매수를 멈췄어요 · 봇은 팔지 않아요'} · ${[...msg].slice(0, 120).join('')}`, kstStamp(entry.at || Date.now())], -1, max);
+    return joinWithin([`${label} ${kind === 'halt' ? '⏸ 신규 매수 중단' : '⛔ 새 매수를 멈췄어요 · 익절과 이탈 매도는 계속해요'} · ${[...msg].slice(0, 120).join('')}`, kstStamp(entry.at || Date.now())], -1, max);
   }
   const who = assetLabel(entry.market, korean);
   return joinWithin([

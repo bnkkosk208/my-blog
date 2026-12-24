@@ -57,20 +57,20 @@ test('손 계산 2: 수수료 0.05%·체결 차이 0.05%를 넣은 한 번의 �
   near(r.trades[0].pnlPct, 0.0484, 0.0002); // 수수료와 체결 차이를 빼면 약 4.8%
 });
 
-test('이탈 신호: 떠도 팔지 않고 새 매수만 쉬며, 풀리면 다시 산다. 신호 중에도 익절한다', () => {
+test('이탈 신호: 오전 9시 봉의 시작 값에 손해여도 모두 팔고, 풀리면 새 사이클로 다시 산다', () => {
   // 1일째 위(110), 2일째 아래(90), 3일째 위(120)
   const all = days([100, 100, 100, 100, 110, 90, 120], D0 + 2 * DAY);
   const flat = (from, to, c) => Array.from({ length: to - from }, (_, k) => bar(from + k, c, c, c, c));
-  const down = runBacktest([bar(-1, 110, 110, 110, 110), ...flat(0, 96, 110), ...flat(96, 192, 108)], P, { ...FREE, days: all });
-  assert.deepEqual([down.signals, down.trades[0].buys, down.trades[0].open, down.cycles], [1, 10, true, 0], '10회를 다 산 뒤 신호가 떠도 들고 있다');
-  // 첫날 두 번만 사고(나머지는 평균 아래) 신호 날에는 평균 위여도 사지 않는다
+  // 첫날 두 번만 사고(나머지는 평균 아래) 다음 날 9시 봉이 95에 시작한다
   const first = [bar(-1, 110, 110, 110, 110), bar(0, 110, 110, 110, 110), bar(1, 110, 110, 110, 110), bar(2, 110, 110, 95, 95), ...flat(3, 96, 95)];
-  const held = runBacktest([...first, ...flat(96, 192, 108)], P, { ...FREE, days: all });
-  assert.equal(held.trades[0].buys, 2);
-  const again = runBacktest([...first, ...flat(96, 192, 108), ...flat(192, 195, 109)], P, { ...FREE, days: all });
-  assert.equal(again.trades[0].buys, 5, '풀린 날 오전 9시 봉부터 다시 산다');
-  const take = runBacktest([...first, ...flat(96, 100, 108), bar(100, 108, 116, 108, 114), ...flat(101, 110, 114)], P, { ...FREE, days: all });
-  assert.deepEqual([take.cycles, take.trades.length], [1, 1], '신호 중 익절하고, 신호가 풀릴 때까지 새로 사지 않는다');
+  const r = runBacktest([...first, bar(96, 95, 130, 90, 108), ...flat(97, 192, 108), ...flat(192, 195, 109)], P, { ...FREE, days: all });
+  const [t, open] = r.trades;
+  assert.deepEqual([r.signals, r.cycles, t.buys, t.exitT, t.exitPrice, t.open], [1, 1, 2, D0 + DAY, 95, false]);
+  near(t.pnl, (20000 / 110) * 95 - 20000, 1e-4); // 10,000원씩 110에 두 번 → 95에 전량
+  assert.deepEqual([open.entryT, open.buys, open.open], [D0 + 2 * DAY, 3, true], '신호 날에는 평균 위여도 사지 않고, 풀린 날 9시 봉부터 산다');
+  // 9시 시작 값이 이미 익절가를 넘었으면 익절 한 번으로 끝난다
+  const up = runBacktest([...first, bar(96, 120, 120, 120, 120), bar(97, 120, 120, 120, 120)], P, { ...FREE, days: all });
+  assert.deepEqual([up.cycles, up.orders, up.trades[0].exitPrice], [1, 3, 120]);
 });
 
 test('횟수를 다 사면 더 사지 않고, 번 돈 다시 투자를 끄면 다음 1회분이 그대로다', () => {
@@ -93,7 +93,7 @@ test('봉이 비면 봇처럼 건너뛰고, 자료가 모자라면 거래 없이
   const none = runBacktest([bar(0, 1, 1, 1, 1)], P, { days: [] });
   assert.deepEqual([none.equity.length, none.totalReturn, none.trades, none.mdd], [0, 0, [], 0]);
   assert.equal(runBacktest([], P).equity.length, 0);
-  assert.ok(BACKTEST_ASSUMPTIONS.some((t) => /이탈 신호가 떠도 팔지 않은/.test(t)));
+  assert.ok(BACKTEST_ASSUMPTIONS.some((t) => /평균과 같거나 아래로 마감하면 .*모두 매도/.test(t)));
 });
 
 test('daysFromBars: 오전 9시(KST) 기준으로 끝난 날만 만든다', () => {
@@ -148,9 +148,9 @@ test('같은 봉을 실제 봇(모의)에 넣으면 사고판 횟수·번 돈·�
   const st = m.get('s1').state;
   assert.ok(r.cycles >= 3 && r.signals >= 1, `볼 만한 예여야 한다(사이클 ${r.cycles}, 신호 ${r.signals})`);
   assert.deepEqual([n('sell'), n('buy') + n('sell'), st.cycle.no], [r.cycles, r.orders, r.cycles + 1]);
-  // 봇은 닿은 값(봉의 고가)에 팔고 백테스트는 익절가에 팔아 번 돈은 봇이 조금 많다
+  // 봇은 닿은 값(봉의 고가)에 팔고 백테스트는 익절가에 팔아 번 돈은 봇이 조금 많다. 이탈 매도는 같은 값이다
   const gain = r.trades.filter((t) => !t.open).reduce((a, t) => a + t.pnl, 0);
-  assert.ok(st.realizedPnl >= gain && st.realizedPnl < gain * 1.2, `${st.realizedPnl} / ${gain}`);
+  assert.ok(st.realizedPnl >= gain && st.realizedPnl - gain < 1000000 * 0.02 * r.cycles, `${st.realizedPnl} / ${gain}`);
   const open = r.trades.find((t) => t.open);
   assert.equal(st.position?.buys || 0, open?.buys || 0);
   if (open) near(st.position.enteredAt - 6000, open.entryT, 0);

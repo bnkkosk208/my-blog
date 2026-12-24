@@ -1,11 +1,11 @@
-// 무한매수: 이탈 신호 경계, 15분봉 매수, 회차와 고정 금액, 익절, 재시작, 응답 없는 주문, 하루 횟수, 손실 한도(팔지 않음)
+// 무한매수: 이탈 신호 경계, 15분봉 매수, 회차와 고정 금액, 익절, 재시작, 응답 없는 주문, 하루 횟수, 이탈 매도, 손실 한도(팔지 않음)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  evaluate, validateParams, dailyTrend, nextSignal, cycleProgress, freshCycle, unitKrw, unitOk, unitOrderKrw, MIN_UNIT_KRW, STRATEGIES, PARAM_SPECS, BAR_MS
+  evaluate, validateParams, dailyTrend, nextSignal, cycleProgress, freshCycle, unitKrw, unitOk, unitOrderKrw, MIN_UNIT_KRW, STRATEGIES, PARAM_SPECS, BAR_MS, SIGNAL_BUY_MSG
 } from '../lib/strategies.js';
 import { BrokerError, LiveBroker } from '../lib/brokers.js';
 import { canChangeStrategy, defaultSlot, defaultSettings2, normalizeSlot, startLimitError } from '../lib/slots.js';
@@ -14,9 +14,9 @@ import { createStore } from '../lib/store.js';
 import { createLedger } from '../server/ledger.js';
 import { raisesLimits, createEngineHost } from '../server/engine-host.js';
 import { buildReport } from '../server/report.js';
-import { bench, makeDays, makeBars, settle, HOUR, DAY, BAR, T0 } from './helpers.js';
+import { bench, pairSettings, withToday, makeDays, makeBars, settle, HOUR, DAY, BAR, T0 } from './helpers.js';
 
-const P = { ...STRATEGIES.infinite.defaults };
+const P = { ...STRATEGIES.infinite.defaults, budgetKrw: 250000 };
 const run = (o = {}) => evaluate('infinite', { days: makeDays(T0), bars: makeBars(T0), now: T0, position: null, params: P, price: 100000, ...o });
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} ≠ ${b}`);
 const flat = (last, n = 40) => makeDays(T0, { n }).map((d, i) => ({ ...d, c: i === n - 1 ? last : 100 }));
@@ -49,28 +49,253 @@ test('신호 상태: 같은 하루 봉이면 그대로, 새 봉에서만 바뀐�
   assert.notEqual(nextSignal(s, days, 10), s, '날수를 바꾸면 다시 센다');
 });
 
-test('판단: 비어 있든 보유 중이든 이탈 신호면 사지도 팔지도 않는다. 가격이 0에 가까워도 매도는 없다', () => {
-  const position = { qty: 1, cost: 100050, avgPrice: 100000 };
-  for (const pos of [null, position]) {
-    for (const price of [1, 50000, 90000, 100000, 104999]) {
-      const r = run({ days: makeDays(T0, { up: false }), position: pos, price });
-      assert.deepEqual([r.action, r.indicators.signal, r.indicators.wait], ['hold', 'on', 'signal'], String(price));
-    }
+// ---------- 이탈 신호 자동 매도(spec 10장) ----------
+const POS = { qty: 1, cost: 100050, avgPrice: 100000 };
+const down = (o = {}) => run({ days: makeDays(T0, { up: false }), position: POS, price: 90000, ...o });
+/** 주문을 세는 실험대. 1회분 10,000원씩 3번 산 뒤 */
+async function heldBench(o) {
+  const b = bench(o);
+  b.orders = 0;
+  const sell = b.broker.marketSell.bind(b.broker);
+  b.sellPlan = null;
+  b.broker.marketSell = async (...a) => { b.orders += 1; if (b.sellPlan) await b.sellPlan(sell, a); return sell(...a); };
+  await b.m.start('s1');
+  await b.bar(3);
+  assert.equal(b.pos().buys, 3);
+  return b;
+}
+const refuse = async () => { throw new BrokerError('거부', 'rejected'); };
+
+test('판단: 확정된 이탈 신호면 손익과 상관없이 판다. 익절가를 넘었으면 익절, 5,000원보다 작으면 그대로 둔다', () => {
+  for (const price of [5001, 50000, 100000, 104999]) {
+    const r = down({ price });
+    assert.deepEqual([r.action, r.kind, r.reason], ['sell', 'exit', '이탈 매도'], String(price));
   }
-  const up = run({ days: makeDays(T0, { up: false }), position, price: 105000 });
-  assert.deepEqual([up.action, up.kind], ['sell', 'take'], '신호 중에도 익절은 한다');
+  assert.equal(down({ price: 105000 }).kind, 'take');
+  const small = down({ price: 4999 });
+  assert.deepEqual([small.action, small.reason], ['hold', TOO_SMALL_MSG]);
+  assert.equal(down({ position: null }).action, 'hold');
+  assert.equal(down({ price: 0 }).action, 'hold');
 });
 
-test('판단: 봇이 내는 매도는 익절뿐이다(가격·신호·회차를 바꿔 가며 모두 확인)', () => {
-  for (const up of [true, false]) {
-    for (const cost of [10000, 125000, 250000]) {
-      for (let price = 1000; price < 105000; price += 1000) {
-        const position = { qty: cost / 100050, cost, avgPrice: 100000 };
-        const r = run({ days: makeDays(T0, { up }), position, price, cycle: { ...freshCycle(), budget: 250000, unit: 6250, splits: 40 } });
-        assert.notEqual(r.action, 'sell', `${up}/${cost}/${price}`);
-      }
+test('판단: 봉이 늦거나 자료가 잘못됐으면 팔지 않는다. 앞서 저장된 신호로도 팔지 않는다', () => {
+  const days = makeDays(T0, { up: false });
+  const old = nextSignal(null, days.slice(0, -1), 20);
+  assert.equal(old.on, true);
+  const broken = (c) => days.map((d, i) => (i === days.length - 1 ? { ...d, c } : d));
+  for (const [name, d] of [['하루 늦음', days.slice(0, -1)], ['없음', []], ['모자람', days.slice(-19)], ['0', broken(0)], ['NaN', broken(NaN)], ['중간 0', days.map((x, i) => (i === days.length - 5 ? { ...x, c: 0 } : x))]]) {
+    for (const signal of [null, old]) {
+      const r = down({ days: d, signal });
+      assert.deepEqual([r.action, r.indicators.wait], ['hold', 'nodata'], name);
     }
   }
+  assert.equal(down({ signal: nextSignal(null, days, 10) }).action, 'sell', '날수를 바꿨으면 새 날수로 다시 본다');
+});
+
+test('판단: 신호가 없으면 매도는 익절뿐이다(이탈 주의 포함, 가격·회차를 바꿔 가며 확인)', () => {
+  for (const cost of [10000, 125000, 250000]) {
+    for (let price = 1000; price < 105000; price += 1000) {
+      const r = run({ position: { qty: cost / 100050, cost, avgPrice: 100000 }, price, cycle: { ...freshCycle(), budget: 250000, unit: 6250, splits: 40 } });
+      assert.notEqual(r.action, 'sell', `${cost}/${price}`);
+    }
+  }
+});
+
+test('오전 9시 마감에 신호가 확정되면 전량 매도 1건, 멈추지 않고 기다렸다 풀리면 새 사이클', async () => {
+  const b = await heldBench();
+  b.now = Date.UTC(2026, 11, 1, 23, 59, 50);
+  await b.tick(90000);
+  assert.deepEqual([b.ind().signal, b.orders], ['caution', 0], '이탈 주의로는 팔지 않는다');
+  await b.nextDay(false);
+  assert.deepEqual([b.orders, b.pos(), b.e().running, b.e().state.cycle.no], [1, null, true, 2]);
+  const log = b.logs.find((l) => l.kind === 'sell');
+  assert.match(log.msg, /\(이탈 매도\)$/);
+  assert.deepEqual([log.exit, log.take, log.manual, log.pnl < 0], [true, false, false, true]);
+  const told = b.notices('exit');
+  assert.deepEqual([told.length, told[0].cycle], [1, 1]);
+  near(told[0].pnl, b.e().state.realizedPnl);
+  await b.tick(90000);
+  assert.deepEqual([b.ind().sold, b.ind().signal], [true, 'on']);
+  const buys = b.count('buy');
+  for (const p of [80000, 100000, 120000]) { b.prices['KRW-BTC'] = p; await b.bar(2); }
+  b.make();
+  await b.m.start('s1');
+  await b.bar(2);
+  await b.nextDay(false);
+  assert.deepEqual([b.orders, b.count('buy'), b.notices('exit').length, b.ind().sold], [1, buys, 1, true], '신호 중에는 다시 켜도 사거나 또 알리지 않는다');
+  b.prices['KRW-BTC'] = 100000;
+  await b.nextDay(true);
+  assert.deepEqual([b.pos().buys, b.logs.filter((l) => l.kind === 'buy').at(-1).cycle, b.notices('signal-off').length], [1, 2, 1]);
+  assert.equal(b.e().state.signal.sold, undefined);
+});
+
+test('9시에 꺼져 있었으면 켜서 신호를 확인한 때 판다. 새 하루 봉이 늦으면 올 때까지 기다린다', async () => {
+  for (const late of [false, true]) {
+    const b = await heldBench();
+    b.up = false;
+    b.now += 3 * DAY;
+    if (late) b.dayAt = b.now - DAY;
+    b.make();
+    await b.m.start('s1');
+    if (late) {
+      await b.bar(3);
+      assert.deepEqual([b.orders, !!b.pos(), b.ind().wait, b.notices().length], [0, true, 'nodata', 0]);
+      b.dayAt = null;
+      await b.bar();
+    }
+    assert.deepEqual([b.orders, b.pos(), b.notices('exit').length], [1, null, 1]);
+  }
+  // 봉을 아예 못 받는 동안에도 팔지 않는다
+  const c = await heldBench();
+  c.fail = new Error('끊김');
+  await c.nextDay(false);
+  await c.bar(4);
+  assert.deepEqual([c.orders, !!c.pos()], [0, true]);
+  c.fail = null;
+  await c.bar();
+  assert.deepEqual([c.orders, c.pos()], [1, null]);
+});
+
+test('예전 버전(v0.1.0·v0.2.0)이 남긴 신호 상태를 읽어도 보유분을 판다', async () => {
+  const b = await heldBench();
+  await b.m.stop('s1');
+  const since = Math.floor(b.now / DAY) * DAY - DAY;
+  for (const extra of [{}, { notifiedOn: true, notifiedDay: since, decidedDay: since }]) {
+    const c = bench({ saved: structuredClone(b.saved), broker: Object.assign(Object.create(b.broker), { marketSell: async (m, qty, price) => ({ id: 'x', side: 'sell', market: m, price, qty, krw: qty * price, fee: 0, at: 0 }) }) });
+    c.now = b.now;
+    c.up = false;
+    const s = c.saved.slots.s1;
+    s.signal = { on: true, since, day: Math.floor(b.now / DAY) * DAY - DAY, ma: 101000, close: 99000, maDays: 20, market: 'KRW-BTC', ...extra };
+    c.make();
+    await c.m.start('s1');
+    assert.deepEqual([c.pos(), c.count('sell'), c.notices('exit').length], [null, 1, 1]);
+  }
+});
+
+test('이탈 매도 실패: 간격을 두고 다시 팔고, 실패는 신호마다 한 번만 알린다', async () => {
+  const b = await heldBench();
+  b.sellPlan = refuse;
+  await b.nextDay(false);
+  assert.deepEqual([b.orders, !!b.pos(), b.e().state.signal.exitFail, b.e().running], [1, true, true, true]);
+  for (let i = 0; i < 120; i += 1) await b.tick(90000, 'KRW-BTC', 1000);
+  assert.ok(b.orders >= 4 && b.orders <= 7, `2분 동안 ${b.orders}건`);
+  b.make(); // 다시 켜도 또 알리지 않는다
+  await b.m.start('s1');
+  await b.nextDay(false);
+  assert.deepEqual([b.notices('exit-fail').length, b.notices('exit').length, b.ind().exitFail], [1, 0, true]);
+  b.sellPlan = null;
+  await b.beat(61000);
+  await b.tick(90000);
+  assert.deepEqual([b.pos(), b.notices('exit').length, b.e().state.signal.exitFail, b.e().state.signal.sold], [null, 1, false, true]);
+  // 풀렸다 다시 뜬 신호는 새로 알린다
+  b.prices['KRW-BTC'] = 100000;
+  await b.nextDay(true);
+  assert.ok(b.pos());
+  b.sellPlan = refuse;
+  await b.nextDay(false);
+  assert.equal(b.notices('exit-fail').length, 2);
+});
+
+test('익절가를 넘은 채 신호가 확정되면 매도는 한 번(익절)이다', async () => {
+  const b = await heldBench();
+  b.prices['KRW-BTC'] = 106000;
+  await b.nextDay(false);
+  await b.bar(2);
+  assert.deepEqual([b.orders, b.pos(), b.notices('take-profit').length, b.notices('exit').length], [1, null, 1, 0]);
+});
+
+test('5,000원보다 작으면 주문을 되풀이하지 않고 기록을 남기며, 커지면 판다', async () => {
+  const b = await heldBench();
+  b.e().state.position = { ...b.pos(), qty: 0.04, cost: 4002 };
+  await b.nextDay(false);
+  await b.bar(4);
+  assert.deepEqual([b.orders, b.pos().qty, b.ind().tooSmall, b.e().running], [0, 0.04, true, true]);
+  assert.equal(b.logs.filter((l) => /매도 신호/.test(l.msg)).length, 0);
+  await b.tick(126000);
+  assert.deepEqual([b.orders, b.pos()], [1, null]);
+});
+
+test('정지한 종목은 팔지 않는다. 주문 줄에서 기다리는 사이 정지해도 팔지 않는다', async () => {
+  const b = await heldBench();
+  b.m.stop('s1');
+  await b.nextDay(false);
+  await b.bar(3);
+  await b.tick(50000);
+  assert.deepEqual([b.orders, !!b.pos()], [0, true]);
+  const c = await heldBench();
+  let free;
+  c.m.lock(() => new Promise((r) => { free = r; }));
+  c.up = false;
+  c.now = (Math.floor(c.now / DAY) + 1) * DAY + 6000;
+  c.m.heartbeat();
+  for (let i = 0; i < 40; i += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(c.ind().signal, 'on');
+  c.m.stop('s1');
+  free();
+  await settle(c.m);
+  assert.deepEqual([c.orders, !!c.pos()], [0, true]);
+});
+
+test('하루 횟수·손실 한도·새 매수 멈춤 중에도 이탈 매도는 한다', async () => {
+  const b = await heldBench({ account: { dailyMaxOrders: 4 } });
+  await b.bar(2);
+  assert.equal(b.e().state.exitOnly, true, '하루 횟수에 닿음');
+  // 마감 봉을 놓쳐 같은 날(KST) 안에 신호가 확정된 것과 같은 상태: 자료만 아래로 바꾼다
+  b.e().state.signal = null;
+  b.e().days = makeDays(b.now, { up: false });
+  b.e().state.buyBlock = '확인 필요';
+  b.m.guard.tripped = { at: b.now, reason: 'x' };
+  await b.tick(90000);
+  assert.deepEqual([b.orders, b.pos(), b.notices('exit')[0].halted], [1, null, true]);
+});
+
+test('코인이 다른 주문에 묶여 있으면 멈추지 않고 풀린 뒤 판다', async () => {
+  const b = await heldBench();
+  const real = b.broker.getBalance.bind(b.broker);
+  b.broker.getBalance = async () => { const x = await real(); const q = b.pos().qty; return { ...x, coins: { BTC: { qty: 0, locked: q } } }; };
+  await b.nextDay(false);
+  assert.deepEqual([b.orders, !!b.pos(), b.e().running, b.notices('exit-fail').length], [0, true, true, 1]);
+  b.broker.getBalance = real;
+  await b.beat(61000);
+  await b.tick(90000);
+  assert.deepEqual([b.orders, b.pos()], [1, null]);
+});
+
+test('Review: 신호 중에는 익절가를 넘었거나 직접 매도를 눌렀을 때 코인이 묶여 있어도 멈추지 않는다', async () => {
+  for (const how of ['take', 'manual']) {
+    const b = await heldBench();
+    const real = b.broker.getBalance.bind(b.broker);
+    b.broker.getBalance = async () => { const x = await real(); return { ...x, coins: { BTC: { qty: 0, locked: b.pos().qty } } }; };
+    if (how === 'take') b.prices['KRW-BTC'] = 106000;
+    await b.nextDay(false);
+    if (how === 'manual') assert.match((await b.e().sellPosition()).error, /묶여 있습니다/);
+    assert.deepEqual([b.orders, !!b.pos(), b.e().running, b.e().state.signal.exitFail, b.notices('exit-fail').length], [0, true, true, true, 1], how);
+    b.broker.getBalance = real;
+    await b.beat(61000);
+    await b.tick(null);
+    assert.deepEqual([b.orders, b.pos()], [1, null], how);
+  }
+});
+
+test('Review: 서버가 봇이 산 수량보다 많다고 거부하면 장부 수량에 맞춰 판다(끝없이 거부되지 않는다)', async () => {
+  const b = await heldBench();
+  const led = Number((b.pos().qty * 0.98).toFixed(8));
+  b.broker.ledgerQty = async () => led;
+  b.sellPlan = async (sell, [, qty]) => { if (qty > led) throw new BrokerError('봇이 산 수량보다 많음', 'over_position'); };
+  await b.nextDay(false);
+  assert.deepEqual([b.orders, b.pos().qty], [1, led]);
+  await b.tick(90000, 'KRW-BTC', 6000);
+  assert.deepEqual([b.orders, b.pos()], [2, null]);
+});
+
+test('일부만 팔리면 남은 것을 이어서 팔고 끝났을 때 한 번 알린다', async () => {
+  const b = await heldBench();
+  const sell = b.broker.marketSell;
+  let part = true;
+  b.broker.marketSell = (m, q, ...a) => { const n = part ? q * 0.6 : q; part = false; return sell(m, n, ...a); };
+  await b.nextDay(false);
+  await b.tick(90000);
+  assert.deepEqual([b.orders, b.pos(), b.notices('exit').length, b.logs.filter((l) => l.kind === 'sell').map((l) => l.part)], [2, null, 1, [true, false]]);
 });
 
 test('이탈 주의: 확정은 위인데 지금 가격이 평균과 같거나 아래면 사지 않는다. 해제 예정은 신호 중에 평균 위일 때다', () => {
@@ -194,11 +419,8 @@ test('사이클 도중에는 1회 금액·횟수가 고정이고, 바꾼 설정�
 });
 
 // ---------- 신호와 매매 ----------
-test('오전 9시 전후: 마감 전에는 신호가 없고, 새 하루 봉이 확인되면 한 번 알린다. 신호가 떠도 매도 주문은 0건이다', async () => {
+test('오전 9시 전후: 마감 전에는 신호가 없고, 새 하루 봉이 확인되면 한 번 남긴다', async () => {
   const b = bench();
-  let orders = 0;
-  const sell = b.broker.marketSell.bind(b.broker);
-  b.broker.marketSell = (...a) => { orders += 1; return sell(...a); };
   await b.m.start('s1');
   await b.bar(3);
   b.now = Date.UTC(2026, 11, 1, 23, 45, 6);
@@ -208,39 +430,33 @@ test('오전 9시 전후: 마감 전에는 신호가 없고, 새 하루 봉이 �
   assert.notEqual(b.ind().signal, 'on');
   b.now = Date.UTC(2026, 11, 2, 0, 0, 6);
   await b.beat(0);
-  assert.equal(b.ind().wait, 'nodata', '새 하루 봉이 아직 오지 않았다');
+  assert.deepEqual([b.ind().wait, sells(b)], ['nodata', 0], '새 하루 봉이 아직 오지 않았다');
   assert.ok(b.e().nextEvalAt - b.now <= 15000, '곧 다시 받는다');
   const buys = b.count('buy');
   b.dayAt = null;
   await b.beat(16000);
-  assert.deepEqual([b.ind().signal, b.notices('signal-on').length], ['on', 1]);
+  assert.deepEqual([b.ind().signal, b.notices('signal-on').length, b.count('sell'), b.pos()], ['on', 1, 1, null]);
   assert.equal(b.e().state.signal.since, Date.UTC(2026, 11, 2, 0, 0, 0) - 99 * DAY + 19 * DAY, '자료 처음부터 아래였으면 판단할 수 있는 첫 마감');
   for (const p of [90000, 70000, 60000]) { await b.tick(p); await b.bar(); }
-  assert.deepEqual([orders, sells(b), b.count('buy'), !!b.pos()], [0, 0, buys, true]);
+  assert.deepEqual([b.count('sell'), b.count('buy')], [1, buys]);
   b.make();
   await b.m.start('s1');
   await b.bar(2);
-  assert.equal(b.notices('signal-on').length, 1, '다시 켜도 같은 봉으로 또 알리지 않는다');
+  assert.equal(b.notices('signal-on').length, 1, '다시 켜도 같은 봉으로 또 남기지 않는다');
   b.prices['KRW-BTC'] = 100000;
   await b.nextDay(true);
   assert.deepEqual([b.ind().signal, b.notices('signal-off').length], ['off', 1]);
   assert.equal(b.count('buy'), buys + 1, '풀리면 다시 산다');
-  assert.equal(orders, 0);
 });
 
-test('꺼진 사이 신호가 바뀌었으면 켠 뒤 지금 상태를 한 번 알린다. 익절은 신호 중에도 한다', async () => {
+test('꺼진 사이 풀렸으면 켠 뒤 지금 상태를 한 번 알린다', async () => {
   const b = bench();
   await b.m.start('s1');
-  await b.bar(2);
-  b.up = false;
+  await b.nextDay(false);
+  b.up = true;
   b.now += 2 * DAY;
-  b.make();
-  await b.m.start('s1');
-  assert.deepEqual([b.notices('signal-on').length, !!b.pos()], [1, true]);
-  await b.tick(105100);
-  assert.deepEqual([b.pos(), b.notices('take-profit').length, b.e().running], [null, 1, true]);
-  await b.bar(3);
-  assert.equal(b.pos(), null, '신호가 풀릴 때까지 새 사이클을 시작하지 않는다');
+  for (let i = 0; i < 2; i += 1) { b.make(); await b.m.start('s1'); await b.bar(); }
+  assert.deepEqual([b.notices('signal-on').length, b.notices('signal-off').length, !!b.pos()], [1, 1, true]);
 });
 
 test('익절: 평균 매입가 +5%에 닿으면 모두 팔고 다음 15분봉부터 새 사이클을 시작한다', async () => {
@@ -264,30 +480,64 @@ test('익절: 평균 매입가 +5%에 닿으면 모두 팔고 다음 15분봉부
   assert.deepEqual([b.pos().buys, b.logs.at(-1).cycle], [1, 2]);
 });
 
-test('사용자의 [매도]: 신호 중이면 켜 둔 채 풀릴 때까지 기다리고, 신호가 없으면 그 종목만 멈춘다', async () => {
+test('사용자의 [매도]: 매도가 실패하던 신호 중이면 켜 둔 채 기다리고, 신호가 없으면 그 종목만 멈춘다', async () => {
   const b = bench({ slots: [defaultSlot('s1', 'KRW-BTC'), defaultSlot('s2', 'KRW-ETH')] });
   await b.m.startAll();
   await b.bar();
   assert.deepEqual(await b.e().sellPosition(), { ok: true });
   assert.deepEqual([b.pos(), b.e().running, b.e('s2').running, !!b.pos('s2')], [null, false, true, true]);
+  const real = b.broker.marketSell;
+  b.broker.marketSell = refuse;
   await b.nextDay(false);
+  assert.ok(b.pos('s2'));
+  b.broker.marketSell = real;
   assert.equal((await b.e('s2').sellPosition()).ok, true);
   assert.deepEqual([b.pos('s2'), b.e('s2').running], [null, true]);
   await b.bar(3);
   assert.equal(b.pos('s2'), null);
+  assert.deepEqual([b.e('s2').state.signal.exitFail, b.e('s2').state.signal.sold], [false, false]);
   await b.nextDay(true);
   assert.equal(b.pos('s2').buys, 1);
   assert.equal(b.e('s2').state.cycle.no, 2);
 });
 
-test('이탈 신호 중 직접 사기: 한 번 더 확인해야 사고, 확인하지 않으면 주문이 없다', async () => {
+test('이탈 신호 중 직접 사기: 실행 중이든 정지 중이든 막는다. 하루 봉을 확인하지 못해도 막는다', async () => {
   const b = bench();
   await b.m.start('s1');
   await b.nextDay(false);
-  const r = await b.m.manualBuy('s1', { krw: 6000 });
-  assert.deepEqual([r.ok, r.needAck, b.pos()], [false, true, null]);
-  assert.equal((await b.m.manualBuy('s1', { krw: 6000, ackSignal: true })).ok, true);
-  assert.equal(b.pos().buys, 1);
+  assert.match((await b.m.manualBuy('s1', { krw: 6000 })).error, /이탈 신호 중에는 사지 않아요/);
+  assert.match((await b.m.manualBuy('s1', { krw: 6000, ackSignal: true })).error, /이탈 신호 중에는 사지 않아요/, '옛 화면의 확인 값도 통하지 않는다');
+  const c = bench(); // 켠 적이 없어 저장된 신호가 없다
+  c.up = false;
+  for (const startAfter of [false, true]) assert.match((await c.m.manualBuy('s1', { krw: 6000, startAfter })).error, /이탈 신호 중에는/);
+  c.fail = new Error('끊김');
+  assert.match((await c.m.manualBuy('s1', { krw: 6000 })).error, /하루 봉을 아직 받지 못했어요/);
+  c.fail = null;
+  c.up = true;
+  assert.equal((await c.m.manualBuy('s1', { krw: 6000 })).ok, true);
+  assert.deepEqual([b.pos(), b.count('buy')], [null, 0]);
+});
+
+test('Review: 직접 사기는 아직 판단하지 않은 새 하루 봉의 신호, 잘못된 하루 봉, 줄에서 기다리다 지난 오전 9시도 막는다', async () => {
+  const b = bench();
+  await b.m.start('s1');
+  b.e().state.signal.day -= DAY; // 새 하루 봉은 받았지만 아직 판단 전
+  b.e().days = makeDays(b.now, { up: false });
+  assert.match((await b.m.manualBuy('s1', { krw: 6000 })).error, /이탈 신호 중에는/);
+  const zero = makeDays(b.now);
+  zero.at(-1).c = 0;
+  b.e().days = zero;
+  b.daysOf = () => zero;
+  assert.match((await b.m.manualBuy('s1', { krw: 6000 })).error, /하루 봉을 아직 받지 못했어요/);
+  const c = bench({ now: Date.UTC(2026, 11, 1, 23, 59, 50) });
+  let free;
+  c.m.lock(() => new Promise((r) => { free = r; }));
+  const buying = c.m.manualBuy('s1', { krw: 6000 });
+  await new Promise((r) => setTimeout(r, 5));
+  c.now += 20000;
+  free();
+  assert.match((await buying).error, /오전 9시가 지났어요/);
+  assert.deepEqual([b.pos(), c.pos()], [null, null]);
 });
 
 // ---------- 재시작·주문 실패 ----------
@@ -701,6 +951,7 @@ test('시작 전 한도: 기본값은 .env 기본 한도 안이고, 1회분이�
 
 test('휴대폰: 쓸 돈을 늘리거나 횟수를 줄여 1회분이 커지면 한도 늘리기로 본다', () => {
   const a = { slots: [defaultSlot('s1')] };
+  a.slots[0].params.infinite.budgetKrw = 250000;
   const set = (o) => { const n = structuredClone(a); Object.assign(n.slots[0].params.infinite, o); return n; };
   assert.equal(raisesLimits(a, set({ splits: 10 })), true);
   assert.equal(raisesLimits(set({ splits: 10 }), a), false);
@@ -738,7 +989,7 @@ test('요약 파일: 사이클·회차·이탈 신호·새 매수 멈춤을 담�
   const b = bench();
   await b.m.start('s1');
   await b.bar(3);
-  await b.nextDay(false);
+  b.e().state.signal = { ...b.e().state.signal, on: true };
   const r = buildReport({ mode: 'paper', now: b.now, slots: b.settings.slots, states: { s1: { ...b.e().state, buyBlock: 'x' } }, prices: { 'KRW-BTC': 100000 } });
   const m = r.markets[0];
   assert.equal(r.app, 'upbit-bot-03');
@@ -797,10 +1048,38 @@ test('실거래 시험 모드(DRY_RUN)의 신호 알림은 보유가 없어도 D
     kakao: { configured: true, send: async (p) => { sent.push(p.text); return { ok: true }; } },
     serverInfo: { keyConfigured: true, allowedMarkets: ['KRW-BTC', 'KRW-ETH'], dryRun: true }
   });
-  const settings2 = { ...defaultSettings2(), notify: { on: true } };
+  const settings2 = { ...pairSettings(), notify: { on: true } };
   assert.equal((await host.handle('POST', '/api/engine/import', { mode: 'live', settings2 })).status, 200);
-  host.manager.emit('log', { at: T0, mode: 'live', kind: 'warn', market: 'KRW-BTC', msg: '이탈 신호', notice: 'signal-on', day: T0, close: 1, ma: 2, maDays: 20, held: false, round: 0, splits: 40, dryRun: false });
+  host.manager.emit('log', { at: T0, mode: 'live', kind: 'warn', market: 'KRW-BTC', msg: '이탈 신호 해제', notice: 'signal-off', day: T0, close: 1, ma: 2, maDays: 20, held: false, round: 0, splits: 40, dryRun: false });
   await new Promise((r) => setTimeout(r, 20));
   host.shutdown();
   assert.match(sent.find((t) => t.includes('이탈 신호')) || '', /DRY-RUN/);
+});
+
+test('이탈 신호 중 직접 사기: 서버 엔진도 막고 매도는 막지 않는다. 화면은 버튼을 끄고 이유를 보인다', async () => {
+  const now = Date.now();
+  const host = createEngineHost({
+    file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'upbit-bot-sig-')), 'engine.json'), tickMs: 0, log: () => {},
+    fetchImpl: async () => { throw new Error('시험: 네트워크 없음'); }, ordersFetch: async () => { throw new Error('시험'); },
+    WebSocketImpl: class { constructor() { throw new Error('시험'); } },
+    serverInfo: { allowedMarkets: ['KRW-ETH'] }
+  });
+  try {
+    await host.handle('POST', '/api/engine/import', { mode: 'paper', settings2: defaultSettings2() });
+    const e = host.manager.get('s1');
+    let up = false;
+    e.getCandles = async () => withToday(makeDays(now, { up }));
+    e.getPrice = () => 100000;
+    host.manager.broker.getPrice = () => 100000;
+    const buy = async () => (await host.handle('POST', '/api/engine/buy', { id: 's1', krw: 12000, ackSignal: true })).body.result;
+    assert.deepEqual(await buy(), { ok: false, error: SIGNAL_BUY_MSG });
+    assert.equal(e.state.position, null);
+    up = true;
+    assert.equal((await buy()).ok, true);
+    e.state.signal = { on: true, since: now, day: now, ma: 1, close: 1, maDays: 20, market: 'KRW-ETH' };
+    assert.equal((await host.handle('POST', '/api/engine/sell', { id: 's1' })).status, 200);
+    assert.equal(e.state.position, null);
+  } finally { host.shutdown(); }
+  const main = fs.readFileSync(new URL('../main.js', import.meta.url), 'utf8');
+  assert.match(main.slice(main.indexOf('function buyAvailability'), main.indexOf('function buyModel')), /signal === 'on'\) return \{ ok: false, reason: SIGNAL_BUY_MSG \}/);
 });

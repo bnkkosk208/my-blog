@@ -311,7 +311,7 @@ test('서버 엔진(모의): import → 실행 → 15분봉 마감에 매수 →
     // 계좌 요약에 쓰는 값(브라우저와 같은 계산) — 매입금액 = 원가
     assert.ok(st.body.account.dailyCount.count >= 1);
     // 다음 화면이 쓰는 값: 사이클·이탈 신호는 상태에, 회차·다음 매수·익절가는 마지막 판단에
-    assert.deepEqual([st.body.slots.s1.state.cycle.no, st.body.slots.s1.state.cycle.unit, st.body.slots.s1.state.signal.on], [1, 6250, false]);
+    assert.deepEqual([st.body.slots.s1.state.cycle.no, st.body.slots.s1.state.cycle.unit, st.body.slots.s1.state.signal.on], [1, 12500, false]);
     for (const k of ['signal', 'cycleNo', 'round', 'splits', 'spent', 'left', 'nextBuyAt', 'nextBuyKrw', 'takeLine']) assert.ok(k in st.body.slots.s1.lastResult.indicators, k);
 
     // 자동 매수는 카톡을 보내지 않는다
@@ -587,7 +587,7 @@ test('v2.12 모드별 종목 목록(서버): 실거래로 바꾸면 새 목록, 
     assert.equal(r.status, 200, JSON.stringify(r.body));
     st = await t.call('GET', '/api/engine/state');
     assert.equal(st.body.settings2.slotsMode, 'live');
-    assert.equal(st.body.settings2.slots.length, 2, '실거래는 기본 종목(BTC·ETH)으로 시작');
+    assert.equal(st.body.settings2.slots.length, 1, '실거래는 기본 종목(ETH)으로 시작');
     assert.ok(!paperIds.includes(st.body.settings2.slots[0].id), '새 ID');
     assert.deepEqual(st.body.settings2.parked.slots.map((s) => s.id), paperIds);
     r = await t.call('PUT', '/api/engine/settings', { settings2: stale });

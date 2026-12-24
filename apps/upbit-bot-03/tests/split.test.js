@@ -12,6 +12,7 @@ import { createApp, loadConfig } from '../server/server.js';
 import { COOKIE_NAME } from '../server/devices.js';
 import { buildReport, reportDue, writeReport, REPORT_KEEP } from '../server/report.js';
 import { defaultSettings2, defaultSlot, freshAccountState } from '../lib/slots.js';
+import { pairSettings } from './helpers.js';
 import { makeDays, makeBars } from './helpers.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -102,7 +103,7 @@ test('이름 분리: 쿠키·주문 식별자·앱 id·카톡 머리말이 01·0
   assert.match(read('main.js'), /'upbit-bot-03-engine'/, '탭 잠금');
   assert.match(read('ui/remote.js'), /'X-[A-Za-z-]+': 'upbit-bot-03'|upbit-bot-03/);
   assert.match(read('server/kakao.js'), /\[03호\]/);
-  for (const f of ['package.json', 'server/package.json']) assert.deepEqual([JSON.parse(read(f)).name, JSON.parse(read(f)).version].map((x) => /upbit-bot-03|0\.1\.0/.test(x)), [true, true], f);
+  for (const f of ['package.json', 'server/package.json']) assert.deepEqual([JSON.parse(read(f)).name, JSON.parse(read(f)).version].map((x) => /upbit-bot-03|0\.3\.0/.test(x)), [true, true], f);
   const files = ['main.js', 'index.html', ...['lib', 'ui', 'server'].flatMap((d) => fs.readdirSync(path.join(root, d)).filter((f) => f.endsWith('.js')).map((f) => `${d}/${f}`))];
   for (const f of files) {
     const src = read(f);
@@ -112,7 +113,7 @@ test('이름 분리: 쿠키·주문 식별자·앱 id·카톡 머리말이 01·0
   try {
     const h = await t.call('GET', '/health');
     assert.equal(h.body.app, 'upbit-bot-03');
-    assert.equal(h.body.version, '0.1.0');
+    assert.equal(h.body.version, '0.3.0');
   } finally {
     await t.close();
   }
@@ -213,7 +214,7 @@ test('종목당 총 한도(서버): 동시에 들어온 매수도 합쳐서 본�
 test('실거래 시작: 화면 설정이 서버 한도보다 크면 시작하지 않고 이유를 알린다', async () => {
   const t = await boot();
   try {
-    const s = defaultSettings2();
+    const s = pairSettings();
     s.slots[0].params.infinite.budgetKrw = 210000;
     s.slots[0].safety.maxOrderLive = 80000;
     await t.call('POST', '/api/engine/import', { mode: 'live', settings2: s });
@@ -235,7 +236,7 @@ test('요약: 정한 항목만 담고, 오류 문장·설정에 섞인 키·토�
   const acc = freshAccountState();
   Object.assign(acc.perf, { realized: 500, maxDrawdown: 1200 });
   const r = buildReport({
-    mode: 'live', version: '0.1.0', now: NOW, slots: [slot], prices: { 'KRW-BTC': 1.1e8 }, account: acc, maxLossPct: 10,
+    mode: 'live', version: '0.3.0', now: NOW, slots: [slot], prices: { 'KRW-BTC': 1.1e8 }, account: acc, maxLossPct: 10,
     states: { s1: { running: false, error: bad, realizedPnl: 500, cycle: { no: 3, budget: 250000, unit: 6250, splits: 40, lastBar: 0 }, signal: { on: true, since: NOW - 1000, day: 0, note: bad }, position: { qty: 0.0002, cost: 20010, buys: 2, enteredAt: NOW - 1000, uuid: bad }, pendingOrder: { uuid: bad } } },
     logs: [
       { at: NOW - 5000, kind: 'sell', market: 'KRW-BTC', price: 1e8, qty: 0.0001, krw: 10000, fee: 5, pnl: 90, pnlPct: 0.009, msg: '매도 체결 (익절)', extra: bad },
@@ -273,7 +274,7 @@ test('요약: 06시(KST)부터 하루 한 번, 60개까지만 남긴다', () => 
 test('요약: 실거래로 도는 서버가 만든 실제 요약에도 키·토큰·주소가 없다', async () => {
   const t = await boot();
   try {
-    await t.call('POST', '/api/engine/import', { mode: 'live', settings2: defaultSettings2(), confirmPhrase: '실거래 시작' });
+    await t.call('POST', '/api/engine/import', { mode: 'live', settings2: pairSettings(), confirmPhrase: '실거래 시작' });
     const m = t.server.engine.manager;
     await t.server.engine.client.getTickers(['KRW-BTC']);
     m.getPrice = () => 1e8;

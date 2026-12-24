@@ -11,7 +11,7 @@ export const DEFAULT_SLIPPAGE = 0.0005;
 export const BACKTEST_ASSUMPTIONS = [
   '매수는 15분봉이 마감된 바로 다음 봉의 시작 값에 체결',
   '익절은 봉의 가장 높은 값이 익절가에 닿으면 익절가에 체결(이미 넘어 시작한 봉이면 그 시작 값)',
-  '이탈 신호가 떠도 팔지 않은 결과. 직접 사고판 것은 없는 것으로 봄',
+  '하루 봉이 평균과 같거나 아래로 마감하면 바로 다음 15분봉(오전 9시)의 시작 값에 모두 매도. 직접 사고판 것은 없는 것으로 봄',
   '전체 손실 한도와 하루 횟수 제한은 넣지 않음'
 ];
 
@@ -112,7 +112,7 @@ export function runBacktest(bars, params = {}, { feeRate = FEE_RATE, slippage = 
     if (r.action === 'sell') sell(b.t, b.t, b.o);
     else if (r.action === 'buy') buy(r, b.t, b.o);
     // 봉 안에서 값이 오르다 익절가에 닿으면 그 값에 판다
-    if (position && decide(b.t, b.h, null).action === 'sell') sell(b.t, b.t, takeLine(position.avgPrice, p0.takePct));
+    if (position && decide(b.t, b.h, null).kind === 'take') sell(b.t, b.t, takeLine(position.avgPrice, p0.takePct));
     const value = position ? position.qty * b.c : 0;
     const e = p0.budgetKrw + gain - (position?.cost || 0) + value;
     peak = Math.max(peak, e);
