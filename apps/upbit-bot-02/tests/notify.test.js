@@ -371,8 +371,8 @@ test('서버: /health features, /api/notify/* 로컬 토큰 없으면 401, 업�
   const s = await bootServer();
   try {
     const h = await s.call('GET', '/health', undefined, null);
-    assert.deepEqual(h.body.features, ['notify', 'engine', 'remote', 'keys', 'account-switch']);
-    assert.equal(h.body.version, '0.5.0');
+    assert.deepEqual(h.body.features, ['notify', 'engine', 'remote', 'keys', 'account-switch', 'kakao-setup']);
+    assert.equal(h.body.version, '0.6.0');
     assert.equal(h.body.keyConfigured, false);
     assert.equal((await s.call('GET', '/api/notify/status', undefined, null)).status, 401);
     assert.equal((await s.call('POST', '/api/notify/send', { id: 'x', text: 'y' }, 'bad')).status, 401);
@@ -598,8 +598,8 @@ test('큐: 봇 오류는 alerts 켰을 때만, 같은 문구는 30분에 1번; �
 });
 
 test('알림 설정 기본값: 꺼짐·모의 켬·오류 끔', () => {
-  assert.deepEqual(normalizeNotifySettings(undefined), { on: false, paper: true, alerts: false });
-  assert.deepEqual(normalizeNotifySettings({ on: true, paper: false, alerts: true, x: 1 }), { on: true, paper: false, alerts: true });
+  assert.deepEqual(normalizeNotifySettings(undefined), { on: false, paper: true, alerts: false, daily: true });
+  assert.deepEqual(normalizeNotifySettings({ on: true, paper: false, alerts: true, daily: false, x: 1 }), { on: true, paper: false, alerts: true, daily: false });
 });
 
 test('main.js: 알림은 새 로그(addLog)에서만 — 저장 로그 복원 경로에서는 부르지 않음', () => {

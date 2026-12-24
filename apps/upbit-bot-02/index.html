@@ -25,40 +25,41 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=0.5.0">
+  <link rel="stylesheet" href="./style.css?v=0.6.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=0.5.0",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.5.0",
-    "./lib/bot.js": "./lib/bot.js?v=0.5.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=0.5.0",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=0.5.0",
-    "./lib/candles.js": "./lib/candles.js?v=0.5.0",
-    "./lib/indicators.js": "./lib/indicators.js?v=0.5.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=0.5.0",
-    "./lib/notify-format.js": "./lib/notify-format.js?v=0.5.0",
-    "./lib/slots.js": "./lib/slots.js?v=0.5.0",
-    "./lib/store.js": "./lib/store.js?v=0.5.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=0.5.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=0.5.0",
-    "./ui/board.js": "./ui/board.js?v=0.5.0",
-    "./ui/keys.js": "./ui/keys.js?v=0.5.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=0.5.0",
-    "./ui/manual-buy.js": "./ui/manual-buy.js?v=0.5.0",
-    "./ui/market-picker.js": "./ui/market-picker.js?v=0.5.0",
-    "./ui/notify.js": "./ui/notify.js?v=0.5.0",
-    "./ui/points.js": "./ui/points.js?v=0.5.0",
-    "./ui/remote-access.js": "./ui/remote-access.js?v=0.5.0",
-    "./ui/remote.js": "./ui/remote.js?v=0.5.0",
-    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.5.0",
-    "./ui/slots.js": "./ui/slots.js?v=0.5.0",
-    "./ui/views.js": "./ui/views.js?v=0.5.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=0.6.0",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.6.0",
+    "./lib/bot.js": "./lib/bot.js?v=0.6.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=0.6.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=0.6.0",
+    "./lib/candles.js": "./lib/candles.js?v=0.6.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=0.6.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=0.6.0",
+    "./lib/notify-format.js": "./lib/notify-format.js?v=0.6.0",
+    "./lib/slots.js": "./lib/slots.js?v=0.6.0",
+    "./lib/store.js": "./lib/store.js?v=0.6.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=0.6.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=0.6.0",
+    "./ui/board.js": "./ui/board.js?v=0.6.0",
+    "./ui/kakao-setup.js": "./ui/kakao-setup.js?v=0.6.0",
+    "./ui/keys.js": "./ui/keys.js?v=0.6.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=0.6.0",
+    "./ui/manual-buy.js": "./ui/manual-buy.js?v=0.6.0",
+    "./ui/market-picker.js": "./ui/market-picker.js?v=0.6.0",
+    "./ui/notify.js": "./ui/notify.js?v=0.6.0",
+    "./ui/points.js": "./ui/points.js?v=0.6.0",
+    "./ui/remote-access.js": "./ui/remote-access.js?v=0.6.0",
+    "./ui/remote.js": "./ui/remote.js?v=0.6.0",
+    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.6.0",
+    "./ui/slots.js": "./ui/slots.js?v=0.6.0",
+    "./ui/views.js": "./ui/views.js?v=0.6.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=0.5.0"></script>
+  <script type="module" src="./main.js?v=0.6.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -366,15 +367,42 @@
               <label class="check sub"><input type="checkbox" id="notify-trades" checked disabled> 매수·매도 체결(항상)</label>
               <label class="check sub"><input type="checkbox" id="notify-paper"> 모의투자도 보내기</label>
               <label class="check sub"><input type="checkbox" id="notify-alerts"> 봇 오류·신규 매수 중단도 보내기</label>
+              <label class="check sub"><input type="checkbox" id="notify-daily"> 매일 아침 요약 보내기(오전 9시 10분쯤, 서버 실행일 때)</label>
             </fieldset>
             <div class="notify-token pc-only" id="notify-token-row" hidden>
               <label class="sr-only" for="notify-token">로컬 토큰</label>
               <input class="input" id="notify-token" type="password" placeholder="로컬 토큰(.env의 LOCAL_TOKEN)" autocomplete="off">
               <button type="button" class="btn small" id="notify-token-btn">확인</button>
             </div>
+            <!-- v0.6 카카오 앱 키(쓰기 전용)와 콘솔에 등록할 주소 -->
+            <div class="kakao-setup" id="kakao-setup" hidden>
+              <div id="kakao-guide">
+                <p class="small"><a href="https://developers.kakao.com/console/app" target="_blank" rel="noopener noreferrer">카카오 개발자 사이트</a>에서 앱을 만들고 아래 두 주소를 등록한 뒤, 키 두 개를 넣어 주세요.</p>
+                <p class="small muted">[플랫폼 키] › [REST API 키] › 리다이렉트 URI</p>
+                <p class="kakao-copy"><code id="kakao-redirect"></code><button type="button" class="btn small" id="kakao-redirect-copy" aria-label="리다이렉트 URI 복사">복사</button></p>
+                <p class="small muted">[제품 링크 관리] › 웹 도메인</p>
+                <p class="kakao-copy"><code id="kakao-domain"></code><button type="button" class="btn small" id="kakao-domain-copy" aria-label="웹 도메인 복사">복사</button></p>
+                <p class="small muted">[카카오 로그인]을 켜고, [동의항목]에서 "카카오톡 메시지 전송"도 설정해야 해요.</p>
+              </div>
+              <p class="small warn-text" id="kakao-blocked" hidden></p>
+              <div class="keys-form" id="kakao-form">
+                <label class="field"><span class="field-label">REST API 키</span>
+                  <input class="input" id="kakao-rest" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="100" data-lpignore="true" data-1p-ignore placeholder="붙여 넣기"></label>
+                <label class="field"><span class="field-label">클라이언트 시크릿</span>
+                  <input class="input" id="kakao-secret" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="100" data-lpignore="true" data-1p-ignore placeholder="붙여 넣기"></label>
+                <p class="small muted">저장한 키는 다시 볼 수 없어요. 새 키를 저장하면 지금 연결은 끊겨요.</p>
+                <div class="bot-buttons keys-buttons">
+                  <button type="button" class="btn primary" id="kakao-save-btn">키 저장</button>
+                  <button type="button" class="btn" id="kakao-cancel-btn">취소</button>
+                </div>
+              </div>
+              <div class="bot-buttons">
+                <button type="button" class="btn small" id="kakao-open-btn">카카오 키 바꾸기</button>
+                <button type="button" class="btn small danger" id="kakao-delete-btn">카카오 키 지우기</button>
+              </div>
+            </div>
             <div class="bot-buttons">
               <button type="button" class="btn small" id="notify-connect-btn">카카오 계정 연결</button>
-              <span class="small muted remote-only" id="notify-remote-note">카카오 연결·해제는 PC에서 해 주세요</span>
               <button type="button" class="btn small" id="notify-test-btn">테스트 메시지 보내기</button>
               <button type="button" class="btn small" id="notify-disconnect-btn">연결 해제</button>
             </div>

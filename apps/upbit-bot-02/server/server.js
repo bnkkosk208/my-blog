@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadEnv, setEnvValue, removeEnvKey, setUpbitKeys, clearUpbitKeys, scrubEnvBackups, keysFromProcessEnv, UPBIT_KEY_RE } from './env.js';
+import { loadEnv, setEnvValue, removeEnvKey, setUpbitKeys, clearUpbitKeys, scrubEnvBackups, keysFromProcessEnv, UPBIT_KEY_RE, KAKAO_KEY_RE, kakaoKeysFromProcessEnv, setKakaoKeys, clearKakaoKeys } from './env.js';
 import { buildQuery, makeJwt, decodeJwtUnsigned } from './upbit-auth.js';
 import { createLedger, toUnits, fromUnits } from './ledger.js';
 import { createKakao, sanitizeText, ID_RE as NOTIFY_ID_RE } from './kakao.js';
@@ -13,13 +13,13 @@ import { createEngineHost, remoteGate } from './engine-host.js';
 import { SWITCH_PHRASE, PENDING_RECENT_MS, hashAccessKey, newEpoch, dataFiles, createAccount, readMarker, writeMarker, removeMarker, wipeCopies, verifyWiped, finishAccountSwitch } from './account-switch.js';
 import { createRemoteAuth, hashPin, weakPin, PIN_RE, deviceCookie, clearDeviceCookie, cleanDeviceName } from './devices.js';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
 // /health로 01호와 구분한다
 export const APP_ID = 'upbit-bot-02';
 // v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속) · v2.8 remote: 휴대폰·외부에서 접속(Tailscale serve)
 // v2.10 keys: 화면(설정 › 업비트 키)에서 업비트 키 넣기·바꾸기·지우기(쓰기 전용)
 // v2.17 account-switch: 다른 계정 키로 바꾸면서 기록을 모두 초기화
-export const FEATURES = ['notify', 'engine', 'remote', 'keys', 'account-switch'];
+export const FEATURES = ['notify', 'engine', 'remote', 'keys', 'account-switch', 'kakao-setup'];
 // 공식 문서 확인 필요(spec 11장 5번): 미체결 조회 경로, 주문 엔드포인트
 const UPBIT_API = 'https://api.upbit.com';
 const OPEN_ORDERS_PATH = '/v1/orders/open';
@@ -205,6 +205,7 @@ export function loadConfig(env, { processEnv = process.env } = {}) {
     // v2.4 카카오톡 매매 알림(선택)
     kakaoRestKey: isPlaceholder(env.KAKAO_REST_API_KEY) ? '' : String(env.KAKAO_REST_API_KEY).trim(),
     kakaoClientSecret: isPlaceholder(env.KAKAO_CLIENT_SECRET) ? '' : String(env.KAKAO_CLIENT_SECRET).trim(),
+    kakaoKeysFromEnv: kakaoKeysFromProcessEnv(processEnv),
     kakaoRedirectUri: String(env.KAKAO_REDIRECT_URI || '').trim() || `http://localhost:${port}/kakao/callback`,
     kakaoLinkUrl: String(env.KAKAO_LINK_URL || '').trim() || `http://localhost:${port}/`,
     notifyDailyMax: Number(env.NOTIFY_DAILY_MAX) > 0 ? Math.floor(Number(env.NOTIFY_DAILY_MAX)) : 100,
@@ -222,6 +223,7 @@ function digest(s) {
   return crypto.createHash('sha256').update(String(s)).digest();
 }
 
+const REMOTE_NOTIFY_ROUTES = new Set(['GET /api/notify/status', 'POST /api/notify/test', 'POST /api/notify/kakao/login', 'POST /api/notify/kakao/disconnect', 'POST /api/notify/kakao/keys', 'DELETE /api/notify/kakao/keys']);
 const NUM_RE = /^\d+(\.\d+)?$/;
 const MARKET_RE = /^[A-Z]{2,5}-[A-Z0-9]{1,15}$/;
 const UUID_RE = /^[0-9a-fA-F-]{36}$/;
@@ -234,7 +236,7 @@ export function createApp(config, {
   fetchImpl = globalThis.fetch,
   log = console.log,
   ledgerFile = path.join(SERVER_DIR, 'data', 'positions.json'),
-  kakaoTokenFile = path.join(SERVER_DIR, 'data', 'kakao-token.json'),
+  kakaoTokenFile = path.join(path.dirname(ledgerFile), 'kakao-token.json'),
   kakaoFetch = fetchImpl,
   now = () => Date.now(),
   pollMs = 1000,
@@ -603,7 +605,7 @@ export function createApp(config, {
     // v2.10 업비트 키 입력: 키가 없을 때 넣는 기능이라 키 검사보다 앞에서. 같은 출처(localhost 화면)에서만
     if (url.pathname === '/api/keys' || url.pathname.startsWith('/api/keys/')) return handleKeys(req, res, url, { channel: 'local' });
     // v2.4 카톡 알림: 업비트 키가 없어도(모의투자) 쓸 수 있도록 키 검사보다 앞에서 처리
-    if (url.pathname.startsWith('/api/notify/')) return handleNotify(req, res, route, cors);
+    if (url.pathname.startsWith('/api/notify/')) return handleNotify(req, res, route, cors, { channel: 'local' }, url);
     if (!config.keyConfigured) return fail(res, 503, 'key_not_configured', '.env에 API 키가 설정되지 않았습니다', cors);
 
     const q = url.searchParams;
@@ -875,14 +877,15 @@ export function createApp(config, {
       const out = await upbit('GET', '/v1/accounts', {});
       return send(res, out.status, out.body, out.headers || {});
     }
-    if (route === 'GET /api/notify/status' || route === 'POST /api/notify/test') {
+    // v0.6 카카오 키·연결도 원격에서 된다(키 저장·삭제·연결 해제는 PIN). 임의 문구 전송(/send)은 계속 막는다
+    if (REMOTE_NOTIFY_ROUTES.has(route)) {
       if (route === 'POST /api/notify/test') remoteAuth.audit({ device: device.name, login, action: route, result: 'ok' });
-      return handleNotify(req, res, route, {});
+      return handleNotify(req, res, route, {}, ctx, url);
     }
     if (url.pathname.startsWith('/api/engine/')) return handleEngine(req, res, url, ctx);
     // v2.10 업비트 키(spec-remote §4.4의 유일한 예외: 키 두 줄만, PIN 필수)
     if (url.pathname === '/api/keys' || url.pathname.startsWith('/api/keys/')) return handleKeys(req, res, url, ctx);
-    // 그 밖(직접 주문·주문 취소·주문 가능 조회·미체결·카카오 연결·알림 전송·등록 시작·모두 해제 등)은 원격에서 막는다
+    // 그 밖(직접 주문·주문 취소·주문 가능 조회·미체결·알림 전송·등록 시작·모두 해제 등)은 원격에서 막는다
     remoteAuth.audit({ device: device.name, login, action: route, result: 'remote_forbidden' });
     return fail(res, 403, 'remote_forbidden', '이 기능은 PC 화면(http://localhost)에서만 쓸 수 있어요');
   }
@@ -1446,11 +1449,99 @@ export function createApp(config, {
   // 결과 코드 → HTTP 상태. 카카오 쪽 실패도 브라우저 큐가 retryable로 판단하도록 본문에 담는다
   const notifyStatus = (out) => (out.ok ? 200 : out.code === 'not_configured' || out.code === 'not_connected' || out.code === 'reconnect' ? 409 : out.code === 'daily_limit' ? 429 : out.retryable ? 502 : 400);
 
-  async function handleNotify(req, res, route, cors) {
-    if (route === 'GET /api/notify/status') return send(res, 200, { ok: true, ...kakao.status() }, cors);
+  /** 카카오 콘솔에 등록할 주소. 원격이면 지금 접속한 https 주소, PC면 .env 값 */
+  function kakaoTarget(req, ctx) {
+    if (ctx.channel !== 'remote') return { channel: 'local', redirectUri: config.kakaoRedirectUri, linkUrl: config.kakaoLinkUrl };
+    const bare = (h) => `https://${String(h || '').trim().toLowerCase().replace(/:443$/, '')}`;
+    const base = [bare(req.headers['x-forwarded-host']), bare(req.headers.host)].find((o) => remoteOrigins.has(o)) || [...remoteOrigins][0];
+    return { channel: 'remote', redirectUri: `${base}/kakao/callback`, linkUrl: `${base}/`, deviceId: ctx.device?.id || '' };
+  }
+
+  const originOf = (u) => {
+    try { return new URL(u).origin; } catch (e) { return ''; }
+  };
+
+  function kakaoKeysBlocked(ctx) {
+    if (config.kakaoKeysFromEnv) return '서버 실행 설정(환경변수)에 카카오 키가 들어 있어 화면에서 바꿀 수 없어요.';
+    if (ctx.channel === 'remote' && !remoteAuth.pinConfigured) return '원격 PIN이 없어 휴대폰에서는 카카오 키를 넣을 수 없어요. 서버의 .env로 PIN을 먼저 정하세요.';
+    return '';
+  }
+
+  /** v0.6 카카오 키 저장(POST)·삭제(DELETE)와 원격 연결 해제. 키 원문은 응답·로그·감사 로그에 넣지 않는다 */
+  async function handleKakaoSecure(req, res, route, cors, ctx, url) {
+    const isSave = route === 'POST /api/notify/kakao/keys';
+    const isDelete = route === 'DELETE /api/notify/kakao/keys';
+    const action = isSave ? 'kakao_keys_set' : isDelete ? 'kakao_keys_delete' : 'kakao_disconnect';
+    if (ctx.channel !== 'remote' && req.headers.origin && !sameOrigins.has(req.headers.origin)) return fail(res, 403, 'bad_origin', '카카오 키는 이 서버의 화면에서만 넣을 수 있어요', cors);
+    if (url.search) return fail(res, 400, 'key_in_query', '주소에 값을 넣지 마세요(본문으로만 받아요)', cors);
+    if (!takeKeyAttempt(`${ctx.channel}:kakao`)) {
+      keyAudit(ctx, action, 'key_rate_limited');
+      return fail(res, 429, 'key_rate_limited', '시도가 너무 많아요. 10분 뒤에 다시 하세요', cors);
+    }
+    const body = await readRemoteJson(req, res);
+    if (body === undefined) return;
+    return keyLock(async () => {
+      const stop = (status, code, message) => {
+        keyAudit(ctx, action, code);
+        return fail(res, status, code, message, cors);
+      };
+      const blocked = isSave || isDelete ? kakaoKeysBlocked(ctx) : '';
+      if (blocked) return stop(409, 'kakao_keys_blocked', blocked);
+      if (sw.busy || sw.job) return stop(409, 'switching', '업비트 계정을 바꾸는 중이에요. 끝난 뒤 다시 하세요');
+      const g = keyPinGate(ctx, body);
+      if (g) {
+        keyAudit(ctx, action, g.body.code);
+        return send(res, g.status, g.body, cors);
+      }
+      const rest = typeof body.restKey === 'string' ? body.restKey.trim() : '';
+      const secret = typeof body.clientSecret === 'string' ? body.clientSecret.trim() : '';
+      if (isSave) {
+        if (!KAKAO_KEY_RE.test(rest)) return stop(400, 'key_format', rest ? 'REST API 키는 영문·숫자 20~100자예요(공백·기호 없이)' : 'REST API 키를 넣어 주세요');
+        if (!KAKAO_KEY_RE.test(secret)) return stop(400, 'key_format', secret ? '클라이언트 시크릿은 영문·숫자 20~100자예요(공백·기호 없이)' : '클라이언트 시크릿을 넣어 주세요');
+        if (rest === secret) return stop(400, 'key_format', '두 칸에 같은 값을 넣었어요');
+      }
+      const who = keyWho(ctx);
+      // 연결이 끊기기 전에 지금 받는 사람에게 알린다(본인이 아닐 때 알아채도록)
+      if (kakao.status().connected) await engine.notifyAndWait(`kakao:${action}:${now()}`, `🔔 카카오 알림 연결을 ${isSave ? '새 키로 바꾸려고 ' : ''}끊어요(${who.label}). 본인이 아니면 봇 화면을 확인하세요`, 3000);
+      if (isSave || isDelete) {
+        try {
+          if (isSave) setKakaoKeys(envFile, rest, secret);
+          else clearKakaoKeys(envFile);
+        } catch (e) {
+          log(`경고: .env의 카카오 키를 고치지 못했습니다(${e && e.code ? e.code : 'error'})`);
+          return stop(500, 'env_write_failed', '.env에 쓰지 못했어요(이전 키 그대로)');
+        }
+        kakao.setKeys(isSave ? rest : '', isSave ? secret : '');
+      } else {
+        kakao.disconnect();
+      }
+      keyAudit(ctx, action, 'ok');
+      log(`카카오 ${isSave ? '키를 저장했습니다' : isDelete ? '키를 지웠습니다' : '연결을 해제했습니다'}(${who.tag})`);
+      return send(res, 200, { ok: true, configured: kakao.configured }, cors);
+    });
+  }
+
+  async function handleNotify(req, res, route, cors, ctx, url) {
+    if (route === 'GET /api/notify/status') {
+      const t = kakaoTarget(req, ctx);
+      const blocked = kakaoKeysBlocked(ctx);
+      return send(res, 200, {
+        ok: true,
+        ...kakao.status(),
+        setup: { redirectUri: t.redirectUri, webDomain: originOf(t.linkUrl), canEditKeys: !blocked, blockedReason: blocked, pinRequired: ctx.channel === 'remote' || remoteAuth.pinConfigured }
+      }, cors);
+    }
     if (route === 'POST /api/notify/kakao/login') {
-      if (!kakao.configured) return fail(res, 409, 'not_configured', '.env에 카카오 키(KAKAO_REST_API_KEY, KAKAO_CLIENT_SECRET)가 없습니다', cors);
-      return send(res, 200, { ok: true, url: kakao.createAuthUrl() }, cors);
+      if (!kakao.configured) return fail(res, 409, 'not_configured', '카카오 키가 없어요. 먼저 REST API 키와 클라이언트 시크릿을 넣어 주세요', cors);
+      if (ctx.channel === 'remote') {
+        // 알림 받는 사람을 바꾸려면 먼저 연결 해제(PIN)를 거친다
+        if (kakao.status().connected) return fail(res, 409, 'already_connected', '이미 연결돼 있어요. 다른 계정으로 바꾸려면 먼저 [연결 해제]를 누르세요');
+        keyAudit(ctx, 'kakao_login', 'ok');
+      }
+      return send(res, 200, { ok: true, url: kakao.createAuthUrl(kakaoTarget(req, ctx)) }, cors);
+    }
+    if (route === 'POST /api/notify/kakao/keys' || route === 'DELETE /api/notify/kakao/keys' || (route === 'POST /api/notify/kakao/disconnect' && ctx.channel === 'remote')) {
+      return handleKakaoSecure(req, res, route, cors, ctx, url);
     }
     if (route === 'POST /api/notify/kakao/disconnect') {
       kakao.disconnect();
@@ -1475,10 +1566,10 @@ export function createApp(config, {
   }
 
   // 카카오 로그인 리다이렉트. 로컬 토큰 대신 1회용 state로 확인한다. 응답에는 코드·토큰을 넣지 않는다
-  async function handleKakaoCallback(req, res, url) {
+  async function handleKakaoCallback(req, res, url, channel = 'local') {
     if (req.method !== 'GET') return fail(res, 405, 'method_not_allowed', '허용되지 않은 메서드');
     const q = url.searchParams;
-    const out = await kakao.handleCallback({ code: q.get('code'), state: q.get('state'), error: q.get('error') });
+    const out = await kakao.handleCallback({ code: q.get('code'), state: q.get('state'), error: q.get('error'), channel, deviceOk: (id) => remoteAuth.list().some((d) => d.id === id) });
     const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
     const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>카카오 연결</title>`
       + `<style>body{font-family:system-ui,sans-serif;max-width:420px;margin:15vh auto;padding:0 16px;line-height:1.6}h1{font-size:1.2rem}</style></head>`
@@ -1592,7 +1683,8 @@ export function createApp(config, {
       const a = remoteAuth.authenticate(req.headers.cookie, chk.login, { count: false });
       return send(res, 200, healthBody({ remote: { channel: 'remote', paired: a.ok } }), a.ok || a.reason === 'none' ? {} : { 'Set-Cookie': clearDeviceCookie() });
     }
-    if (url.pathname === '/kakao/callback') return fail(res, 403, 'remote_forbidden', '카카오 연결은 PC 화면에서 해 주세요');
+    // 카카오에서 돌아올 때는 SameSite=Strict 기기 쿠키가 오지 않는다 → Tailscale 신원(checkRemote)과 등록 기기만 만들 수 있는 1회용 state로 확인
+    if (url.pathname === '/kakao/callback') return handleKakaoCallback(req, res, url, 'remote');
     if (url.pathname.startsWith('/api/')) return handleRemoteApi(req, res, url, chk.login);
     return serveStatic(req, res, rawUrl, url, true);
   }

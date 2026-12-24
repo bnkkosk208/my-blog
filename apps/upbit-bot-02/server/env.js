@@ -138,3 +138,22 @@ export function scrubEnvBackups(file) {
 export function clearUpbitKeys(file) {
   writeFileAtomic(file, replaceLines(readOr(file), UPBIT_KEY_NAMES.map((k) => [k, KEY_PLACEHOLDERS[k]])));
 }
+
+// ---------- v0.6 화면에서 넣는 카카오 앱 키 ----------
+export const KAKAO_KEY_NAMES = Object.freeze(['KAKAO_REST_API_KEY', 'KAKAO_CLIENT_SECRET']);
+// 업비트 키와 같은 이유로 영문·숫자만 받는다(.env에 다른 줄을 끼워 넣을 수 없음)
+export const KAKAO_KEY_RE = /^[A-Za-z0-9]{20,100}$/;
+
+/** 실행 환경에 카카오 키가 박혀 있으면 .env를 고쳐도 재시작 뒤 무시된다 */
+export function kakaoKeysFromProcessEnv(processEnv = process.env) {
+  return KAKAO_KEY_NAMES.some((k) => !!String(processEnv?.[k] ?? '').trim());
+}
+
+export function setKakaoKeys(file, restKey, clientSecret) {
+  if (!KAKAO_KEY_RE.test(String(restKey)) || !KAKAO_KEY_RE.test(String(clientSecret))) throw new Error('bad_key_format');
+  writeFileAtomic(file, replaceLines(readOr(file), [['KAKAO_REST_API_KEY', restKey], ['KAKAO_CLIENT_SECRET', clientSecret]]));
+}
+
+export function clearKakaoKeys(file) {
+  writeFileAtomic(file, replaceLines(readOr(file), KAKAO_KEY_NAMES.map((k) => [k, ''])));
+}

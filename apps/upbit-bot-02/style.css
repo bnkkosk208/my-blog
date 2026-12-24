@@ -813,3 +813,11 @@ body.is-remote .bar-actions { display: flex; gap: 8px; }
   .keys-buttons .btn { width: 100%; }
   .keys-choice-item { flex-basis: 100%; }
 }
+
+/* v0.6 카카오 키·주소 안내 */
+.kakao-setup { display: grid; gap: 8px; margin: 8px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+.kakao-setup[hidden], .kakao-setup [hidden] { display: none; }
+.kakao-setup p { margin: 2px 0; }
+.kakao-copy { display: flex; align-items: center; gap: 8px; }
+.kakao-copy code { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; user-select: all; }
+.kakao-copy .btn { flex: 0 0 auto; min-height: 44px; }

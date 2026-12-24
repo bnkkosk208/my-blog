@@ -9,14 +9,15 @@ const ALERT_THROTTLE_MS = 30 * 60 * 1000;
 const WARN_THROTTLE_MS = 10 * 60 * 1000;
 const RECENT_MAX = 10;
 
-export const DEFAULT_NOTIFY_SETTINGS = { on: false, paper: true, alerts: false };
+export const DEFAULT_NOTIFY_SETTINGS = { on: false, paper: true, alerts: false, daily: true };
 
 export function normalizeNotifySettings(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
   return {
     on: r.on === true,
     paper: r.paper !== false,
-    alerts: r.alerts === true
+    alerts: r.alerts === true,
+    daily: r.daily !== false // v0.6 아침 요약(서버 실행일 때만 보낸다)
   };
 }
 
@@ -105,7 +106,7 @@ export function createNotifier({
     }
     let d = null;
     try { d = await res.json(); } catch (e) { d = null; }
-    if (res.status === 401 || (res.status === 429 && d?.code === 'locked')) {
+    if ((res.status === 401 && d?.code !== 'pin_wrong') || (res.status === 429 && d?.code === 'locked')) {
       return { ok: false, code: 'local_token', message: d?.message || '로컬 토큰 인증 실패', retryable: false, auth: true };
     }
     if (res.status === 404 && path.startsWith('/api/notify/')) {
@@ -214,7 +215,9 @@ export function createNotifier({
     status: () => call('GET', '/api/notify/status'),
     test: () => call('POST', '/api/notify/test'),
     login: () => call('POST', '/api/notify/kakao/login'),
-    disconnect: () => call('POST', '/api/notify/kakao/disconnect'),
+    disconnect: (body) => call('POST', '/api/notify/kakao/disconnect', body),
+    saveKeys: (body) => call('POST', '/api/notify/kakao/keys', body),
+    deleteKeys: (body) => call('DELETE', '/api/notify/kakao/keys', body),
     resume() { paused = false; pump(); },
     get paused() { return paused; },
     get queueSize() { return queue.length; },
