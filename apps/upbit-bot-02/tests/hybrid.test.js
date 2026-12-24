@@ -16,7 +16,7 @@ import { hybridCardPoint, tradePoints, cardPointLines, buyHitNote } from '../ui/
 import { holdingView } from '../ui/slots.js';
 import { bench, makeDays, makeHours, settle, HOUR, DAY, T0 } from './helpers.js';
 
-const P = { ...STRATEGIES.hybrid.defaults, gapMult: 2 }; // 간격 1,000원, 추세 몫 70,000원, 단타 10,000원씩 3번
+const P = { ...STRATEGIES.hybrid.defaults, gapMult: 2, splits: 3, budgetKrw: 100000 }; // 간격 1,000원, 추세 몫 70,000원, 단타 10,000원씩 3번
 const CORE = unitOrderKrw({ budgetKrw: 70000 });
 const UNIT = unitOrderKrw({ budgetKrw: 30000, splits: 3 });
 const run = (o) => evaluate('hybrid', { days: makeDays(T0), hours: makeHours(T0), now: T0, params: P, price: 100000, memo: {}, ...o });
@@ -404,15 +404,37 @@ test('시작 전 한도: 추세 몫이 1회 최대보다 크면 나눠 사지 �
   await b.m.start('s1');
   assert.ok(b.pos().core);
   const s = defaultSlot('s1');
-  const live = (o = {}) => startLimitError(s, { mode: 'live', maxOrderKrw: 70000, maxMarketKrw: 100000, ...o });
+  const live = (o = {}) => startLimitError(s, { mode: 'live', maxOrderKrw: 40000, maxMarketKrw: 50000, ...o });
   assert.equal(live(), '', '.env.example의 기본 한도로 바로 시작');
-  assert.match(live({ maxOrderKrw: 50000 }), /MAX_ORDER_KRW.*이상으로 올리/);
-  assert.match(live({ maxMarketKrw: 60000 }), /MAX_MARKET_KRW/);
-  s.safety.maxOrderLive = 50000;
+  assert.match(live({ maxOrderKrw: 30000 }), /MAX_ORDER_KRW.*이상으로 올리/);
+  assert.match(live({ maxMarketKrw: 40000 }), /MAX_MARKET_KRW/);
+  s.safety.maxOrderLive = 30000;
   assert.match(live(), /1회 최대 주문금액\(실거래\)/);
   assert.equal(startLimitError(s, { mode: 'paper' }), '');
   const env = fs.readFileSync(new URL('../server/.env.example', import.meta.url), 'utf8');
-  for (const line of ['DRY_RUN=true', 'MAX_ORDER_KRW=70000', 'MAX_MARKET_KRW=100000']) assert.match(env, new RegExp(`^${line}$`, 'm'));
+  for (const line of ['DRY_RUN=true', 'MAX_ORDER_KRW=40000', 'MAX_MARKET_KRW=50000']) assert.match(env, new RegExp(`^${line}$`, 'm'));
+});
+
+test('기본값(종목당 50,000원·단타 1번): 추세 몫 35,000원, 단타 15,000원 한 번, 절반 매도도 최소 주문을 넘는다', async () => {
+  const d = STRATEGIES.hybrid.defaults;
+  assert.equal(validateParams('hybrid', d).ok, true);
+  assert.equal(validateParams('hybrid', { ...d, splits: 3 }).ok, false, '3번이면 1회분이 5,000원이라 막는다');
+  const b = hb({ krw: 100000, params: { splits: d.splits, budgetKrw: d.budgetKrw } });
+  await b.m.start('s1');
+  await b.tick(100000);
+  assert.equal(Math.round(b.pos().core.cost / 100), 350);
+  await b.tick(99000);
+  assert.equal(b.pos().swing.buys, 1);
+  assert.equal(Math.round(b.pos().swing.cost / 100), 150);
+  assert.ok(b.pos().cost <= 50000);
+  await b.tick(97000);
+  assert.equal(b.pos().swing.buys, 1, '더 내려와도 다시 사지 않는다');
+  const q = b.pos().swing.qty;
+  await b.tick(100200);
+  assert.equal(b.pos().swing.stage, 2);
+  assert.ok(Math.abs(b.pos().swing.qty - q / 2) < 1e-7);
+  assert.ok((q / 2) * 100200 > 5000);
+  same(b);
 });
 
 test('휴대폰: 추세 몫을 늘리면 한 번에 쓰는 돈이 커지므로 한도 늘리기로 본다', () => {

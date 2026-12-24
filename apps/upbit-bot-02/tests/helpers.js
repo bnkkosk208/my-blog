@@ -45,7 +45,9 @@ export function bench({ strategy = 'pullback', slots, params = {}, account = {},
   ctx.settings.slots = slots || [defaultSlot('s1', 'KRW-BTC')];
   for (const s of ctx.settings.slots) {
     s.strategyId = strategy;
-    Object.assign(s.params[strategy], strategy !== 'trend' ? { gapMult: 2 } : {}, params);
+    Object.assign(s.params[strategy], strategy !== 'trend' ? { gapMult: 2 } : {}, strategy === 'hybrid' ? { splits: 3, budgetKrw: 100000 } : {}, params);
+    // 시험은 추세 몫 70,000원 기준(기본값이 바뀌어도 그대로)
+    if (strategy === 'hybrid') s.safety.maxOrderLive = Math.max(s.safety.maxOrderLive, 70000);
   }
   Object.assign(ctx.settings.account, account);
   for (const s of ctx.settings.slots) ctx.prices[s.market] = 100000;

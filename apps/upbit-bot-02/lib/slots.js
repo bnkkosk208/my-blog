@@ -42,7 +42,7 @@ export function defaultParams() {
 }
 
 export function defaultSafety() {
-  return { maxOrderPaper: 0, maxOrderLive: 70000 };
+  return { maxOrderPaper: 0, maxOrderLive: 40000 };
 }
 
 export function defaultSlot(id, market = 'KRW-BTC') {
