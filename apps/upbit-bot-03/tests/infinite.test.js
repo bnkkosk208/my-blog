@@ -49,6 +49,126 @@ test('신호 상태: 같은 하루 봉이면 그대로, 새 봉에서만 바뀐�
   assert.notEqual(nextSignal(s, days, 10), s, '날수를 바꾸면 다시 센다');
 });
 
+// ---------- 이탈 신호 며칠째(spec 9장) ----------
+/** 마감마다 평균 위·아래를 정하는 실험대. 정하지 않은 날은 조금씩 오른다(평균 위). close9(down, n): 하루 봉 n개를 마감시킨다 */
+function signalBench(o) {
+  const b = bench(o);
+  const down = new Map();
+  b.daysOf = (now) => makeDays(now).map((d) => ({ ...d, c: down.has(d.t) ? (down.get(d.t) ? 90000 : 120000) : 100000 + (50 * (d.t - T0)) / DAY }));
+  b.mark = (isDown, n = 1) => {
+    const today = Math.floor(b.now / DAY) * DAY;
+    for (let k = 0; k < n; k += 1) down.set(today + k * DAY, isDown);
+    return today + n * DAY + 6000 - b.now;
+  };
+  b.close9 = async (isDown) => b.beat(b.mark(isDown));
+  b.told = () => b.notices().filter((l) => l.notice.startsWith('signal')).map((l) => `${l.notice}:${l.days}`);
+  b.restart = async () => { b.make(); await b.m.start('s1'); };
+  return b;
+}
+const heldBench = async (o) => {
+  const b = signalBench(o);
+  await b.m.start('s1');
+  await b.bar(2);
+  assert.ok(b.pos());
+  return b;
+};
+
+test('며칠째: 1·2·3일째로 늘고 2일째에만 한 번 더 알린다. 풀린 뒤 다시 뜨면 1일째부터. 매도 주문은 0건', async () => {
+  const b = await heldBench();
+  let orders = 0;
+  const sell = b.broker.marketSell.bind(b.broker);
+  b.broker.marketSell = (...a) => { orders += 1; return sell(...a); };
+  const seen = [];
+  for (const down of [true, true, true, false, true, true]) {
+    await b.close9(down);
+    await b.bar(3);
+    await b.restart(); // 같은 날 다시 켜도 겹치지 않는다
+    await b.bar();
+    seen.push(b.ind().signalDays);
+  }
+  assert.deepEqual(seen, [1, 2, 3, 0, 1, 2]);
+  assert.deepEqual(b.told(), ['signal-on:1', 'signal-decide:2', 'signal-off:0', 'signal-on:1', 'signal-decide:2']);
+  assert.deepEqual([orders, sells(b), !!b.pos()], [0, 0, true]);
+});
+
+test('며칠째: 꺼져 있던 날도 센다. 켰을 때 이미 2일째 이상이면 한 건만 알린다', async () => {
+  const b = await heldBench();
+  b.now += b.mark(true, 4); // 꺼진 사이 4일 연속 아래로 마감
+  await b.restart();
+  await b.bar(2);
+  assert.deepEqual([b.ind().signalDays, b.told()], [4, ['signal-on:4']]);
+  await b.close9(true);
+  assert.deepEqual([b.ind().signalDays, b.told().length], [5, 1]);
+  const c = await heldBench();
+  await c.close9(true); // 첫날은 알렸고 2일째 마감 때는 꺼져 있었다
+  c.now += c.mark(true, 3);
+  await c.restart();
+  await c.bar(2);
+  assert.deepEqual(c.told(), ['signal-on:1', 'signal-decide:4']);
+});
+
+test('며칠째: 새 하루 봉이 늦으면 늘리지 않고, 오래된 봉으로 2일째를 알리지 않는다', async () => {
+  const b = await heldBench();
+  await b.close9(true);
+  b.dayAt = b.now; // 다음 날 봉이 아직 오지 않는다
+  await b.close9(true);
+  assert.deepEqual([b.ind().ready, b.ind().signalDays, b.told()], [false, 1, ['signal-on:1']]);
+  b.dayAt = null;
+  await b.beat(16000);
+  assert.deepEqual([b.ind().ready, b.ind().signalDays, b.told()], [true, 2, ['signal-on:1', 'signal-decide:2']]);
+  // 예전 버전이 남긴 2일째 상태(decidedDay 없음)를 며칠 뒤 읽었는데 그사이 풀렸다
+  const c = await heldBench();
+  await c.close9(true);
+  await c.close9(true);
+  c.logs.length = 0;
+  c.saved = JSON.parse(JSON.stringify(c.saved).replace(/,"decidedDay":\d+/, ''));
+  assert.ok(!JSON.stringify(c.saved).includes('decidedDay'));
+  c.dayAt = c.now;
+  c.now += c.mark(false, 1);
+  await c.restart();
+  assert.deepEqual([c.ind().ready, c.told()], [false, []]);
+  c.dayAt = null;
+  await c.beat(16000);
+  assert.deepEqual(c.told(), ['signal-off:0']);
+});
+
+test('며칠째 (Review): 켰을 때 새 하루 봉이 늦으면 옛 봉으로 팔지 정하라고 알리지 않는다', async () => {
+  for (const last of [false, true]) { // 늦게 온 봉: 풀림 / 계속 아래
+    const b = await heldBench();
+    b.now += b.mark(true, 3);
+    b.dayAt = b.now;
+    b.now += b.mark(last);
+    await b.restart();
+    assert.deepEqual([b.ind().ready, b.ind().signalDays, b.told()], [false, 3, []]);
+    b.dayAt = null;
+    await b.beat(16000);
+    assert.deepEqual([b.ind().ready, b.told()], [true, last ? ['signal-on:4'] : []]);
+  }
+});
+
+test('며칠째: 예전 저장 상태(일째 정보 없음)를 읽으면 그대로 세고 아직 안 알린 2일째를 한 번 알린다', async () => {
+  const b = await heldBench();
+  await b.close9(true);
+  await b.close9(true);
+  b.logs.length = 0;
+  b.saved = JSON.parse(JSON.stringify(b.saved).replace(/,"decidedDay":\d+/, ''));
+  assert.ok(!JSON.stringify(b.saved).includes('decidedDay'));
+  for (let i = 0; i < 2; i += 1) { await b.restart(); await b.bar(2); }
+  assert.deepEqual([b.ind().signalDays, b.told()], [2, ['signal-decide:2']]);
+});
+
+test('며칠째: 보유가 없으면 2일째를 알리지 않는다. 뒤에 직접 사도 카드는 일째에 맞고 카톡은 없다', async () => {
+  const b = signalBench();
+  await b.close9(true);
+  await b.m.start('s1');
+  await b.bar(2);
+  await b.close9(true);
+  assert.deepEqual([b.pos(), b.ind().signalDays, b.told()], [null, 2, ['signal-on:1']]);
+  assert.equal((await b.e().manualBuy({ krw: 10000, ackSignal: true })).ok, true);
+  await b.close9(true);
+  assert.deepEqual([!!b.pos(), b.ind().signalDays, b.told()], [true, 3, ['signal-on:1']]);
+});
+
 test('판단: 비어 있든 보유 중이든 이탈 신호면 사지도 팔지도 않는다. 가격이 0에 가까워도 매도는 없다', () => {
   const position = { qty: 1, cost: 100050, avgPrice: 100000 };
   for (const pos of [null, position]) {

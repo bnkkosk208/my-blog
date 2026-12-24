@@ -40,7 +40,10 @@ const won = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
 
 /** 이탈 신호·이탈 주의·평균 위 한 줄(cycleView 값) */
 export function signalText(i = {}, { maDays = 20, held = true } = {}) {
-  if (i.signal === 'on') return held ? `⚠ 이탈 신호 · ${kstWhen(i.signalSince)}부터` : '이탈 신호 · 기다리는 중';
+  if (i.signal === 'on') {
+    if (!held) return '이탈 신호 · 기다리는 중';
+    return i.signalDays >= 2 ? `⚠ 이탈 신호 ${i.signalDays}일째 · 팔지 정할 때예요` : `⚠ 이탈 신호 1일째 · ${kstWhen(i.signalSince)}부터`;
+  }
   if (!i.ready || !i.signal) return `${maDays}일 평균을 확인하는 중`;
   if (i.signal === 'caution') return `이탈 주의 · 지금 ${maDays}일 평균 아래예요(오전 9시에 확정)`;
   return `✓ ${maDays}일 평균 위${Number.isFinite(i.maGap) ? ` · ${fmtGapPct(i.maGap)}` : ''}`;
@@ -65,20 +68,19 @@ function nextText(i, { held, running, halted, exitOnly, buyBlock }) {
  * @param {{ view:object, maDays:number, held:boolean, running:boolean, empty?:boolean, halted?:boolean, exitOnly?:boolean, buyBlock?:string, error?:string }} o
  *   view: cycleView 결과(지금 보유분으로 계산한 것) / empty: 봉을 받았지만 평균을 낼 만큼 없음 / halted: 전체 손실 한도에 닿음
  * @returns {{ tone:'ok'|'warn'|'bad'|'wait', alarm:boolean, notes:Array<{cls,text}>, sig:string, sub:string[], cycle:string, round, splits, next:string, spent, left, avgPrice, takeLine, takeGapText, aria:string }}
- *   alarm: 이탈 신호이고 팔 것이 있음 → 빨간 테두리와 강조된 [매도]
+ *   alarm: 이탈 신호가 2일째 이상이고 팔 것이 있음 → 빨간 테두리와 강조된 [매도]
  */
 export function cardView({ view: i, maDays = 20, held = false, running = false, empty = false, halted = false, exitOnly = false, buyBlock = '', error = '' }) {
   const on = i.signal === 'on';
   const known = on || (i.ready && !!i.signal);
   const tone = on ? (held ? 'bad' : 'wait') : !known ? 'wait' : i.signal === 'caution' ? 'warn' : 'ok';
   const sig = !known && empty ? `봉이 모자라 ${maDays}일 평균을 낼 수 없어요` : signalText(i, { maDays, held });
-  const sub = [];
+  const sub = on && held ? [i.signalNote] : [];
   if (known && i.ma > 0) {
     const gap = Number.isFinite(i.maGap) && i.signal !== 'off' ? ` (지금 ${fmtGapPct(i.maGap)})` : '';
     sub.push(`${maDays}일 평균 ${fmtPrice(i.ma)}원${gap}`);
   }
   if (on && i.releasing) sub.push('오늘 이대로 마감하면 풀려요');
-  if (on && held) sub.push('봇은 팔지 않아요. 팔려면 [매도]를 누르세요.');
   const notes = [];
   if (halted) notes.push({ cls: 'bad', text: '손실 한도 도달 · 새 매수 멈춤' });
   if (error && !running) notes.push({ cls: 'bad', text: `오류 · ${error}` });
@@ -89,7 +91,7 @@ export function cardView({ view: i, maDays = 20, held = false, running = false, 
   const cycle = `${i.cycleNo}번째 사이클`;
   return {
     tone,
-    alarm: on && held,
+    alarm: on && held && i.signalDays >= 2,
     notes,
     sig,
     sub,

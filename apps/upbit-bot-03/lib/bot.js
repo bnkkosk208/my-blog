@@ -3,7 +3,7 @@
 // 매도는 익절(evaluate)과 사용자의 [매도]뿐이다. 이탈 신호·손실 한도는 새 매수만 쉰다
 import {
   evaluate, validateParams, STRATEGIES, strategyUnits, TREND_UNIT, BAR_UNIT, BAR_MS, BAR_LATE_MS, daysFresh, barsFresh, lastBarStart, orderCapError, reinvestedParams, reinvestGain,
-  freshCycle, cyclePlan, cycleProgress, unitOk, POOR_MSG
+  freshCycle, cyclePlan, cycleProgress, unitOk, POOR_MSG, signalDays, signalDecided
 } from './strategies.js';
 import { kstDateKey, formatKst, confirmedOnly, settledDays, nextCloseTime } from './candles.js';
 import { calcOrderKrw, canSell, realizedPnl, floor8, money, FEE_RATE } from './market-rules.js';
@@ -457,23 +457,34 @@ export class BotEngine extends EventTarget {
 
   /**
    * 이탈 신호의 확정 상태를 저장하고, 바뀌었으면 하루 봉 하나에 한 번만 알린다
+   * 신호가 2일째 이상이면 '팔지 정할 때'를 신호마다 한 번 알린다(발생 알림과 겹치면 그 한 건으로 끝낸다. 보유가 없으면 보내지 않는다)
    * 알리기 전에 디스크에 적어 두어 다시 켜도 겹치지 않는다. 꺼진 사이 바뀌었으면 켠 뒤 지금 상태를 한 번 알린다
    */
   applySignal({ signal, indicators: i }) {
-    if (!signal || signal === this.state.signal) return;
-    signal = { ...signal, market: this.config.market };
-    this.state.signal = signal;
-    if (signal.on === signal.notifiedOn || signal.day === signal.notifiedDay) return;
-    this.state.signal = { ...signal, notifiedOn: signal.on, notifiedDay: signal.day };
-    this.saveNow();
+    if (!signal) return;
+    if (signal !== this.state.signal) {
+      signal = { ...signal, market: this.config.market };
+      this.state.signal = signal;
+    }
+    const days = signalDays(signal);
+    // 오래된 하루 봉으로는 '팔지 정할 때'를 알리지 않는다(그사이 풀렸을 수 있다). 새 봉이 확인되면 그때 알린다
+    const sure = days < 2 || i.ready;
+    const flip = sure && signal.on !== signal.notifiedOn && signal.day !== signal.notifiedDay;
+    const decide = sure && days >= 2 && !signalDecided(signal);
+    if (!flip && !decide) return;
     const pos = this.state.position;
+    this.state.signal = { ...signal, ...(flip ? { notifiedOn: signal.on, notifiedDay: signal.day } : {}), ...(decide ? { decidedDay: signal.day } : {}) };
+    this.saveNow();
+    if (!flip && !pos) return;
     const price = this.getPrice(this.config.market);
-    this.notice(signal.on ? 'signal-on' : 'signal-off', signal.on ? 'warn' : 'info',
-      signal.on ? `이탈 신호 — 하루 봉이 ${signal.maDays}일 평균 아래로 마감했습니다. 봇은 팔지 않고 새 매수만 쉽니다` : '이탈 신호 해제 — 다시 사기 시작합니다',
-      { ma: signal.ma, maDays: signal.maDays, close: signal.close, since: signal.since, day: signal.day, held: !!pos, round: i.round, splits: i.splits, halted: !!this.limits?.lossHalted, dryRun: !!pos?.dryRun, ...(pos && price > 0 ? { pnlPct: (pos.qty * price - pos.cost) / pos.cost } : {}) });
+    const msg = !signal.on ? '이탈 신호 해제 — 다시 사기 시작합니다'
+      : pos && days >= 2 ? `이탈 신호 ${days}일째 — 팔지 정할 때입니다. 봇은 팔지 않습니다`
+        : `이탈 신호 — 하루 봉이 ${signal.maDays}일 평균 아래로 마감했습니다. 봇은 팔지 않고 새 매수만 쉽니다`;
+    this.notice(!flip ? 'signal-decide' : signal.on ? 'signal-on' : 'signal-off', signal.on ? 'warn' : 'info', msg,
+      { ma: signal.ma, maDays: signal.maDays, close: signal.close, since: signal.since, day: signal.day, days, held: !!pos, round: i.round, splits: i.splits, halted: !!this.limits?.lossHalted, dryRun: !!pos?.dryRun, ...(pos && price > 0 ? { pnlPct: (pos.qty * price - pos.cost) / pos.cost } : {}) });
   }
 
-  /** 알림으로도 보낼 일. 로그 한 줄에 notice(종류)와 값을 담는다: 'signal-on' | 'signal-off' | 'take-profit' | 'splits-done' */
+  /** 알림으로도 보낼 일. 로그 한 줄에 notice(종류)와 값을 담는다: 'signal-on' | 'signal-decide' | 'signal-off' | 'take-profit' | 'splits-done' */
   notice(type, kind, msg, extra = {}) {
     return this.log(kind, msg, { notice: type, cycle: this.state.cycle.no, ...extra });
   }

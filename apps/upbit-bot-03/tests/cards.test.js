@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { cardActionsView, acctDiffView } from '../ui/slots.js';
 import { slotLockNote } from '../ui/slot-dialog.js';
 import { cardView, kstWhen } from '../ui/points.js';
-import { cycleView, freshCycle } from '../lib/strategies.js';
+import { cycleView, firstDayText, freshCycle } from '../lib/strategies.js';
 import { bench } from './helpers.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -109,7 +109,8 @@ test('cards-7 (Review) 카드 매도 뒤 숨은 매도 버튼 대신 같은 카�
 const NOW = Date.UTC(2026, 11, 24, 5, 5);
 const NINE = Date.UTC(2026, 11, 24);
 const P = { budgetKrw: 250000, splits: 40, takePct: 5, maDays: 20 };
-const sigOf = (on) => ({ on, since: NINE - 86400000, day: NINE - 86400000, ma: 100000000, close: on ? 98000000 : 103000000, maDays: 20 });
+// n: 이탈 신호 며칠째인지(판단에 쓴 하루 봉은 12/23 봉으로 같다)
+const sigOf = (on, n = 2) => ({ on, since: NINE - (n - 1) * 86400000, day: NINE - 86400000, ma: 100000000, close: on ? 98000000 : 103000000, maDays: 20 });
 const posOf = (rounds, avgPrice = 100000000) => ({ market: 'KRW-BTC', qty: (rounds * 6250) / 1.0005 / avgPrice, avgPrice, cost: rounds * 6250, buys: rounds });
 function card({ on = false, price = 103100000, rounds = 0, no = 3, ready = true, signal = sigOf(on), params = P, ...o } = {}) {
   const position = rounds ? posOf(rounds) : null;
@@ -132,10 +133,22 @@ test('상태표 2 이탈 주의', () => {
 
 test('상태표 3 이탈 신호, 보유: 빨간 테두리·강조, 봇은 팔지 않는다는 안내', () => {
   const v = card({ on: true, rounds: 12, price: 97100000 });
-  assert.deepEqual([v.tone, v.alarm, v.sig], ['bad', true, '⚠ 이탈 신호 · 12/23 오전 9시부터']);
-  assert.deepEqual(v.sub, ['20일 평균 100,000,000원 (지금 −2.9%)', '봇은 팔지 않아요. 팔려면 [매도]를 누르세요.']);
+  assert.deepEqual([v.tone, v.alarm, v.sig], ['bad', true, '⚠ 이탈 신호 2일째 · 팔지 정할 때예요']);
+  assert.deepEqual(v.sub, ['이틀 연속 20일 평균 아래로 마감했어요. 봇은 팔지 않아요', '20일 평균 100,000,000원 (지금 −2.9%)']);
   assert.deepEqual([v.round, v.next], [12, '쉬는 중(이탈 신호)']);
   assert.match(v.aria, /3번째 사이클, ⚠ 이탈 신호.*12\/40회, 쉬는 중/);
+});
+
+test('이탈 신호 일째: 첫날은 지켜보라는 안내만(강조 없음), 2일째부터 강조, 3일째부터는 숫자만 늘어난다', () => {
+  const first = card({ signal: sigOf(true, 1), rounds: 12, price: 97100000 });
+  assert.deepEqual([first.alarm, first.sig, first.sub[0]], [false, '⚠ 이탈 신호 1일째 · 12/24 오전 9시부터', '내일 오전 9시 마감을 보고 팔지 정하세요']);
+  const third = card({ signal: sigOf(true, 3), rounds: 12, price: 97100000 });
+  assert.deepEqual([third.alarm, third.sig, third.sub[0]], [true, '⚠ 이탈 신호 3일째 · 팔지 정할 때예요', '3일 연속 20일 평균 아래로 마감했어요. 봇은 팔지 않아요']);
+  // 자정이 지나면 다음 마감은 오늘 오전 9시다
+  assert.match(firstDayText(NINE - 86400000, NINE + 14.9 * 3600000), /^내일/);
+  assert.match(firstDayText(NINE - 86400000, NINE + 15.1 * 3600000), /^오늘/);
+  // 예전·깨진 저장 상태에서도 멈추지 않는다
+  assert.equal(card({ signal: { ...sigOf(true), since: undefined }, rounds: 1 }).alarm, false);
 });
 
 test('상태표 4 이탈 신호인데 현재가는 평균 위', () => {
@@ -148,7 +161,7 @@ test('상태표 4 이탈 신호인데 현재가는 평균 위', () => {
 test('상태표 5 이탈 신호, 미보유', () => {
   const v = card({ on: true, price: 97000000 });
   assert.deepEqual([v.tone, v.alarm, v.sig, v.round, v.splits, v.next], ['wait', false, '이탈 신호 · 기다리는 중', 0, 40, '신호가 풀리면 시작해요']);
-  assert.ok(!v.sub.some((t) => t.includes('[매도]')), '팔 것이 없으면 매도 안내도 없다');
+  assert.ok(!v.sub.some((t) => /팔/.test(t)), '팔 것이 없으면 판단 문구도 없다');
 });
 
 test('상태표 6 다 삼: 신호 줄은 그대로, 더 사지 않는다', () => {

@@ -1,5 +1,5 @@
 // 전략: 같은 입력 → 같은 출력인 순수 함수 (DOM·시간·네트워크 의존 없음)
-import { DAY_MS, dayStartUtc, nextCloseTime, unitMs } from './candles.js';
+import { DAY_MS, dayStartUtc, kstDateKey, nextCloseTime, unitMs } from './candles.js';
 import { FEE_RATE, MIN_ORDER_KRW, canSell } from './market-rules.js';
 
 export const STRATEGIES = {
@@ -159,6 +159,7 @@ export function daysFresh(days, now) {
  * 새 하루 봉이 없으면 앞 상태(prev)를 그대로 돌려준다(같은 객체) — 자료가 오래돼도 마지막 확정 상태가 남는다
  * since: 지금 상태가 확정된 시각(오전 9시), day: 판단에 쓴 하루 봉의 시작 시각
  * notifiedOn·notifiedDay: 마지막으로 알린 상태와 그때의 하루 봉(엔진이 바꾼다)
+ * decidedDay: '팔지 정할 때'(2일째 이상)를 마지막으로 다룬 하루 봉(엔진이 바꾼다)
  */
 export function nextSignal(prev, days, maDays) {
   const end = days.length - 1;
@@ -175,9 +176,25 @@ export function nextSignal(prev, days, maDays) {
     if (!b.up !== on) { start = false; break; }
   }
   let since = days[i].t + DAY_MS;
-  if (start && prev && prev.on === on && prev.maDays === maDays) since = Math.min(since, prev.since);
-  return { on, since, day, ma: t.ma, close: t.close, maDays, notifiedOn: !!prev?.notifiedOn, notifiedDay: prev?.notifiedDay ?? null };
+  if (start && prev && prev.on === on && prev.maDays === maDays && prev.since > 0) since = Math.min(since, prev.since);
+  return { on, since, day, ma: t.ma, close: t.close, maDays, notifiedOn: !!prev?.notifiedOn, notifiedDay: prev?.notifiedDay ?? null, decidedDay: prev?.decidedDay ?? null };
 }
+
+/** 이탈 신호 일째: 신호가 시작된 마감부터 마지막으로 확인한 마감까지 센 수(새 하루 봉이 없으면 늘지 않는다). 신호가 없으면 0 */
+export function signalDays(signal) {
+  if (!signal?.on) return 0;
+  const n = Math.round((signal.day + DAY_MS - signal.since) / DAY_MS) + 1;
+  return n >= 1 ? n : 1;
+}
+/** 이번 신호의 '팔지 정할 때'를 이미 다뤘는지. 예전 저장 상태에는 decidedDay가 없다(아직으로 본다) */
+export const signalDecided = (signal) => signal.decidedDay != null && signal.decidedDay + DAY_MS >= signal.since;
+/** 신호 첫날의 안내. 다음 마감은 자정이 지나면 '오늘' 오전 9시다 */
+export function firstDayText(day, now) {
+  const word = kstDateKey(now) < kstDateKey(day + 2 * DAY_MS) ? '내일' : '오늘';
+  return `${word} 오전 9시 마감을 보고 팔지 정하세요`;
+}
+/** 2일째부터의 안내 */
+export const decideText = (n, maDays) => `${n === 2 ? '이틀' : `${n}일`} 연속 ${maDays}일 평균 아래로 마감했어요. 봇은 팔지 않아요`;
 
 /** 지금 살 수 있는 15분봉(막 마감됐고 늦지 않은 것). 없으면 null */
 export function freshBar(bars, now) {
@@ -218,6 +235,8 @@ export function cycleView({ signal = null, ready = false, price, now, position =
     signal: !signal ? null : signal.on ? 'on' : below ? 'caution' : 'off',
     signalSince: signal?.since ?? null,
     signalDay: signal?.day ?? null,
+    signalDays: signalDays(signal),
+    signalNote: !signal?.on ? '' : signalDays(signal) >= 2 ? decideText(signalDays(signal), signal.maDays) : firstDayText(signal.day, now),
     releasing: !!signal?.on && priced && !below,
     cycleNo: c.no,
     round: p.round,

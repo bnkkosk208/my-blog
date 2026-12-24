@@ -373,7 +373,7 @@ test('서버: /health features, /api/notify/* 로컬 토큰 없으면 401, 업�
   try {
     const h = await s.call('GET', '/health', undefined, null);
     assert.deepEqual(h.body.features, ['notify', 'engine', 'remote', 'keys', 'account-switch', 'kakao-setup']);
-    assert.equal(h.body.version, '0.1.0');
+    assert.equal(h.body.version, '0.2.0');
     assert.equal(h.body.keyConfigured, false);
     assert.equal((await s.call('GET', '/api/notify/status', undefined, null)).status, 401);
     assert.equal((await s.call('POST', '/api/notify/send', { id: 'x', text: 'y' }, 'bad')).status, 401);
@@ -616,11 +616,15 @@ test('main.js: 알림은 새 로그(addLog)에서만 — 저장 로그 복원 �
 // ---------- 03호 알림(spec 4장) ----------
 const ON = { on: true, paper: true, alerts: false };
 const DAY24 = Date.UTC(2026, 11, 23);
-const noticeEntry = (extra) => ({ at: Date.UTC(2026, 11, 24, 0, 0, 6), mode: 'paper', kind: 'warn', slotId: 's1', market: 'KRW-BTC', msg: 'x', cycle: 3, round: 12, splits: 40, ma: 61900000, maDays: 20, close: 61000000, day: DAY24, held: true, pnlPct: -0.0312, ...extra });
+const noticeEntry = (extra) => ({ at: Date.UTC(2026, 11, 24, 0, 0, 6), mode: 'paper', kind: 'warn', slotId: 's1', market: 'KRW-BTC', msg: 'x', cycle: 3, round: 12, splits: 40, ma: 61900000, maDays: 20, close: 61000000, day: DAY24, days: 1, held: true, pnlPct: -0.0312, ...extra });
 const textOf = (extra) => notifyPlan(noticeEntry(extra), ON, { korean: '비트코인' })?.text;
 
 test('알림 문구: 이탈 신호 발생·해제, 익절, 회차 소진', () => {
-  assert.equal(textOf({ notice: 'signal-on' }), '[모의] ⚠ 이탈 신호 · 비트코인(BTC)\n종가 61,000,000원 · 20일 평균 61,900,000원\n12/40회 · 손익 −3.1%\n봇은 팔지 않아요. 앱에서 확인하세요\n12/24 09:00:06 KST');
+  assert.equal(textOf({ notice: 'signal-on' }), '[모의] ⚠ 이탈 신호 1일째 · 비트코인(BTC)\n종가 61,000,000원 · 20일 평균 61,900,000원\n12/40회 · 손익 −3.1%\n봇은 팔지 않아요. 내일 오전 9시 마감을 보고 팔지 정하세요\n12/24 09:00:06 KST');
+  const second = '[모의] 이탈 신호 2일째 · 팔지 정할 때예요\n비트코인(BTC)\n종가 61,000,000원 · 20일 평균 61,900,000원\n12/40회 · 손익 −3.1%\n이틀 연속 20일 평균 아래로 마감했어요. 봇은 팔지 않아요\n12/24 09:00:06 KST';
+  assert.equal(textOf({ notice: 'signal-decide', days: 2 }), second);
+  assert.equal(textOf({ notice: 'signal-on', days: 2 }), second, '켰을 때 이미 2일째면 발생 알림이 판단 문구를 담는다');
+  assert.ok(len(notifyPlan(noticeEntry({ notice: 'signal-decide', days: 123 }), ON, { korean: '가'.repeat(60) }).text) <= 193);
   assert.match(textOf({ notice: 'signal-on', held: false, round: 0, pnlPct: undefined }), /보유 없음\n신호가 풀릴 때까지 새로 사지 않아요/);
   assert.match(textOf({ notice: 'signal-off' }), /이탈 신호 해제 · 비트코인\(BTC\)[\s\S]*다시 사기 시작해요/);
   assert.match(textOf({ notice: 'signal-off', round: 40 }), /다 산 상태라 익절을 기다려요/);

@@ -2,7 +2,7 @@
 // 정한 항목만 골라 담는다. 키·토큰·계정·주소·IP와 오류 문장(그런 값이 섞일 수 있음)은 넣지 않는다
 import fs from 'node:fs';
 import path from 'node:path';
-import { reinvestGain, cycleProgress } from '../lib/strategies.js';
+import { reinvestGain, cycleProgress, signalDays } from '../lib/strategies.js';
 import { kstDateKey, KST_OFFSET_MS } from '../lib/candles.js';
 
 export const REPORT_HOUR_KST = 6;
@@ -31,7 +31,7 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
       strategy: s.strategyId,
       params: { budgetKrw: p.budgetKrw, splits: p.splits, takePct: p.takePct, maDays: p.maDays },
       cycle: { no: c?.no || 1, round: g?.round || 0, splits: g?.splits || p.splits, spent: num(g?.spent || 0), left: g ? num(g.left) : null },
-      signal: st.signal ? { on: !!st.signal.on, since: iso(st.signal.since) } : null, // 이탈 신호(하루 봉 기준)
+      signal: st.signal ? { on: !!st.signal.on, since: iso(st.signal.since), days: signalDays(st.signal) } : null, // 이탈 신호(하루 봉 기준, days: 며칠째)
       reinvested: s.reinvest ? num(reinvestGain(st.reinvest, s.market, p)) : null, // 번 돈 다시 투자: 쓸 돈에 더한 손익(껐으면 null)
       price,
       holding: pos ? {

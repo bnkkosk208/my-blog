@@ -38,6 +38,7 @@ export function makeBars(now, { n = 20, price = 100000 } = {}) {
 /**
  * 모의 매니저 1개짜리 실험대. 기본: 100,000원을 10번 나눔(1회분 10,000원), 20일 평균 약 98,950원, 가격 100,000원
  * ctx.dayAt을 주면 일봉이 그때까지만 온다(새 일봉이 늦는 상황). ctx.close를 주면 15분봉 종가가 현재가와 다르다
+ * ctx.daysOf를 주면 일봉을 직접 만든다
  * ctx.up·ctx.close·ctx.now·ctx.prices를 바꾸고 tick()·bar()·nextDay()로 판단시킨다
  */
 export function bench({ slots, params = {}, account = {}, saved = null, broker = null, krw = 1000000, mode = 'paper', commit, now = T0, reinvest = false, getCaps } = {}) {
@@ -58,7 +59,7 @@ export function bench({ slots, params = {}, account = {}, saved = null, broker =
         ctx.requests += 1;
         ctx.units.add(unit);
         if (ctx.fail) throw ctx.fail;
-        return unit === 'days' ? withToday(makeDays(ctx.dayAt ?? ctx.now, { up: ctx.up }), ctx.noToday || ctx.dayAt != null) : makeBars(ctx.now, { price: ctx.close ?? ctx.prices[market] });
+        return unit === 'days' ? withToday((ctx.daysOf || makeDays)(ctx.dayAt ?? ctx.now, { up: ctx.up }), ctx.noToday || ctx.dayAt != null) : makeBars(ctx.now, { price: ctx.close ?? ctx.prices[market] });
       },
       getPrice: (x) => ctx.prices[x],
       load: () => structuredClone(ctx.saved),
