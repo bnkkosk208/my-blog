@@ -281,7 +281,7 @@ function updateCycle(li, v) {
   }
   [...bar.children].forEach((c, k) => setClass(c, k < v.round ? 'f' : ''));
   setText(li.querySelector('.spent'), fmtKrw(Math.round(v.spent)));
-  setText(li.querySelector('.left'), fmtKrw(Math.round(v.left)));
+  setText(li.querySelector('.left'), v.unknown ? '확인 중' : `${v.expected ? '예상 ' : ''}${fmtKrw(Math.round(v.left))}`);
   li.querySelector('.card-lines').hidden = !(v.avgPrice > 0);
   if (v.avgPrice > 0) {
     setText(li.querySelector('.avg'), `평균 매입가 ${fmtPrice(v.avgPrice)}`);

@@ -606,6 +606,19 @@ test('원격(실거래) v2.15: 시작·매수·매도는 PIN(문구 없음), 전
     assert.equal(r.body.code, 'pin_required');
     r = await t.remote('PUT', '/api/engine/settings', { settings2: up, pin: PIN }, c);
     assert.equal(r.status, 200, r.text);
+    // 쓸 돈 방식: 직접 정하기 ↔ 총자산으로 자동은 PIN. 이 값을 모르는 예전 화면의 저장은 값을 바꾸지 않고 PIN도 묻지 않는다
+    assert.equal(up.slots[0].budgetMode, 'total', '실거래 목록의 기본');
+    const fixed = structuredClone(up);
+    fixed.slots[0].budgetMode = 'fixed';
+    assert.equal((await t.remote('PUT', '/api/engine/settings', { settings2: fixed }, c)).body.code, 'pin_required');
+    assert.equal((await t.remote('PUT', '/api/engine/settings', { settings2: fixed, pin: PIN }, c)).status, 200);
+    assert.equal((await t.remote('PUT', '/api/engine/settings', { settings2: up }, c)).body.code, 'pin_required');
+    const old = structuredClone(fixed);
+    delete old.slots[0].budgetMode;
+    r = await t.remote('PUT', '/api/engine/settings', { settings2: old }, c);
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.body.settings2.slots[0].budgetMode, 'fixed');
+    assert.equal((await t.local('PUT', '/api/engine/settings', { settings2: up })).status, 200);
     const down = structuredClone(up);
     down.account.dailyMaxOrders = 3;
     assert.equal((await t.remote('PUT', '/api/engine/settings', { settings2: down }, c)).status, 200);

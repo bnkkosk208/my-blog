@@ -419,6 +419,11 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 .check.block { display: flex; }
 .radio input, .check input { width: 20px; height: 20px; margin: 0; }
 .unit { font-size: 0.85rem; color: var(--text-muted); }
+.budget-mode { margin-bottom: 8px; }
+.budget-mode .seg { display: flex; max-width: 560px; }
+.budget-mode .seg button { flex: 1; font-size: 0.95rem; font-weight: 600; }
+.budget-plan { margin: 8px 0 2px; font-weight: 700; overflow-wrap: anywhere; }
+.budget-plan + p { margin: 0; }
 .params { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; margin-bottom: 6px; max-width: 560px; }
 @media (min-width: 600px) { .params { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .params .field { margin: 0; min-width: 0; }

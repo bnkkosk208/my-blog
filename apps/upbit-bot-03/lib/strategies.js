@@ -34,6 +34,13 @@ export const TOO_SMALL_MSG = '보유분이 5,000원보다 작아 아직 못 팔�
 export const EXIT_REASON = '이탈 매도';
 export const SIGNAL_BUY_MSG = '이탈 신호 중에는 사지 않아요';
 export const POOR_MSG = '돈이 모자라요 · 10회로 바꾸거나 쓸 돈을 늘리세요';
+/** 쓸 돈 방식: total = 사이클을 시작할 때 총자산으로, fixed = 정한 돈 + 번 돈 */
+export const BUDGET_MODES = ['total', 'fixed'];
+/** 이보다 적게 나눠야 하면 새 사이클을 시작하지 않는다(총자산으로 자동) */
+export const MIN_SPLITS = 10;
+export const TOTAL_POOR_MSG = `돈이 모자라요 · 업비트 원화를 늘리세요(종목마다 ${Math.ceil(MIN_UNIT_KRW * MIN_SPLITS).toLocaleString('ko-KR')}원 이상)`;
+export const TOTAL_UNKNOWN_MSG = '총자산을 확인하지 못했어요';
+export const poorMsg = (params) => (params?.budgetMode === 'total' ? TOTAL_POOR_MSG : POOR_MSG);
 
 // 숫자 파라미터 범위 (UI 입력과 검증에 같이 사용)
 export const PARAM_SPECS = {
@@ -47,11 +54,14 @@ export const PARAM_SPECS = {
 
 const won = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
 
-export function validateParams(strategyId, params = {}) {
+/** budgetMode가 'total'이면 정한 돈(budgetKrw)은 쓰지 않으므로 검사하지 않는다 */
+export function validateParams(strategyId, params = {}, budgetMode = 'fixed') {
+  const auto = budgetMode === 'total';
   const errors = [];
   const specs = Object.hasOwn(PARAM_SPECS, strategyId) ? PARAM_SPECS[strategyId] : null;
   if (!specs) return { ok: false, errors: ['알 수 없는 전략'] };
   for (const s of specs) {
+    if (auto && s.key === 'budgetKrw') continue;
     const v = params[s.key];
     if (typeof v !== 'number' || !Number.isFinite(v)) {
       errors.push(`${s.label} 값을 입력하세요`);
@@ -66,7 +76,7 @@ export function validateParams(strategyId, params = {}) {
       if (Math.abs(v * f - Math.round(v * f)) > 1e-6) errors.push(`${s.label}은(는) 소수 ${s.decimals === 2 ? '둘째' : `${s.decimals}번째`} 자리까지`);
     }
   }
-  if (!errors.length && !unitOk(unitKrw(params))) {
+  if (!auto && !errors.length && !unitOk(unitKrw(params))) {
     errors.push(`이 종목에 쓸 돈(원)은 ${won(Math.ceil(MIN_UNIT_KRW * params.splits - 1e-6))} 이상이어야 합니다(${params.splits}번이면 1회분이 수수료를 빼고 ${won(MIN_ORDER_KRW)} 이상)`);
   }
   return { ok: errors.length === 0, errors };
@@ -99,6 +109,39 @@ export function reinvestedParams(params, gain, { maxOrderKrw = 0, maxMarketKrw =
     budgetKrw = Math.max(base, budgetKrw);
   }
   return { ...params, budgetKrw };
+}
+/**
+ * 총자산으로 자동: 새 사이클에 쓸 돈과 횟수. 엔진·화면·요약이 모두 이 함수로 계산한다
+ * 종목마다 (총자산 − 직접 정한 종목들의 쓸 돈) ÷ 자동 종목 수. 1회 최대·종목당 한도에 걸리면 그 금액까지만 쓴다
+ * 1회분이 최소 주문보다 작으면 최소 금액으로 올리고 횟수를 줄인다(200,000원 → 5,000원씩 39회)
+ * @param {{total:number, count?:number, fixedKrw?:number, splits:number, maxOrderKrw?:number, maxMarketKrw?:number, feeRate?:number}} o 한도 0·없음 = 제한 없음
+ * @returns {null|{ok:boolean, total:number, share:number, budget:number, splits:number, want:number, capped:''|'market'|'order'}}
+ *   null = 총자산을 모름, ok false = 돈이 모자라 시작하지 않음, want = 설정한 횟수
+ */
+export function totalPlan({ total, count = 1, fixedKrw = 0, splits, maxOrderKrw = 0, maxMarketKrw = 0, feeRate = FEE_RATE }) {
+  if (typeof total !== 'number' || !Number.isFinite(total) || total < 0 || !(splits >= 1) || !(count >= 1)) return null;
+  const share = Math.max(0, Math.floor((total - fixedKrw) / count + 1e-6));
+  const min = MIN_ORDER_KRW * (1 + Math.max(feeRate, FEE_RATE));
+  let budget = share;
+  let capped = '';
+  const cap = (krw, name) => {
+    if (budget <= krw) return;
+    budget = krw;
+    capped = name;
+  };
+  if (maxMarketKrw > 0) cap(Math.floor(maxMarketKrw), 'market');
+  if (maxOrderKrw > 0) cap(Math.floor(maxOrderKrw * (1 + feeRate) * splits + 1e-6), 'order');
+  const plan = { ok: true, total, share, budget, splits, want: splits, capped };
+  if (budget / splits < min - 1e-6) {
+    const n = Math.floor(budget / min + 1e-9);
+    if (n < MIN_SPLITS) return { ...plan, ok: false };
+    Object.assign(plan, { budget: n * min, splits: n });
+  }
+  return maxOrderKrw > 0 && maxOrderKrw < MIN_ORDER_KRW ? { ...plan, ok: false } : plan;
+}
+/** 총자산으로 정한 돈을 넣은 매개변수. plan이 없으면(총자산을 모름) known false */
+export function totalParams(params, plan) {
+  return { ...params, budgetMode: 'total', known: !!plan, plan: plan || null, budgetKrw: plan ? plan.budget : 0, splits: plan ? plan.splits : params.splits };
 }
 /** 지금 설정(마켓·정한 돈)으로 쌓인 손익. 설정이 달라졌으면 0부터 다시 센다 */
 export function reinvestGain(record, market, params) {
@@ -220,7 +263,10 @@ export function cycleView({ signal = null, ready = false, price, now, position =
   const c = cycle || freshCycle();
   const p = cycleProgress({ position, cycle: c, params, feeRate });
   const below = !!signal && priced && !aboveMa(price, signal.ma);
-  const poor = !position && !unitOk(p.unit);
+  const total = params.budgetMode === 'total';
+  const auto = total && !position; // 아직 정해지지 않은 예상 금액
+  const unknown = auto && !params.known;
+  const poor = !position && !unknown && (!unitOk(p.unit) || (auto && !params.plan.ok));
   const wait = !ready ? 'nodata' : signal.on ? 'signal' : poor ? 'poor' : p.done ? 'done' : below ? 'caution' : '';
   const line = position ? takeLine(position.avgPrice, params.takePct) : null;
   return {
@@ -244,6 +290,9 @@ export function cycleView({ signal = null, ready = false, price, now, position =
     unit: p.unit,
     budget: p.budget,
     order: p.order,
+    total,
+    auto,
+    unknown,
     wait,
     nextBuyAt: wait ? null : nextCloseTime(now, BAR_UNIT),
     nextBuyKrw: wait ? null : Math.min(p.unit, p.left),
@@ -273,9 +322,10 @@ function evalInfinite({ days, bars, price, now, position, cycle, signal: prevSig
     if (!position) return out('hold', '이탈 신호 · 풀릴 때까지 기다리는 중');
     return canSell(position.qty, price) ? out('sell', EXIT_REASON, { kind: 'exit' }) : out('hold', TOO_SMALL_MSG);
   }
-  if (wait === 'poor') return out('hold', POOR_MSG);
+  // 총자산으로 자동: 여기 값은 예상일 뿐이라 때가 되면 새로 조회한 잔고로 다시 정한다(bot.js doBuy)
+  if (wait === 'poor' && !ind.auto) return out('hold', POOR_MSG);
   if (wait === 'done') return out('hold', '다 샀어요 · 익절을 기다리는 중');
-  if (wait === 'caution') return out('hold', `이탈 주의 · 지금 ${params.maDays}일 평균 아래라 사지 않음`);
+  if (ind.signal === 'caution') return out('hold', `이탈 주의 · 지금 ${params.maDays}일 평균 아래라 사지 않음`);
   const bar = freshBar(bars, now);
   if (!bar || bar.t <= (cycle?.lastBar || 0)) return out('hold', '다음 15분봉을 기다리는 중');
   if (!aboveMa(bar.c, signal.ma)) return out('hold', `15분봉이 ${params.maDays}일 평균 아래로 마감해 사지 않음`);

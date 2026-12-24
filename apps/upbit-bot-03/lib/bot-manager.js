@@ -2,7 +2,7 @@
 import { BotEngine } from './bot.js';
 import { kstDateKey } from './candles.js';
 import { coinOf } from './brokers.js';
-import { MAX_SLOTS_SERVER, DEFAULT_MAX_LOSS_PCT, NEW_USER_DAILY_MAX, slotConfig, freshSlotState, freshAccountState } from './slots.js';
+import { MAX_SLOTS_SERVER, DEFAULT_MAX_LOSS_PCT, NEW_USER_DAILY_MAX, slotConfig, slotPlan, budgetModeOf, freshSlotState, freshAccountState } from './slots.js';
 
 
 function makeEvent(type, detail) {
@@ -231,6 +231,7 @@ export class BotManager extends EventTarget {
     this.lock = createLock();
     this.engines = new Map();
     this.slots = [];
+    this.balance = null; // 마지막에 받은 잔고: 총자산으로 자동인 종목의 예상 금액에만 쓴다
     const saved = load();
     this.data = saved && saved.version === 2
       ? { version: 2, slots: { ...(saved.slots || {}) }, account: { ...freshAccountState(), ...(saved.account || {}) }, wasRunning: [...(saved.wasRunning || [])] }
@@ -347,6 +348,7 @@ export class BotManager extends EventTarget {
       onDataError: (err) => this.onDataError(id, err),
       allowPartial: this.allowPartial,
       getCaps: this.getCaps,
+      planTotal: (balance, feeRate) => this.planTotal(id, balance, feeRate),
       commit: () => {
         this.flush();
         this.commitFn();
@@ -364,6 +366,20 @@ export class BotManager extends EventTarget {
     });
     e.addEventListener('evaluate', (ev) => this.emit('evaluate', { slotId: id, result: ev.detail }));
     return e;
+  }
+
+  /** 새로 받은 잔고를 화면·예상 금액용으로 남긴다 */
+  noteBalance(balance) {
+    if (balance) this.balance = balance;
+  }
+
+  /** 총자산으로 자동인 종목이 새 사이클에 쓸 돈. balance를 주면 그 잔고로, 없으면 마지막에 받은 잔고로 계산한다. 모르면 null */
+  planTotal(id, balance = null, feeRate = this.engines.get(id)?.feeRate) {
+    this.noteBalance(balance);
+    const slot = this.slotOf(id);
+    if (!slot) return null;
+    const states = Object.fromEntries([...this.engines].map(([k, e]) => [k, e.state]));
+    return slotPlan(slot, { mode: this.mode, slots: this.slots, states, balance: this.balance, prices: this.getPrice, ...(this.getCaps() || {}), feeRate });
   }
 
   /** 슬롯 목록 반영: 새 슬롯 엔진 생성, 없어진 슬롯 엔진 폐기, 정지 슬롯은 최신 설정으로 */
@@ -551,13 +567,41 @@ export class BotManager extends EventTarget {
   }
 
   /**
+   * 손실 한도 계산에 넣는 이 종목의 돈. 직접 정하기는 정한 돈, 총자산으로 자동은 사이클에 고정된 쓸 돈(없으면 지금 계산값)
+   * 총자산은 매번 달라지므로 돈을 쓰기 시작한 뒤에는 처음 기준(guard.basis)을 한도를 풀 때까지 그대로 쓴다. 모르면 null
+   */
+  lossBudget(s) {
+    const { guard } = this;
+    const basis = (guard.basis ||= {});
+    if (budgetModeOf(s, this.mode) !== 'total') {
+      delete basis[s.id];
+      return Math.max(0, Number(s.params?.[s.strategyId]?.budgetKrw) || 0);
+    }
+    if (basis[s.id]?.market === s.market) return basis[s.id].krw;
+    const st = this.engines.get(s.id)?.state;
+    const fixed = (st?.position || st?.pendingOrder) && st.cycle?.unit > 0 ? st.cycle.budget : 0;
+    const plan = fixed ? null : this.planTotal(s.id);
+    // 이미 손익이 있는데 지금 총자산을 모르거나 돈이 모자라면(잠깐 0원 등) 그 값을 기준으로 삼지 않는다: 기준이 0이 되면 한도가 영영 꺼지고, 작아지면 잘못 멈춘다
+    if (!fixed && !plan?.ok && guard.realized && this.balance) return Math.max(0, Number(s.params?.[s.strategyId]?.budgetKrw) || 0);
+    if (!fixed && !plan) return null;
+    const krw = fixed || plan.budget;
+    if (fixed || guard.realized) {
+      basis[s.id] = { market: s.market, krw };
+      this.scheduleSave();
+    }
+    return krw;
+  }
+
+  /**
    * 지금 손익: 실현 + 평가 − 기준(base: 손실 한도를 풀 때의 평가손익), 한도 금액
    * 가격을 모르는 보유분은 0으로 보고 priced를 false로 알린다
    */
   lossView() {
     const joined = this.guard.joined || [];
     const counted = this.slots.filter((s) => joined.includes(s.id) || this.engines.get(s.id)?.running || this.engines.get(s.id)?.state.position);
-    const budget = counted.reduce((a, s) => a + Math.max(0, Number(s.params?.[s.strategyId]?.budgetKrw) || 0), 0);
+    const budgets = counted.map((s) => this.lossBudget(s));
+    const known = budgets.every((x) => x != null) || !!this.balance; // 잔고를 한 번도 못 받았으면 한도를 정할 수 없다(그동안은 새로 사지도 않는다)
+    const budget = budgets.reduce((a, x) => a + (x || 0), 0);
     let unrealized = 0;
     let priced = true;
     for (const e of this.engines.values()) {
@@ -568,7 +612,7 @@ export class BotManager extends EventTarget {
       else priced = false;
     }
     const pct = Number(this.getAccountSettings().maxLossPct) || DEFAULT_MAX_LOSS_PCT;
-    return { budget, unrealized, priced, pnl: this.guard.realized + unrealized - (this.guard.base || 0), limit: budget * pct / 100, pct };
+    return { budget, known, unrealized, priced, pnl: this.guard.realized + unrealized - (this.guard.base || 0), limit: budget * pct / 100, pct };
   }
 
   /**
@@ -582,7 +626,7 @@ export class BotManager extends EventTarget {
       this.log('warn', '보유 종목의 시세를 아직 받지 못해 손실 한도를 풀지 않았습니다. 잠시 뒤 다시 누르세요');
       return false;
     }
-    Object.assign(this.guard, { realized: 0, base: unrealized, tripped: null, joined: [] });
+    Object.assign(this.guard, { realized: 0, base: unrealized, tripped: null, joined: [], basis: {} });
     this.log('warn', '손실 한도를 해제했습니다 — 새 매수를 다시 하고, 손실은 지금부터 0에서 다시 셉니다');
     this.flush();
     return true;
@@ -595,7 +639,7 @@ export class BotManager extends EventTarget {
     const total = perf.realized + v.unrealized;
     if (total > perf.peak) perf.peak = total;
     if (perf.peak - total > perf.maxDrawdown) perf.maxDrawdown = perf.peak - total;
-    if (this.guard.tripped || !this.runningCount || !(v.limit > 0) || v.pnl > -v.limit) return;
+    if (this.guard.tripped || !this.runningCount || !v.known || !(v.limit > 0) || v.pnl > -v.limit) return;
     const reason = `전체 손실 한도 −${v.pct}%(${Math.round(v.pnl).toLocaleString('ko-KR')}원)`;
     this.guard.tripped = { at: this.now(), reason };
     this.log('warn', `${reason} 도달 — 새 매수를 멈췄습니다. 익절과 이탈 매도는 계속합니다. 다시 사려면 직접 해제하세요`);

@@ -13,7 +13,7 @@ import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
 import {
   SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser, slotsForMode, canChangeStrategy,
-  startLimitError
+  startLimitError, budgetModeOf
 } from '../lib/slots.js';
 import { kstStamp, clampText, formatDailyText, dailyWindow } from '../lib/notify-format.js';
 import { kstDateKey } from '../lib/candles.js';
@@ -54,6 +54,7 @@ const bad = (status, code, message, extra = {}) => res(status, { ok: false, stat
  * v2.8 실거래에서 금액·한도를 늘리는 설정 변경인지(원격이면 PIN을 받는다)
  * - 계좌: 하루 최대 주문 횟수 증가, 하루 손실 한도 끄기·% 증가, 전체 손실 한도 % 증가
  * - 기존 종목: 1회 최대 주문금액(실거래, 0=제한 없음) 증가, 종목 한도 증가, 나눠 사는 횟수 감소(1회분이 커짐)
+ * - 쓸 돈 방식 바꾸기: 총자산으로 자동과 직접 정하기는 어느 쪽으로 바꿔도 쓸 돈이 늘 수 있다
  * - 새 종목은 여기서 묻지 않는다(실거래 시작 때 PIN)
  */
 export function raisesLimits(prev, next) {
@@ -70,6 +71,7 @@ export function raisesLimits(prev, next) {
     const p = (prev.slots || []).find((s) => s.id === n.id);
     if (!p) continue;
     if (cap(n.safety?.maxOrderLive) > cap(p.safety?.maxOrderLive)) return true;
+    if (budgetModeOf(n, 'live') !== budgetModeOf(p, 'live')) return true;
     if (n.reinvest && !p.reinvest) return true; // 쓸 돈이 저절로 늘 수 있다
     const pp = p.params?.[p.strategyId] || {};
     const np = n.params?.[n.strategyId] || {};
@@ -104,7 +106,7 @@ export function remoteGate(ctx, body, { pin = false, phrase = null } = {}) {
 }
 
 /** 실행 중 슬롯 비교용(이 값이 바뀌면 실행 중 설정 변경) */
-const slotSig = (s) => JSON.stringify({ market: s.market, strategyId: s.strategyId, params: s.params, safety: s.safety, reinvest: !!s.reinvest });
+const slotSig = (s, mode) => JSON.stringify({ budgetMode: budgetModeOf(s, mode), market: s.market, strategyId: s.strategyId, params: s.params, safety: s.safety, reinvest: !!s.reinvest });
 
 /**
  * @param {object} o
@@ -300,7 +302,16 @@ export function createEngineHost({
     liveBalanceBusy = true;
     liveBalanceAt = now();
     const g = gen;
-    manager.broker.getBalance().then((b) => { if (g === gen) liveBalance = b; }).catch(() => {}).finally(() => { if (g === gen) liveBalanceBusy = false; });
+    manager.broker.getBalance().then((b) => {
+      if (g !== gen) return;
+      liveBalance = b;
+      manager?.noteBalance(b);
+    }).catch(() => {}).finally(() => { if (g === gen) liveBalanceBusy = false; });
+  }
+
+  function notePaperBalance() {
+    const m = manager;
+    if (m?.mode === 'paper') m.broker.getBalance().then((b) => m.noteBalance(b)).catch(() => {});
   }
 
   /** 하루 한 번(KST 06시 이후) 요약 파일을 만든다. 실패하면 한 시간 뒤 다시 */
@@ -341,7 +352,8 @@ export function createEngineHost({
   function currentReport() {
     return buildReport({
       mode: manager.mode, version, dryRun: serverInfo.dryRun, now: now(), slots: settings.slots, states: manager.states(), prices,
-      account: manager.data.account, maxLossPct: settings.account.maxLossPct, logs: logs[manager.mode]
+      account: manager.data.account, maxLossPct: settings.account.maxLossPct, logs: logs[manager.mode],
+      balance: manager.balance, caps: { maxOrderKrw: serverInfo.maxOrderKrw, maxMarketKrw: serverInfo.maxMarketKrw }
     });
   }
 
@@ -352,6 +364,7 @@ export function createEngineHost({
       reportIfDue();
       loadMarkets();
       refreshLiveBalance();
+      notePaperBalance();
       dailyNotifyIfDue(); // 맨 끝: 여기서 예외가 나도 위의 일은 이미 끝났다(Review)
     } catch (e) {
       // 다음 주기에
@@ -424,6 +437,7 @@ export function createEngineHost({
     startedAt = now();
     loadMarkets();
     refreshLiveBalance(true);
+    notePaperBalance();
     return manager;
   }
 
@@ -606,7 +620,7 @@ export function createEngineHost({
       const slot = settings.slots.find((s) => s.id === id);
       if (!slot) { results.push({ id, ok: false, error: '슬롯이 없습니다' }); continue; }
       if (accErr.length) { results.push({ id, ok: false, error: accErr.join(', ') }); continue; }
-      const errs = validateSlot(slot, settings.slots);
+      const errs = validateSlot(slot, settings.slots, manager.mode);
       if (errs.length) { results.push({ id, ok: false, error: errs.join(', ') }); continue; }
       if (manager.mode === 'live' && !serverInfo.allowedMarkets.includes(slot.market)) { results.push({ id, ok: false, error: '서버 허용 마켓이 아닙니다' }); continue; }
       const le = serverLimitError(slot);
@@ -681,9 +695,18 @@ export function createEngineHost({
     }
   }
 
+  /** 쓸 돈 방식을 모르는 예전 화면이 저장해도 서버의 값이 바뀌지 않게 채운다 */
+  function keepBudgetMode(raw) {
+    if (!isObj(raw) || !Array.isArray(raw.slots)) return raw;
+    return { ...raw, slots: raw.slots.map((n) => {
+      const s = isObj(n) && n.budgetMode === undefined ? settings.slots.find((x) => x.id === n.id) : null;
+      return s ? { ...n, budgetMode: budgetModeOf(s, manager.mode) } : n;
+    }) };
+  }
+
   async function putSettings(b) {
     if (staleEpoch(b)) return bad(409, 'account_changed', '업비트 계정이 바뀌었어요. 화면을 새로고침한 뒤 다시 해 주세요');
-    const raw = b?.settings2;
+    const raw = keepBudgetMode(b?.settings2);
     if (!isObj(raw) || !Array.isArray(raw.slots) || raw.slots.length < 1 || raw.slots.length > MAX_SLOTS_SERVER) return bad(400, 'validation_error', `종목은 1~${MAX_SLOTS_SERVER}개여야 합니다`);
     const se = strategyError(raw.slots);
     if (se) return se;
@@ -709,7 +732,7 @@ export function createEngineHost({
     for (const s of settings.slots) {
       const e = manager.get(s.id);
       const n = next.slots.find((x) => x.id === s.id);
-      if (e?.running && (!n || slotSig(n) !== slotSig(s))) return bad(400, 'running_slot', '실행 중인 종목의 설정은 바꿀 수 없습니다(먼저 정지)');
+      if (e?.running && (!n || slotSig(n, manager.mode) !== slotSig(s, manager.mode))) return bad(400, 'running_slot', '실행 중인 종목의 설정은 바꿀 수 없습니다(먼저 정지)');
       if (!n && (states.paper?.[s.id]?.position || states.live?.[s.id]?.position)) return bad(400, 'held_slot', '보유 중인 종목은 삭제할 수 없습니다');
       if (!n || n.market !== s.market) {
         if (['paper', 'live'].some((m) => states[m]?.[s.id]?.pendingOrder)) return bad(400, 'held_slot', '결과를 확인하지 못한 주문이 있는 종목은 지우거나 마켓을 바꿀 수 없습니다');
@@ -767,7 +790,7 @@ export function createEngineHost({
     const arm = needArm(b.confirmPhrase);
     if (arm) return arm;
     let startAfter = !!b.startAfter;
-    if (startAfter && (validateSlot(slot, settings.slots).length || validateAccount(settings).length || (manager.mode === 'live' && (!serverInfo.allowedMarkets.includes(slot.market) || serverLimitError(slot))))) startAfter = false;
+    if (startAfter && (validateSlot(slot, settings.slots, manager.mode).length || validateAccount(settings).length || (manager.mode === 'live' && (!serverInfo.allowedMarkets.includes(slot.market) || serverLimitError(slot))))) startAfter = false;
     const r = await manager.manualBuy(slot.id, { krw: Number(b.krw), expectAdd: !!b.expectAdd, expectNew: !b.expectAdd, startAfter });
     restored = restored.filter((x) => !(r.started && x === slot.id));
     return ok({ result: r });
@@ -838,7 +861,7 @@ export function createEngineHost({
     if (meta.owner !== 'server' || !manager) return bad(409, 'engine_not_running', '서버에서 실행 중이 아닙니다');
     if (route === 'PUT /api/engine/settings') {
       return lock(() => {
-        if (remote && manager.mode === 'live' && raisesLimits(settings, normalizeSettings2(body?.settings2))) {
+        if (remote && manager.mode === 'live' && raisesLimits(settings, normalizeSettings2(keepBudgetMode(body?.settings2)))) {
           const g = remoteGate(ctx, body, { pin: true });
           if (g) return g;
         }

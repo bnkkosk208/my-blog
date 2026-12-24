@@ -50,11 +50,12 @@ export function makeBars(now, { n = 20, price = 100000 } = {}) {
  * ctx.daysOf를 주면 일봉을 직접 만든다
  * ctx.up·ctx.close·ctx.now·ctx.prices를 바꾸고 tick()·bar()·nextDay()로 판단시킨다
  */
-export function bench({ slots, params = {}, account = {}, saved = null, broker = null, krw = 1000000, mode = 'paper', commit, now = T0, reinvest = false, getCaps } = {}) {
+export function bench({ slots, params = {}, account = {}, saved = null, broker = null, krw = 1000000, mode = 'paper', commit, now = T0, reinvest = false, getCaps, budgetMode = 'fixed' } = {}) {
   const ctx = { now, up: true, close: null, prices: {}, logs: [], halts: [], saved, fail: null, requests: 0, units: new Set() };
   ctx.settings = defaultSettings2();
   ctx.settings.slots = slots || [defaultSlot('s1', 'KRW-BTC')];
   for (const s of ctx.settings.slots) {
+    if (budgetMode) s.budgetMode = budgetMode;
     s.reinvest = reinvest; // 다른 시험은 쓸 돈이 고정이라고 본다
     Object.assign(s.params.infinite, { budgetKrw: 100000, splits: 10 }, params);
   }
