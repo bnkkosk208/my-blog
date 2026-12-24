@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>업비트 봇 03호 (모의투자 · 여러 종목)</title>
+  <meta name="description" content="업비트 실시간 시세로 20일 평균 위에서 15분마다 나눠 사는 무한매수 전략을 가상 잔고로 돌려 보고 RSI 지수를 함께 보는 자동매매 봇">
+  <script>
+    // 블로그에 저장된 테마를 먼저 반영해 깜빡임을 줄인다
+    try {
+      const savedTheme = localStorage.getItem('theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') {
+        document.documentElement.setAttribute('data-theme', savedTheme);
+      }
+    } catch (e) {
+      // 저장소 접근 불가 시 시스템 설정만 따른다
+    }
+  </script>
+  <!-- v2.14 휴대폰 홈 화면에 앱처럼 추가(주소 없이 아이콘으로 실행) -->
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta name="theme-color" content="#6d3fc0">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="봇 03호">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./style.css?v=0.1.0">
+  <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
+  <script type="importmap">
+{
+  "imports": {
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.1.0",
+    "./lib/bot.js": "./lib/bot.js?v=0.1.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=0.1.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=0.1.0",
+    "./lib/candles.js": "./lib/candles.js?v=0.1.0",
+    "./lib/indicators.js": "./lib/indicators.js?v=0.1.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=0.1.0",
+    "./lib/notify-format.js": "./lib/notify-format.js?v=0.1.0",
+    "./lib/slots.js": "./lib/slots.js?v=0.1.0",
+    "./lib/store.js": "./lib/store.js?v=0.1.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=0.1.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=0.1.0",
+    "./ui/board.js": "./ui/board.js?v=0.1.0",
+    "./ui/kakao-setup.js": "./ui/kakao-setup.js?v=0.1.0",
+    "./ui/keys.js": "./ui/keys.js?v=0.1.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=0.1.0",
+    "./ui/manual-buy.js": "./ui/manual-buy.js?v=0.1.0",
+    "./ui/market-picker.js": "./ui/market-picker.js?v=0.1.0",
+    "./ui/notify.js": "./ui/notify.js?v=0.1.0",
+    "./ui/points.js": "./ui/points.js?v=0.1.0",
+    "./ui/remote-access.js": "./ui/remote-access.js?v=0.1.0",
+    "./ui/remote.js": "./ui/remote.js?v=0.1.0",
+    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.1.0",
+    "./ui/slots.js": "./ui/slots.js?v=0.1.0",
+    "./ui/views.js": "./ui/views.js?v=0.1.0"
+  }
+}
+  </script>
+  <script type="module" src="./main.js?v=0.1.0"></script>
+</head>
+<body>
+  <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
+
+  <header class="top">
+    <div class="top-row">
+      <h1 class="title">업비트 봇 <span class="bot-badge" id="bot-badge">03호</span></h1>
+      <div class="top-actions">
+        <div class="mode-switch" role="radiogroup" aria-label="거래 모드">
+          <button type="button" role="radio" aria-checked="true" data-mode="paper" id="mode-paper">모의</button>
+          <button type="button" role="radio" aria-checked="false" data-mode="live" id="mode-live" aria-disabled="true" title="실거래는 PC에서 로컬 서버를 실행한 뒤 사용할 수 있습니다(설명 보기)">실거래</button>
+        </div>
+        <button type="button" class="icon-btn" id="theme-btn" aria-label="밝은/어두운 테마 전환">◐</button>
+      </div>
+    </div>
+    <p class="chips">
+      <span class="chip off" id="server-chip">○ 서버 없음</span>
+      <span class="chip" id="mode-chip" hidden>모의투자 중</span>
+      <span class="chip warn" id="storage-chip" hidden>저장 안 됨</span>
+    </p>
+  </header>
+
+  <div id="guard-banner" class="banner" role="alert" hidden>
+    <span>⛔ <span id="guard-text"></span></span>
+    <span class="banner-actions" id="guard-actions" hidden>
+      <button type="button" class="btn small danger" id="guard-sell-btn">보유분 모두 매도</button>
+      <button type="button" class="btn small" id="guard-release-btn">해제</button>
+    </span>
+  </div>
+
+  <div id="restore-banner" class="banner" hidden>
+    <span><span id="restore-why"></span>이전에 실행 중이던 슬롯을 <strong>정지 상태로</strong> 복원했습니다: <span id="restore-list"></span><span id="restore-tip" class="small"></span></span>
+    <span class="banner-actions">
+      <button type="button" class="btn small primary" id="resume-btn">재개</button>
+      <button type="button" class="btn small" id="restore-dismiss">닫기</button>
+    </span>
+  </div>
+
+  <div id="engine-banner" class="banner" role="status" hidden>
+    <span id="engine-banner-text"></span>
+    <span class="banner-actions">
+      <label class="sr-only" for="engine-token">로컬 토큰</label>
+      <input class="input" id="engine-token" type="password" placeholder="로컬 토큰" autocomplete="off" hidden>
+      <button type="button" class="btn small primary" id="engine-banner-btn" hidden>확인</button>
+    </span>
+  </div>
+
+  <main class="layout">
+    <!-- v2.7 계좌: 처음엔 두 줄 요약만(누르면 펼침). 넓은 화면(960px↑)은 오른쪽 버튼이 늘 보임 -->
+    <section class="card account-card" id="account-card" aria-labelledby="acct-title">
+      <p class="halt-band" id="halt-band" role="status" hidden></p>
+      <div class="acct-body">
+        <h2 class="card-title acct-h" id="acct-title">
+          <button type="button" class="acct-toggle" id="acct-toggle" aria-expanded="false" aria-controls="acct-detail">
+            <span class="acct-lines">
+              <span class="acct-head">계좌 <span class="muted small" id="account-mode">(모의)</span> <span class="acct-total num" id="acct-total">-</span></span>
+              <span class="acct-sub small muted" id="acct-sub">-</span>
+            </span>
+            <span class="acct-chev" aria-hidden="true"></span>
+          </button>
+        </h2>
+        <div class="acct-buttons" id="acct-buttons">
+          <div class="bot-buttons all-buttons">
+            <button type="button" class="btn primary" id="start-all-btn">▶ 전체 시작</button>
+            <button type="button" class="btn" id="stop-all-btn" disabled>■ 전체 정지</button>
+            <button type="button" class="btn danger" id="halt-btn">모두 정지</button>
+          </div>
+          <!-- 위험 동작(매도)은 시작 버튼 묶음과 떨어뜨린다 -->
+          <div class="bot-buttons liquidate-row">
+            <button type="button" class="btn danger" id="del-all-btn">모두 삭제</button>
+            <button type="button" class="btn danger" id="liquidate-btn" disabled>전 종목 청산</button>
+          </div>
+        </div>
+      </div>
+      <p class="small keys-cta" id="keys-cta" hidden><button type="button" class="link-btn" id="keys-cta-btn">업비트 키 넣기 →</button> <span class="muted">실거래에 필요해요</span></p>
+      <p class="muted small" id="start-progress" role="status"></p>
+      <div class="acct-detail" id="acct-detail" hidden>
+        <div id="account-summary"></div>
+        <div class="bot-buttons" id="refresh-balance-row">
+          <button type="button" class="btn small" id="refresh-balance-btn" hidden>잔고 새로고침</button>
+        </div>
+        <p class="muted small hint"><span id="run-hint">탭을 닫으면 멈춰요(다른 탭으로 가도 계속)</span> · "모두 정지"는 매도하지 않아요</p>
+        <details class="bg-help" id="bg-help">
+          <summary>백그라운드 실행 설명</summary>
+          <p class="small muted">브라우저는 오래 안 본 탭을 정리하거나 멈출 수 있어요. 막으려면 크롬·엣지 설정 &gt; 성능 &gt; <strong>"항상 활성 상태로 유지할 사이트"</strong>에 이 주소를 넣거나 탭을 고정하세요. PC가 절전에 들어가면 봇도 멈춰요.</p>
+          <p class="small muted">탭·브라우저를 닫아도 계속 돌리려면 PC에서 로컬 서버를 켜고 <code>http://localhost:8787/</code>로 연 뒤 설정 탭의 "서버에서 실행으로 옮기기"를 누르세요(server 폴더 README ⑫).</p>
+        </details>
+        <p class="small acct-links"><a class="link-btn" href="./quickstart.html" target="_blank" rel="noopener">실거래 빠른 시작</a></p>
+      </div>
+    </section>
+
+    <section class="board-wrap" aria-labelledby="slots-title">
+      <div class="board-head">
+        <h2 class="card-title" id="slots-title">종목 <span class="muted small" id="slot-count">(1/10)</span></h2>
+        <button type="button" class="chip chip-btn" id="feed-chip">○ 연결 중</button>
+      </div>
+      <p class="notice small" id="feed-reason" role="status"></p>
+      <ul class="board" id="slot-list" role="list" aria-label="종목 카드 · 눌러서 로그·백테스트 대상 선택">
+        <li class="add-card" id="add-slot-item"><button type="button" class="add-slot" id="add-slot-btn">+ 종목 추가</button></li>
+      </ul>
+      <p class="muted small" id="slots-slow-note"></p>
+      <p class="sr-only" id="slot-live" aria-live="polite"></p>
+      <p class="sr-only" id="price-live" aria-live="polite"></p>
+    </section>
+
+    <section class="card panel" aria-label="로그·설정 패널">
+      <div class="tabs" role="tablist" aria-label="패널">
+        <button type="button" role="tab" id="tab-log" aria-controls="panel-log" aria-selected="false">로그</button>
+        <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">설정</button>
+        <button type="button" class="panel-toggle" id="panel-toggle" aria-expanded="false" aria-label="로그·설정 펼치기"></button>
+      </div>
+
+      <div role="tabpanel" id="panel-log" aria-labelledby="tab-log" hidden>
+        <h3 class="sub-title recent-title">최근 매매 · <span id="recent-name">-</span></h3>
+        <ul class="recent-trades" id="recent-trades" aria-label="선택 종목 최근 매매 3건"></ul>
+        <p class="muted small" id="recent-empty">이 종목의 매매 기록이 없습니다.</p>
+        <div class="log-tools">
+          <div class="seg" id="log-filters" role="group" aria-label="로그 필터">
+            <button type="button" data-filter="all" aria-pressed="true">전체</button>
+            <button type="button" data-filter="trade" aria-pressed="false">매매</button>
+            <button type="button" data-filter="signal" aria-pressed="false">신호</button>
+            <button type="button" data-filter="warn" aria-pressed="false">경고</button>
+          </div>
+          <label class="sr-only" for="log-slot">종목</label>
+          <select class="input log-slot" id="log-slot"><option value="all">전체 종목</option></select>
+          <button type="button" class="btn small" id="csv-btn">CSV 내보내기</button>
+        </div>
+        <p class="muted small" id="log-empty">로그가 없습니다.</p>
+        <ol class="log-list" id="log-body" aria-label="봇 로그(최신순)"></ol>
+      </div>
+
+      <div role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden>
+        <!-- v2.10 업비트 키(쓰기 전용): 서버 화면(PC localhost·휴대폰 원격)에서만 보임. form으로 감싸지 않음(비밀번호 저장 제안 줄이기) -->
+        <details class="set-sec" id="sec-keys" hidden>
+        <summary>업비트 키</summary>
+        <p class="notify-status off" id="keys-status" role="status">○ 확인 중</p>
+        <ul class="keys-notes small muted">
+          <li>업비트 키를 만들 때 <strong>자산조회·주문하기만</strong> 체크하고 <strong>출금은 절대 체크하지 마세요.</strong></li>
+          <li>허용 IP에는 <strong>이 서버의 고정 IP</strong>만 넣으세요(PC에서 돌리면 PC 공인 IP).</li>
+          <li>키를 <strong>카톡·문자·채팅에 붙여 넣지 마세요.</strong> 업비트 화면에서 복사해 여기에 바로 붙여 넣으세요.</li>
+          <li>저장한 키는 다시 볼 수 없어요. 잊어버리면 업비트에서 새로 만드세요.</li>
+        </ul>
+        <p class="small warn-text" id="keys-pin-note" hidden>원격 PIN이 없어 휴대폰에서는 키를 넣을 수 없어요. 서버의 <code>upbit</code> 메뉴나 <code>.env</code>로 PIN을 먼저 정하세요.</p>
+        <p class="small warn-text" id="keys-account-warn" role="status" hidden></p>
+        <!-- v2.17 다른 계정으로 새로 시작: 지우는 것·남는 것·보유 코인 안내 -->
+        <div class="keys-guide" id="keys-guide" hidden>
+          <h3 class="keys-guide-title" id="keys-guide-title" tabindex="-1">다른 계정으로 새로 시작</h3>
+          <p class="small"><strong>지워요(되돌릴 수 없음):</strong> 종목 설정, 보유·매매 기록, 손익, 모의 계좌, 로그, 카카오 연결, <span id="keys-guide-devices">다른 등록 기기</span>, 이 브라우저에 남은 봇 기록</p>
+          <p class="small"><strong>남아요:</strong> 원격 PIN, 주문 한도·실제 주문(DRY-RUN) 설정<span id="keys-guide-keep"></span></p>
+          <div id="keys-guide-hold"></div>
+          <p class="small">끝나면 모의 모드, 기본 종목 1개, 전부 정지 상태로 시작해요.</p>
+          <div id="keys-guide-block" hidden>
+            <p class="small warn-text" id="keys-guide-reason" role="alert"></p>
+            <div class="bot-buttons keys-buttons">
+              <button type="button" class="btn" id="keys-guide-retry">다시 확인</button>
+              <button type="button" class="btn" id="keys-guide-close">닫기</button>
+            </div>
+          </div>
+        </div>
+        <div class="keys-form" id="keys-form" hidden>
+          <label class="field">
+            <span class="field-label">Access Key</span>
+            <span class="key-row">
+              <input class="input" id="key-access" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="next" maxlength="100" data-lpignore="true" data-1p-ignore placeholder="붙여 넣기">
+              <button type="button" class="btn small key-peek" id="key-access-peek" aria-label="Access Key 보기(누르는 동안)">보기</button>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field-label">Secret Key</span>
+            <span class="key-row">
+              <input class="input" id="key-secret" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="done" maxlength="100" data-lpignore="true" data-1p-ignore placeholder="붙여 넣기">
+              <button type="button" class="btn small key-peek" id="key-secret-peek" aria-label="Secret Key 보기(누르는 동안)">보기</button>
+            </span>
+          </label>
+          <div class="bot-buttons keys-buttons">
+            <button type="button" class="btn primary" id="keys-save-btn">확인하고 저장</button>
+            <button type="button" class="btn" id="keys-cancel-btn">취소</button>
+          </div>
+        </div>
+        <div class="keys-choice" id="keys-choice">
+          <div class="keys-choice-item" id="keys-switch-item" hidden>
+            <button type="button" class="btn primary" id="keys-switch-btn" aria-describedby="keys-switch-note">다른 계정으로 새로 시작</button>
+            <p class="small muted" id="keys-switch-note">기록을 모두 지우고 새 키의 계정으로 시작</p>
+          </div>
+          <div class="keys-choice-item">
+            <button type="button" class="btn primary" id="keys-open-btn" aria-describedby="keys-open-note">키 넣기</button>
+            <p class="small muted" id="keys-open-note" hidden>기록은 그대로, 키만 교체</p>
+          </div>
+        </div>
+        <p class="small notify-msg" id="keys-msg" role="status"></p>
+        <div class="bot-buttons keys-sub">
+          <button type="button" class="btn small" id="keys-check-btn">다시 확인</button>
+          <button type="button" class="btn small danger" id="keys-delete-btn">키 지우기</button>
+        </div>
+        </details>
+
+        <details class="bt-section" id="bt-section">
+          <summary>백테스트 · <span id="bt-slot-name">-</span></summary>
+          <p class="muted small">선택한 종목의 지금 설정으로 최근 약 60일(1시간 봉)을 시험해요. 업비트 요청 제한 때문에 2~3분 걸려요. 과거 성과가 미래를 보장하지 않아요.</p>
+          <button type="button" class="btn primary" id="backtest-btn">백테스트 실행</button>
+          <p class="error small" id="backtest-error" role="alert"></p>
+          <div id="backtest-result"></div>
+        </details>
+
+        <!-- v2.8 원격 접속(휴대폰): PC에서는 등록·기기 관리, 휴대폰에서는 이 기기 정보·로그아웃 -->
+        <details class="set-sec" id="sec-remote" hidden>
+        <summary>원격 접속 (휴대폰)</summary>
+        <p class="run-where-status" id="remote-status" role="status">-</p>
+        <div id="remote-pc">
+          <p class="small muted">휴대폰에 Tailscale 앱을 켜고, PC와 같은 계정으로 로그인한 뒤 등록하세요. 인터넷에 포트를 열지 않아요(README ⑬).</p>
+          <div class="bot-buttons">
+            <button type="button" class="btn primary" id="remote-pair-btn">휴대폰 등록</button>
+            <button type="button" class="btn danger" id="remote-revoke-all-btn">모두 해제</button>
+          </div>
+          <div class="remote-pair-box" id="remote-pair-box" hidden>
+            <p class="small">① 휴대폰에서 이 주소를 여세요</p>
+            <p class="remote-url"><code id="remote-pair-url"></code> <button type="button" class="btn small" id="remote-copy-btn">복사</button></p>
+            <p class="small">② "이 기기 등록"에 아래 코드를 입력하세요</p>
+            <p class="pair-code" id="remote-pair-code" aria-live="polite"></p>
+            <p class="small muted" id="remote-pair-left"></p>
+          </div>
+        </div>
+        <div id="remote-phone" hidden>
+          <p class="small muted">이 휴대폰은 PC 서버에서 도는 봇을 보고 조작해요. 실거래 시작·매수·매도·전량 매도, 한도 늘리기·업비트 키 바꾸기는 PIN을 물어요. 모두 정지는 언제나 PIN 없이 돼요.</p>
+          <div class="bot-buttons"><button type="button" class="btn" id="remote-logout-btn">이 기기 로그아웃</button></div>
+        </div>
+        <h4 class="sub-title small">등록된 기기</h4>
+        <ul class="remote-devices" id="remote-devices"></ul>
+        <p class="small muted" id="remote-devices-empty">등록된 기기가 없어요.</p>
+        <p class="small notify-msg" id="remote-msg" role="status"></p>
+        </details>
+
+        <section class="run-where" id="run-where" aria-labelledby="run-where-title" hidden>
+          <h3 class="sub-title" id="run-where-title">실행 위치</h3>
+          <p class="run-where-status" id="run-where-status" role="status">-</p>
+          <p class="small muted" id="run-where-note"></p>
+          <div class="notify-token" id="run-where-token-row" hidden>
+            <label class="sr-only" for="run-where-token">로컬 토큰</label>
+            <input class="input" id="run-where-token" type="password" placeholder="로컬 토큰(.env의 LOCAL_TOKEN)" autocomplete="off">
+          </div>
+          <div class="bot-buttons pc-only">
+            <button type="button" class="btn primary" id="run-where-btn">서버에서 실행으로 옮기기</button>
+          </div>
+          <p class="small notify-msg" id="run-where-msg" role="status"></p>
+        </section>
+
+        <details class="set-sec" id="sec-account">
+        <summary>계좌 한도 (전 종목 합산)</summary>
+        <fieldset id="account-config" class="fieldset">
+          <legend class="sr-only">계좌 한도 (전 종목 합산)</legend>
+          <div class="grid2">
+            <label class="field">
+              <span class="field-label">하루 최대 주문 횟수(매수+매도, 전 종목 합산)</span>
+              <input class="input" id="daily-max" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="400">
+            </label>
+            <label class="field">
+              <span class="field-label">체결 차이(모의·백테스트, %, 0~0.5)</span>
+              <input class="input" id="slippage" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="0.05">
+            </label>
+          </div>
+          <div class="toggle-row">
+            <label for="max-loss-pct">전체 손실 한도</label>
+            <input class="input num-input short" id="max-loss-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="20" aria-describedby="max-loss-note"><span class="unit">% 손실 시 새 매수 멈춤</span>
+          </div>
+          <p class="muted small" id="max-loss-note">모든 종목의 "쓸 돈"을 더한 금액에서 이만큼 잃으면(판 손익 + 지금 손익) 새 매수만 멈추고 알려요. 봇은 팔지 않고, 익절은 계속해요. 화면 위에서 직접 해제하면 다시 사요.</p>
+          <div class="toggle-row">
+            <label class="check"><input type="checkbox" id="dl-on"> 하루 손실 한도</label>
+            <input class="input num-input short" id="dl-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="5" aria-label="하루 손실 한도(%)"><span class="unit">% 손실 시 신규 매수 중단</span>
+          </div>
+          <p class="muted small">하루 횟수나 하루 손실 한도에 닿으면 그날은 새로 사지 않고, 파는 것은 계속해요. 밤 12시에 저절로 풀려요. 종목마다 쓸 돈은 종목 카드의 ⚙ 매매설정에서 정해요.</p>
+          <p class="muted small" id="server-daily-note"></p>
+          <p class="error small" id="account-error" role="alert"></p>
+        </fieldset>
+        </details>
+
+        <details class="set-sec" id="sec-paper">
+        <summary>모의 계좌</summary>
+        <button type="button" class="btn" id="reset-paper-btn">모의 계좌 초기화 (10억 원)</button>
+        </details>
+
+        <details class="set-sec" id="sec-server">
+        <summary>로컬 서버 연결 (실거래)</summary>
+        <p class="small"><a class="link-btn" href="./quickstart.html" target="_blank" rel="noopener">실거래 빠른 시작</a></p>
+        <p class="small">실거래는 각자 자기 PC에 <code>apps/upbit-bot-03</code> 폴더를 내려받아 <code>server</code>를 실행하고, <code>http://127.0.0.1:8787/</code>로 이 앱을 열었을 때만 쓸 수 있습니다. 본인 API 키는 본인 PC의 <code>server/.env</code>에만 넣습니다. 설치 방법은 server 폴더의 README를 보세요.</p>
+        <label class="field pc-only">
+          <span class="field-label">서버 주소 (비우면 현재 주소)</span>
+          <input class="input" id="server-base" placeholder="http://127.0.0.1:8787" autocomplete="off">
+        </label>
+        <div class="bot-buttons">
+          <button type="button" class="btn small" id="server-check-btn">연결 확인</button>
+          <button type="button" class="btn small pc-only" id="token-clear-btn">토큰 지우기</button>
+        </div>
+        <p class="small muted" id="server-detail"></p>
+        </details>
+
+        <details class="set-sec" id="sec-notify">
+        <summary><span id="notify-title">카카오톡 매매 알림</span></summary>
+        <div class="notify-box" id="notify-box" role="group" aria-labelledby="notify-title">
+          <p class="notify-status off" id="notify-status" role="status">○ 확인 중</p>
+          <p class="small muted" id="notify-hint"></p>
+          <div class="notify-ctl">
+            <fieldset class="notify-opts">
+              <legend class="sr-only">알림 설정</legend>
+              <label class="check"><input type="checkbox" id="notify-on"> 알림 켜기</label>
+              <label class="check sub"><input type="checkbox" id="notify-trades" checked disabled> 매수·매도 체결(항상)</label>
+              <label class="check sub"><input type="checkbox" id="notify-paper"> 모의투자도 보내기</label>
+              <label class="check sub"><input type="checkbox" id="notify-alerts"> 봇 오류·신규 매수 중단도 보내기</label>
+              <label class="check sub"><input type="checkbox" id="notify-daily"> 매일 아침 요약 보내기(오전 9시 10분쯤, 서버 실행일 때)</label>
+            </fieldset>
+            <div class="notify-token pc-only" id="notify-token-row" hidden>
+              <label class="sr-only" for="notify-token">로컬 토큰</label>
+              <input class="input" id="notify-token" type="password" placeholder="로컬 토큰(.env의 LOCAL_TOKEN)" autocomplete="off">
+              <button type="button" class="btn small" id="notify-token-btn">확인</button>
+            </div>
+            <!-- v0.6 카카오 앱 키(쓰기 전용)와 콘솔에 등록할 주소 -->
+            <div class="kakao-setup" id="kakao-setup" hidden>
+              <div id="kakao-guide">
+                <p class="small"><a href="https://developers.kakao.com/console/app" target="_blank" rel="noopener noreferrer">카카오 개발자 사이트</a>에서 앱을 만들고 아래 두 주소를 등록한 뒤, 키 두 개를 넣어 주세요.</p>
+                <p class="small muted">[플랫폼 키] › [REST API 키] › 리다이렉트 URI</p>
+                <p class="kakao-copy"><code id="kakao-redirect"></code><button type="button" class="btn small" id="kakao-redirect-copy" aria-label="리다이렉트 URI 복사">복사</button></p>
+                <p class="small muted">[제품 링크 관리] › 웹 도메인</p>
+                <p class="kakao-copy"><code id="kakao-domain"></code><button type="button" class="btn small" id="kakao-domain-copy" aria-label="웹 도메인 복사">복사</button></p>
+                <p class="small muted">[카카오 로그인]을 켜고, [동의항목]에서 "카카오톡 메시지 전송"도 설정해야 해요.</p>
+              </div>
+              <p class="small warn-text" id="kakao-blocked" hidden></p>
+              <div class="keys-form" id="kakao-form">
+                <label class="field"><span class="field-label">REST API 키</span>
+                  <input class="input" id="kakao-rest" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="100" data-lpignore="true" data-1p-ignore placeholder="붙여 넣기"></label>
+                <label class="field"><span class="field-label">클라이언트 시크릿</span>
+                  <input class="input" id="kakao-secret" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="100" data-lpignore="true" data-1p-ignore placeholder="붙여 넣기"></label>
+                <p class="small muted">저장한 키는 다시 볼 수 없어요. 새 키를 저장하면 지금 연결은 끊겨요.</p>
+                <div class="bot-buttons keys-buttons">
+                  <button type="button" class="btn primary" id="kakao-save-btn">키 저장</button>
+                  <button type="button" class="btn" id="kakao-cancel-btn">취소</button>
+                </div>
+              </div>
+              <div class="bot-buttons">
+                <button type="button" class="btn small" id="kakao-open-btn">카카오 키 바꾸기</button>
+                <button type="button" class="btn small danger" id="kakao-delete-btn">카카오 키 지우기</button>
+              </div>
+            </div>
+            <div class="bot-buttons">
+              <button type="button" class="btn small" id="notify-connect-btn">카카오 계정 연결</button>
+              <button type="button" class="btn small" id="notify-test-btn">테스트 메시지 보내기</button>
+              <button type="button" class="btn small" id="notify-disconnect-btn">연결 해제</button>
+            </div>
+            <p class="small notify-msg" id="notify-msg" role="status"></p>
+            <p class="small muted notify-recent" id="notify-recent"></p>
+          </div>
+          <p class="small muted">ⓘ 카카오톡 "나와의 채팅"으로 옵니다. 카카오 정책상 소리·푸시 알림은 울리지 않아요.</p>
+          <p class="small muted">ⓘ 체결 내용(종목·가격·수량·금액·손익)이 카카오 서버를 거쳐 내 카톡에 저장됩니다. 설정 방법은 server 폴더 README의 ⑪을 보세요.</p>
+        </div>
+        </details>
+
+        <details class="set-sec" id="sec-data">
+        <summary>데이터</summary>
+        <p class="small muted">앱 버전 <span id="app-version-2"></span></p>
+        <p class="small muted">설정·모의 계좌·로그·봇 상태는 <strong>이 브라우저에만 저장됨</strong>(서버에서 실행으로 옮기면 내 PC의 <code>server/data</code>에 저장) — 외부 서버나 다른 사람에게 전송되지 않으며(카톡 알림을 켜면 체결 내용만 내 PC의 로컬 서버를 거쳐 카카오로 전송), 다른 브라우저·기기와 공유되지 않습니다. API 키는 브라우저에 저장하지 않습니다.</p>
+        <div class="bot-buttons">
+          <button type="button" class="btn" id="reset-settings-btn">설정 초기화</button>
+          <button type="button" class="btn danger" id="clear-data-btn">저장 데이터 전체 삭제</button>
+        </div>
+        </details>
+
+        <details class="set-sec" id="sec-risk">
+        <summary>투자 위험 고지</summary>
+        <div class="risk-text" id="risk-full"></div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <!-- v2.7 하단 고정 바: 위험 고지는 늘 보임. 599px 이하에서만 전체 시작↔정지·모두 정지(원래 버튼을 대신 누름). 청산은 넣지 않음 -->
+  <footer class="risk-bar" id="risk-bar">
+    <!-- (Review) aria-label을 두지 않음: 고지 문구 자체가 버튼 이름이 되어 화면 읽기에서도 들린다 -->
+    <button type="button" class="link-btn risk-more" id="risk-more">
+      <span class="risk-line" id="risk-line"><span class="rl-a">모의투자 학습용</span><span class="rl-sep"> · </span><br class="rl-br"><span class="rl-b">수익 보장 없음</span></span>
+      <span class="risk-i" aria-hidden="true">ⓘ</span><span class="risk-more-txt">자세히</span>
+    </button>
+    <span class="bar-actions">
+      <button type="button" class="btn primary bar-run" id="bar-run-btn"><span class="bar-run-label">▶ 전체 시작</span><span class="bar-run-sub" id="bar-run-sub" hidden></span></button>
+      <button type="button" class="btn danger bar-halt" id="bar-halt-btn" aria-label="모두 정지 (매도하지 않음)">모두 정지</button>
+      <button type="button" class="btn danger bar-del" id="bar-del-btn" aria-label="모두 삭제 (보유 종목은 남김)">모두 삭제</button>
+    </span>
+    <a class="link-btn wide-only" href="./quickstart.html" target="_blank" rel="noopener">실거래 빠른 시작</a>
+    <span class="version wide-only" id="app-version"></span>
+  </footer>
+  <p class="file-hint small muted" id="file-hint" hidden>이 페이지는 <code>file://</code>로는 동작하지 않습니다. 로컬에서는 <code>python -m http.server</code> 또는 <code>node server/server.js</code>로 여세요.</p>
+  <script>
+    // 모듈 스크립트는 file://에서 실행되지 않으므로 일반 스크립트로 안내를 띄운다
+    if (location.protocol === 'file:') document.getElementById('file-hint').hidden = false;
+  </script>
+  <noscript><p class="file-hint">이 앱은 JavaScript가 필요합니다. 로컬에서는 <code>python -m http.server</code> 또는 <code>node server/server.js</code>로 여세요.</p></noscript>
+
+  <!-- v2.6 종목 설정 창(v2.7: 시트 손잡이·키보드 대응): 카드의 ⚙ 설정으로 연다(넓은 화면은 가운데 창, 479px 이하는 아래에서 올라온 시트). 입력하면 바로 저장 -->
+  <dialog id="slot-dialog" class="dialog slot-dialog" aria-labelledby="slot-dialog-title">
+    <span class="sheet-grip" aria-hidden="true"></span>
+    <div class="slot-dialog-head">
+      <h2 id="slot-dialog-title">종목 설정 · <span id="slot-edit-name">-</span></h2>
+      <button type="button" class="icon-btn" id="slot-dialog-x" aria-label="종목 설정 닫기">✕</button>
+    </div>
+    <!-- v2.9.2 현재가: 스크롤 영역 밖이라 값을 입력하는 동안에도 계속 보인다(읽어 주기는 #price-live가 맡음) -->
+    <div class="slot-dialog-price">
+      <span class="muted small">현재가</span>
+      <strong class="dlg-price num" id="dlg-price">-</strong>
+      <span class="slot-chg" id="dlg-price-chg" title="전일 종가 대비"></span>
+      <span class="small dlg-prev-close" id="dlg-prev-close"></span>
+      <span class="small dlg-price-note" id="dlg-price-note"></span>
+    </div>
+    <div class="slot-dialog-body">
+      <div class="status-box">
+        <p><span class="muted">상태</span> <strong id="bot-status">정지</strong> <span class="bot-rsi" id="bot-rsi" title="RSI(14, 일봉) 참고용 · 45 이하 과매도"><span class="rsi-num num">RSI —</span> <span class="rsi-badge" hidden>과매도</span></span> <span class="muted small" id="next-eval"></span></p>
+        <p class="small" id="indicator-line">-</p>
+        <p class="muted small" id="queue-wait"></p>
+        <p class="muted small" id="acct-diff"></p>
+      </div>
+      <p class="notice small" id="slot-server-note"></p>
+      <p class="notice small" id="slot-lock-note" role="status"></p>
+      <fieldset id="bot-config" class="fieldset">
+        <legend class="sr-only">선택 종목 설정</legend>
+        <!-- v2.16 종목 검색: 칸 하나에서 찾고 고른다. 목록은 떠 있지 않고 자리를 차지하며 펼쳐진다(ui/market-picker.js) -->
+        <div class="field" id="market-field">
+          <div class="market-head">
+            <label class="field-label" id="market-label" for="market-search">종목 검색</label>
+            <span class="market-current" id="market-current"></span>
+          </div>
+          <div class="market-pick">
+            <button type="button" class="market-go" id="market-go" tabindex="-1" aria-label="종목 검색"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg></button>
+            <input id="market-search" class="input" type="search" role="combobox" aria-expanded="false" aria-controls="market-list" aria-describedby="market-current" aria-autocomplete="list" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="이름·초성·코드로 검색">
+          </div>
+          <div class="market-panel" id="market-panel" hidden>
+            <p class="market-note" id="market-note"></p>
+            <ul class="market-list" id="market-list" role="listbox" aria-labelledby="market-label"></ul>
+            <p class="market-empty" id="market-empty" hidden></p>
+          </div>
+          <p class="sr-only" id="market-count" role="status"></p>
+          <p class="error small" id="market-error" role="alert"></p>
+        </div>
+        <p class="muted small" id="strategy-desc"></p>
+        <div class="params" id="params"></div>
+        <p class="error small" id="param-error" role="alert"></p>
+        <label class="check block"><input type="checkbox" id="reinvest-on"> 번 돈도 다시 투자</label>
+        <p class="muted small" id="reinvest-note"></p>
+        <p class="muted small" id="param-warn"></p>
+
+        <details class="slot-safety" id="slot-safety">
+          <summary>1회 최대 주문금액</summary>
+          <div class="grid2">
+            <label class="field">
+              <span class="field-label">모의(원, 0=제한 없음)</span>
+              <input class="input" id="max-order-paper" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="0">
+            </label>
+            <label class="field">
+              <span class="field-label">실거래(원)</span>
+              <input class="input" id="max-order-live" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="70000">
+            </label>
+          </div>
+        </details>
+        <p class="notice small" id="live-max-warning"></p>
+        <p class="error small" id="safety-error" role="alert"></p>
+
+        <div class="copy-row" hidden>
+          <label class="sr-only" for="copy-from">설정을 가져올 슬롯</label>
+          <select id="copy-from" class="input"></select>
+          <button type="button" class="btn small" id="copy-slot-btn">설정 가져오기</button>
+        </div>
+      </fieldset>
+    </div>
+    <div class="slot-dialog-actions">
+      <button type="button" class="btn small danger" id="remove-slot-btn">종목 삭제</button>
+      <span class="slot-dialog-gap"></span>
+      <button type="button" class="btn primary" id="start-btn">▶ 이 종목 시작</button>
+      <button type="button" class="btn" id="stop-btn" hidden>■ 정지</button>
+      <button type="button" class="btn" id="slot-dialog-close">닫기</button>
+      <p class="muted small" id="remove-note"></p>
+    </div>
+  </dialog>
+
+  <dialog id="risk-dialog" class="dialog" aria-labelledby="risk-dialog-title">
+    <h2 id="risk-dialog-title">투자 위험 고지</h2>
+    <div class="risk-text" data-risk-text></div>
+    <div class="dialog-actions"><button type="button" class="btn primary" id="risk-close">닫기</button></div>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">확인</h2>
+    <div id="confirm-body" class="confirm-body"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="confirm-cancel">취소</button>
+      <button type="button" class="btn primary" id="confirm-ok">확인</button>
+    </div>
+  </dialog>
+
+  <dialog id="buy-dialog" class="dialog buy-dialog" aria-labelledby="buy-title">
+    <h2 id="buy-title">바로매수</h2>
+    <p class="small" id="buy-price"></p>
+    <label class="field" for="buy-krw">
+      <span class="field-label">주문금액(원)</span>
+      <input class="input" id="buy-krw" inputmode="numeric" autocomplete="off">
+    </label>
+    <div class="small buy-preview" id="buy-preview" aria-live="polite"></div>
+    <p class="muted small" id="buy-limits"></p>
+    <p class="muted small" id="buy-strategy-note"></p>
+    <label class="check block" id="buy-start-row"><input type="checkbox" id="buy-start-after"> 산 뒤 이 종목 봇 시작(봇이 때를 봐서 팔아요)</label>
+    <p class="notice small" id="buy-start-note"></p>
+    <label class="check block live-confirm" id="buy-live-row" hidden><input type="checkbox" id="buy-live-confirm"> 실제 자산으로 시장가 매수 주문이 나갑니다</label>
+    <p class="error small" id="buy-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="buy-cancel">취소</button>
+      <button type="button" class="btn primary" id="buy-ok">매수</button>
+    </div>
+  </dialog>
+
+  <dialog id="live-dialog" class="dialog live-dialog" aria-labelledby="live-title">
+    <h2 id="live-title">실거래 모드 진입</h2>
+    <div id="live-step-1">
+      <p class="small"><strong>1/3</strong> 아래 고지를 끝까지 읽어 주세요.</p>
+      <div class="risk-text scroll" id="live-risk" tabindex="0" data-risk-text></div>
+      <div class="dialog-actions"><button type="button" class="btn primary" id="live-next-1" disabled>다음</button></div>
+    </div>
+    <div id="live-step-2" hidden>
+      <p class="small"><strong>2/3</strong> 모두 확인해 주세요.</p>
+      <label class="check block"><input type="checkbox" data-live-check> 실제 자산으로 주문이 나갑니다</label>
+      <label class="check block"><input type="checkbox" data-live-check> 손실은 전적으로 제 책임입니다</label>
+      <label class="check block"><input type="checkbox" data-live-check> API 키에 출금 권한이 없음을 확인했습니다</label>
+      <label class="check block"><input type="checkbox" data-live-check> 본인 계좌·본인 PC의 키로 사용하며, 배포자는 투자 손실과 키 관리에 책임지지 않음에 동의합니다</label>
+      <div class="dialog-actions"><button type="button" class="btn primary" id="live-next-2" disabled>다음</button></div>
+    </div>
+    <div id="live-step-3" hidden>
+      <p class="small"><strong>3/3</strong> <span id="live-step3-text">서버 콘솔에 표시된 로컬 토큰과 "실거래 시작"을 정확히 입력하세요.</span></p>
+      <label class="field">
+        <span class="field-label" id="live-token-label">로컬 토큰</span>
+        <input class="input" id="live-token" type="password" autocomplete="off">
+      </label>
+      <label class="field">
+        <span class="field-label">확인 문구</span>
+        <input class="input" id="live-phrase" autocomplete="off" placeholder="실거래 시작">
+      </label>
+      <p class="error small" id="live-error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" class="btn danger" id="live-confirm" disabled>실거래 모드로 전환</button></div>
+    </div>
+    <div class="dialog-actions"><button type="button" class="btn" id="live-cancel">취소</button></div>
+  </dialog>
+
+  <!-- v2.8 휴대폰 기기 등록(원격 화면). 코드는 PC 화면에만 보이고, 등록되면 서버가 HttpOnly 쿠키를 심는다 -->
+  <dialog id="pair-dialog" class="dialog pair-dialog" aria-labelledby="pair-title">
+    <h2 id="pair-title">이 기기 등록</h2>
+    <p class="small">PC 화면 <strong>설정 › 원격 접속 › 휴대폰 등록</strong>을 누르면 나오는 8자리 코드를 입력하세요. 코드는 5분 동안 한 번만 쓸 수 있어요.</p>
+    <label class="field">
+      <span class="field-label">기기 이름</span>
+      <input class="input" id="pair-name" maxlength="30" autocomplete="off" enterkeyhint="next">
+    </label>
+    <label class="field">
+      <span class="field-label">등록 코드(8자리)</span>
+      <input class="input pair-input" id="pair-code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" pattern="[0-9 -]*" enterkeyhint="done" placeholder="12345678">
+    </label>
+    <p class="error small" id="pair-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="pair-cancel">나중에</button>
+      <button type="button" class="btn primary" id="pair-submit" disabled>등록</button>
+    </div>
+  </dialog>
+
+  <!-- v2.8 원격 위험 동작 재확인(PIN·확인 문구). PIN은 저장하지 않는다 -->
+  <dialog id="auth-dialog" class="dialog auth-dialog" aria-labelledby="auth-title">
+    <h2 id="auth-title">한 번 더 확인</h2>
+    <div id="auth-body" class="small"></div>
+    <label class="field" id="auth-phrase-row">
+      <span class="field-label">확인 문구 <span class="muted" id="auth-phrase-hint"></span></span>
+      <input class="input" id="auth-phrase" autocomplete="off" enterkeyhint="next">
+    </label>
+    <label class="field" id="auth-pin-row">
+      <span class="field-label">원격 PIN(6~12자리 숫자)</span>
+      <input class="input" id="auth-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="12" enterkeyhint="done">
+    </label>
+    <p class="error small" id="auth-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="auth-cancel">취소</button>
+      <button type="button" class="btn danger" id="auth-ok" disabled>확인</button>
+    </div>
+  </dialog>
+</body>
+</html>
