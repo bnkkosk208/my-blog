@@ -27,14 +27,14 @@ export const SETTINGS_KEY = 'settings2';
 export const botKey = (mode) => `bot2:${mode}`;
 // 슬롯 추가 때 아직 안 쓰인 첫 마켓을 고르는 순서
 export const DEFAULT_MARKETS = ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-DOGE', 'KRW-ADA', 'KRW-AVAX', 'KRW-LINK', 'KRW-DOT', 'KRW-TRX', 'KRW-BCH'];
-// 매수는 종목당 하루 최대 96회(15분마다). 두 종목 192회 + 매도 + 여유. 종목을 늘리면 종목마다 192회씩 더한다
+// 매수는 종목당 하루 최대 96회(15분마다). 두 종목까지 넉넉하다. 종목을 더 늘리면 종목마다 192회씩 더한다
 export const NEW_USER_DAILY_MAX = 400;
 export const DAILY_MAX_LIMIT = 500;
 // 처음 켰을 때(모드마다) 있는 종목
-export const START_MARKETS = ['KRW-BTC', 'KRW-ETH'];
+export const START_MARKETS = ['KRW-ETH'];
 // 모의·백테스트의 체결 차이(%)
 export const DEFAULT_SLIPPAGE_PCT = 0.05;
-// 전체 손실 한도: 실현+평가 손실이 전체 투자 한도의 이 비율에 닿으면 새 매수만 멈춘다(팔지 않음)
+// 전체 손실 한도: 실현+평가 손실이 전체 투자 한도의 이 비율에 닿으면 새 매수만 멈춘다(익절·이탈 매도는 계속)
 export const DEFAULT_MAX_LOSS_PCT = 20;
 export const MAX_LOSS_RANGE = { min: 1, max: 50 };
 const MARKET_RE = /^KRW-[A-Z0-9]{1,15}$/;
@@ -274,7 +274,7 @@ export function removeAllSlots(settings, states = {}) {
   settings.slots = settings.slots.filter((s) => kept.includes(s.id));
   let fresh = null;
   if (!settings.slots.length) {
-    const r = addSlot(settings, { max: Infinity });
+    const r = addSlot(settings, { market: START_MARKETS[0], max: Infinity });
     fresh = r.ok ? r.slot : null;
   }
   if (!settings.slots.some((s) => s.id === settings.selectedSlotId)) settings.selectedSlotId = settings.slots[0]?.id || null;

@@ -247,27 +247,43 @@ test('주문 직후 꺼짐(봇과 서버 함께): 다시 켜면 장부와 봇 �
   }
 });
 
-test('이탈 신호와 손실 한도: 실제 서버를 거쳐도 업비트로 나가는 매도 주문이 0건이다', async () => {
+test('손실 한도는 팔지 않고, 이탈 신호는 손실 한도 중에도 업비트로 매도 1건을 보낸다(실제 서버)', async () => {
   const r = await rig();
   try {
     await r.start();
     for (let i = 0; i < 5; i++) await r.bar(1e5);
     const bids = r.up.bids;
+    for (const p of [50000, 50000]) await r.bar(p);
+    assert.ok(r.b.m.guard.tripped);
+    assert.deepEqual([r.up.asks, r.b.pos().buys], [0, 5], '손실 한도만으로는 팔지 않는다');
     r.b.up = false;
     r.b.now = (Math.floor(r.b.now / 86400000) + 1) * 86400000;
-    await r.step(1e5, 6000);
-    assert.equal(r.b.ind().signal, 'on');
-    for (const p of [90000, 60000, 30000, 5000]) await r.bar(p);
-    assert.ok(r.b.m.guard.tripped);
-    r.b.m.stop('s1');
-    await r.start();
-    await r.bar(5000);
-    assert.deepEqual([r.up.asks, r.up.bids, r.b.pos().buys, r.b.e().running], [0, bids, 5, true]);
-    await r.step(TAKE);
-    assert.deepEqual([r.up.asks, r.b.pos()], [1, null], '익절은 한다');
+    await r.step(50000, 6000);
+    assert.deepEqual([r.b.ind().signal, r.up.asks, r.b.pos(), r.b.e().running], ['on', 1, null, true]);
     await r.same();
+    for (const p of [90000, 1e5]) await r.bar(p);
+    assert.deepEqual([r.up.asks, r.up.bids], [1, bids]);
   } finally { await r.s.close(); }
 });
+
+for (const plan of ['gone', 'lost', 'lost5xx']) {
+  test(`이탈 매도 응답 없음(${plan}): 확인한 뒤에만 다시 내고 두 번 팔지 않는다`, async () => {
+    const r = await rig();
+    try {
+      await r.start();
+      await r.bar(1e5);
+      await r.bar(1e5);
+      r.up.plans.push({ [plan]: true });
+      r.b.up = false;
+      r.b.now = (Math.floor(r.b.now / 86400000) + 1) * 86400000;
+      await r.step(95000, 6000);
+      for (let i = 0; i < 4; i++) await r.step(95000);
+      assert.deepEqual([r.up.asks, r.b.pos(), r.b.e().state.pendingOrder, r.b.e().running, r.b.e().state.cycle.no], [1, null, null, true, 2]);
+      assert.deepEqual([r.b.notices('exit').length, r.b.notices('exit-fail').length], [1, 0]);
+      await r.same();
+    } finally { await r.s.close(); }
+  });
+}
 
 /** 무작위 한 걸음: 가격·부분 체결·거부·응답 없음·신호 바뀜. 가격은 평균 아래부터 익절선 위까지 오간다 */
 async function shake(r, rnd) {
@@ -284,7 +300,7 @@ const settleOrders = async (r, price) => {
   for (let i = 0; i < 3 && r.b.e().state.pendingOrder; i++) await r.step(price);
 };
 
-test('무작위 가격·부분 체결·거부·응답 없음에서도 기록이 맞고 종목 한도를 넘지 않으며, 매도는 모두 익절이다', async () => {
+test('무작위 가격·부분 체결·거부·응답 없음에서도 기록이 맞고 종목 한도를 넘지 않으며, 매도는 익절과 이탈 매도뿐이다', async () => {
   const r = await rig();
   let seed = 7;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
@@ -300,7 +316,8 @@ test('무작위 가격·부분 체결·거부·응답 없음에서도 기록이 
     assert.ok(r.up.bids > 40 && r.up.asks > 5, `매수 ${r.up.bids}건 · 매도 ${r.up.asks}건`);
     const sold = r.b.logs.filter((l) => l.kind === 'sell');
     assert.equal(sold.length, r.up.asks);
-    assert.ok(sold.every((l) => l.take && l.pnl > 0));
+    assert.ok(sold.every((l) => (l.take ? l.pnl > 0 : l.exit)));
+    assert.ok(sold.some((l) => l.take) && sold.some((l) => l.exit && l.pnl < 0));
   } finally { await r.s.close(); }
 });
 

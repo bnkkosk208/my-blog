@@ -119,7 +119,7 @@ test('설정: 새 종목은 켬, 값이 없는 예전 설정은 끔. 복사·엔
   const on = { slots: [defaultSlot('s1')] };
   assert.equal(raisesLimits(off, on), true);
   assert.equal(raisesLimits(on, off), false);
-  const rep = (slot) => buildReport({ mode: 'live', now: 0, slots: [slot], states: { s1: { reinvest: { market: 'KRW-BTC', base: 250000, gain: 1234.4 } } } }).markets[0].reinvested;
+  const rep = (slot) => buildReport({ mode: 'live', now: 0, slots: [slot], states: { s1: { reinvest: { market: 'KRW-BTC', base: 500000, gain: 1234.4 } } } }).markets[0].reinvested;
   assert.equal(rep(defaultSlot('s1')), 1234);
   assert.equal(rep(normalizeSlot(old)), null);
 });

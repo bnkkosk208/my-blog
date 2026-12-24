@@ -1,6 +1,6 @@
 {
   "name": "upbit-bot-03-local-server",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "업비트 봇 03호 실거래용 로컬 서버 (외부 의존성 없음)",
   "type": "module",

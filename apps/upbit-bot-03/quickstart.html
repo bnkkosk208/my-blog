@@ -124,7 +124,7 @@ DRY_RUN=true          ← 처음엔 시험 모드
 MAX_ORDER_KRW=70000   ← 1회 최대 7만 원
 MAX_MARKET_KRW=500000 ← 종목당 총 50만 원
 DAILY_MAX_ORDERS=200  ← 하루 매수 200회
-ALLOWED_MARKETS=KRW-BTC,KRW-ETH</pre>
+ALLOWED_MARKETS=KRW-ETH</pre>
         <p>업비트 키 두 줄은 <code>.env</code>에 직접 넣어도 되고, 서버를 켠 뒤 화면의 <strong>설정 › 업비트 키</strong>에 붙여 넣어도 돼요(업비트 확인 후 저장, 서버 재시작 불필요). 나중에 다른 업비트 계정으로 바꾸려면 같은 곳의 <strong>[다른 계정으로 새로 시작]</strong>을 쓰세요. 지금까지의 기록을 모두 지우고 새 계정으로 시작해요.</p>
         <p>여러 종목을 함께 돌리려면 <code>ALLOWED_MARKETS=KRW-BTC,KRW-ETH</code>처럼 쉼표로 적어요. 종목(슬롯)끼리 같은 마켓은 쓸 수 없어요(서버 장부가 마켓별). <code>DAILY_MAX_ORDERS</code>는 모든 마켓을 합친 하루 매수 횟수예요.</p>
       </section>
@@ -143,7 +143,7 @@ ALLOWED_MARKETS=KRW-BTC,KRW-ETH</pre>
         <h2><span class="num">5</span>소액 실거래</h2>
         <ol>
           <li>검은 창을 닫아요. <code>.env</code>에서 <code>DRY_RUN=false</code>로 바꾸고 다시 실행해요. 위쪽 띠가 <strong>빨간색</strong>이 되면 실주문 모드예요.</li>
-          <li>종목 설정에서 <strong>이 종목에 쓸 돈</strong>을 정해요. 이 돈을 40번(또는 10번)으로 나눠 15분마다 한 번씩 사요. 기본 250,000원이면 한 번에 약 6,250원이에요. 한 번에 사는 돈이 5,003원보다 작거나 <code>.env</code>의 <code>MAX_ORDER_KRW</code>·종목 설정의 1회 최대보다 크면 시작이 막히고 고칠 값을 알려 줘요.</li>
+          <li>종목 설정에서 <strong>이 종목에 쓸 돈</strong>을 정해요. 이 돈을 40번(또는 10번)으로 나눠 15분마다 한 번씩 사요. 기본 500,000원이면 한 번에 약 12,500원이에요. 한 번에 사는 돈이 5,003원보다 작거나 <code>.env</code>의 <code>MAX_ORDER_KRW</code>·종목 설정의 1회 최대보다 크면 시작이 막히고 고칠 값을 알려 줘요.</li>
           <li><strong>번 돈도 다시 투자</strong>를 켜면(새 종목은 켜져 있어요) 번 만큼 쓸 돈이 늘고, 잃은 만큼 줄어요. 늘어나도 위의 1회 최대와 종목당 한도까지만 써요.</li>
           <li>종목 보드에서 카드를 눌러 종목을 고른 뒤 <strong>▶ 이 종목 시작</strong>이나 카드의 ▶(여러 종목이면 <strong>전체 시작</strong>)을 눌러요. 체결은 로그 탭과 업비트 앱에서 확인해요.</li>
           <li>바로 정리하려면 종목 카드의 <strong>[매도]</strong>를 눌러요. 예상 금액과 손익을 보여 주고 한 번 더 물어요.</li>
@@ -156,11 +156,11 @@ ALLOWED_MARKETS=KRW-BTC,KRW-ETH</pre>
         <table>
           <tr><th>사기</th><td>어제 하루 봉이 최근 20일 평균보다 높게 끝났고, 막 끝난 15분봉과 지금 가격도 평균보다 높으면 1회분을 사요. 15분마다 한 번씩, 40번(또는 10번)까지 사요.</td></tr>
           <tr><th>팔기</th><td>평균 매입가보다 5% 오르면 <strong>모두</strong> 팔고, 다음 15분봉부터 새로 시작해요.</td></tr>
-          <tr><th>이탈 신호</th><td>오전 9시에 끝난 하루 봉이 평균과 같거나 낮으면 카드에 알리고(카톡을 켰으면 카톡도 한 번) 새로 사는 것만 쉬어요. <strong>봇은 팔지 않아요.</strong> 첫날은 지켜보고, 다음 날 오전 9시 마감도 평균 아래면 <code>2일째 · 팔지 정할 때예요</code>로 바뀌면서 빨간 테두리와 [매도]가 강조돼요. 그때 팔지 직접 정하세요.</td></tr>
+          <tr><th>이탈 신호</th><td>오전 9시에 끝난 하루 봉이 평균과 같거나 낮으면 <strong>손해여도 모두 시장가로 팔아요.</strong> 9시에 꺼져 있었으면 켜서 신호를 확인한 때 팔아요. 그 뒤 신호가 풀릴 때까지 쉬고(직접 사기도 막아요), 풀리면 새 사이클로 다시 사요. 낮에 뜨는 <code>이탈 주의</code>로는 팔지 않아요. <strong>정지한 종목은 팔지 않으니</strong> 직접 [매도]를 누르세요.</td></tr>
           <tr><th>회차</th><td>카드의 <code>12/40회</code>와 막대가 지금까지 산 양이에요. 다 사면 <code>40/40회 · 익절 대기</code>, 모두 팔면 0회로 돌아가고 사이클 번호가 1 늘어요.</td></tr>
-          <tr><th>손실 한도</th><td>전체 손실이 한도(기본 20%)에 닿으면 새로 사는 것만 멈춰요. 이때도 팔지 않아요. 직접 해제하면 다시 사요.</td></tr>
+          <tr><th>손실 한도</th><td>전체 손실이 한도(기본 20%)에 닿으면 새로 사는 것만 멈춰요. 익절과 이탈 매도는 계속해요. 직접 해제하면 다시 사요.</td></tr>
         </table>
-        <p class="warn"><strong>손실을 막는 자동 매도가 없어요.</strong> 직접 팔지 않으면 손실이 계속 커질 수 있어요. 수익은 보장되지 않고 원금을 모두 잃을 수 있어요.</p>
+        <p class="warn"><strong>이탈 매도도 손실을 모두 막지는 못해요.</strong> 하루 한 번 오전 9시 마감만 보므로 그 전에 크게 떨어지면 손실이 커져요. 봇이 꺼져 있거나 정지 중이면 팔지 않아요. 수익은 보장되지 않고 원금을 모두 잃을 수 있어요.</p>
       </section>
 
       <section class="card full">
@@ -184,8 +184,8 @@ ALLOWED_MARKETS=KRW-BTC,KRW-ETH</pre>
 
     <footer>
       탭을 닫아도 계속 돌리려면 앱의 설정 &gt; 실행 위치에서 "서버에서 실행으로 옮기기"를 누르세요. 자동 실행·절전 끄기 방법은 <code>server/README.md</code>의 ⑫에 있어요.<br>
-      카톡 알림(이탈 신호 첫날과 2일째·익절·회차 소진·직접 매매, 선택, "나와의 채팅"으로 옴·푸시 알림 없음) 설정은 <code>server/README.md</code>의 ⑪을 보세요.<br>
-      자세한 설치 안내는 <code>server/README.md</code>, 면책 고지 전문은 <code>DISCLAIMER.md</code>에 있어요. 앱 버전 v0.2.0 기준.
+      카톡 알림(이탈 매도·신호 해제·익절·회차 소진·직접 매매, 선택, "나와의 채팅"으로 옴·푸시 알림 없음) 설정은 <code>server/README.md</code>의 ⑪을 보세요.<br>
+      자세한 설치 안내는 <code>server/README.md</code>, 면책 고지 전문은 <code>DISCLAIMER.md</code>에 있어요. 앱 버전 v0.3.0 기준.
     </footer>
   </div>
 </body>

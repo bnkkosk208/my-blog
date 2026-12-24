@@ -411,8 +411,8 @@ export class RemoteManager extends EventTarget {
     return r.results || [];
   }
 
-  async manualBuy(id, { krw, expectAdd = false, startAfter = false, ackSignal = false } = {}) {
-    const r = await this.op(() => this.send('POST', '/api/engine/buy', { id, krw, expectAdd, startAfter, ackSignal }));
+  async manualBuy(id, { krw, expectAdd = false, startAfter = false } = {}) {
+    const r = await this.op(() => this.send('POST', '/api/engine/buy', { id, krw, expectAdd, startAfter }));
     if (!r.ok) return { ok: false, error: r.message || r.code };
     return r.result || { ok: false, error: '응답 없음' };
   }

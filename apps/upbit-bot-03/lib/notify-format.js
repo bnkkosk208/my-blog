@@ -2,7 +2,6 @@
 // 값은 로그 항목(price, qty, krw, fee, pnl, pnlPct, manual, avgPrice, dryRun, at, market, msg)에서만 가져온다
 import { formatKst } from './candles.js';
 import { roundToTick, tickSize, decimalsOf } from './market-rules.js';
-import { decideText, firstDayText } from './strategies.js';
 
 export const NOTIFY_MAX_CHARS = 200;
 export const NOTIFY_ID_RE = /^[A-Za-z0-9_.:-]{1,100}$/;
@@ -129,8 +128,8 @@ export function formatTradeText(entry, { modeLabel, korean = '', max = NOTIFY_MA
 const pct1 = (r) => pct(r, 1);
 
 /**
- * 이탈 신호 발생·해제, 익절, 회차 소진 알림 문구(bot.js notice). 모르는 종류면 ''
- * @param {object} e 로그 항목 { notice, market, cycle, round, splits, ma, maDays, close, day, days, held, pnl, pnlPct, halted, at }
+ * 이탈 신호 해제, 이탈 매도와 그 실패, 익절, 회차 소진 알림 문구(bot.js notice). 보내지 않는 종류('signal-on': 매도 결과만 보낸다)와 모르는 종류면 ''
+ * @param {object} e 로그 항목 { notice, market, cycle, round, splits, ma, maDays, close, day, held, pnl, pnlPct, halted, at }
  */
 export function formatNoticeText(e, { modeLabel, korean = '', max = NOTIFY_MAX_CHARS } = {}) {
   const label = modeLabel || modeLabelOf(e);
@@ -138,14 +137,10 @@ export function formatNoticeText(e, { modeLabel, korean = '', max = NOTIFY_MAX_C
   const round = `${e.round}/${e.splits}회`;
   const levels = `종가 ${price(e.close)} · ${e.maDays}일 평균 ${price(e.ma)}`;
   const mine = e.held ? `${round}${Number.isFinite(e.pnlPct) ? ` · 손익 ${pct1(e.pnlPct)}` : ''}` : '보유 없음';
-  // 보유 중 신호: 첫날은 지켜보고, 2일째부터는 팔지 정한다
-  const heldSignal = () => (e.days >= 2
-    ? [`이탈 신호 ${e.days}일째 · 팔지 정할 때예요`, who, levels, mine, decideText(e.days, e.maDays)]
-    : [`⚠ 이탈 신호 1일째 · ${who}`, levels, mine, `봇은 팔지 않아요. ${firstDayText(e.day, e.at || Date.now())}`]);
   const body = {
-    'signal-on': () => (e.held ? heldSignal() : [`⚠ 이탈 신호 · ${who}`, levels, mine, '신호가 풀릴 때까지 새로 사지 않아요']),
-    'signal-decide': () => heldSignal(),
     'signal-off': () => [`이탈 신호 해제 · ${who}`, levels, mine, e.halted ? '손실 한도에 닿아 새 매수는 아직 멈춰 있어요' : e.held && e.round >= e.splits ? '다 산 상태라 익절을 기다려요' : '다시 사기 시작해요'],
+    exit: () => [`이탈 매도 · ${who}`, `${signedKrw(Math.round(e.pnl))}(${pct1(e.pnlPct)}) · ${e.cycle}번째 사이클 끝`, e.halted ? '손실 한도에 닿아 새 매수는 멈춰 있어요' : '평균 위로 돌아오면 다시 사요'],
+    'exit-fail': () => [`⚠ 이탈 매도 실패 · ${who}`, `손익 ${pct1(e.pnlPct)}`, '다시 시도하고 있어요. 앱에서 확인하세요'],
     'take-profit': () => [`익절 · ${who}`, `${signedKrw(Math.round(e.pnl))}(${pct1(e.pnlPct)}) · ${e.cycle}번째 사이클 끝`],
     'splits-done': () => [`${round} 다 샀어요 · ${who}`, '익절 대기 · 더 사지 않아요']
   }[e.notice];
@@ -165,7 +160,7 @@ export function formatAlertText(entry, { modeLabel, korean = '', kind = 'error',
   const label = modeLabel || modeLabelOf(entry);
   const msg = String(entry.msg || entry.reason || '');
   if (kind === 'halt' || kind === 'haltAll') {
-    return joinWithin([`${label} ${kind === 'halt' ? '⏸ 신규 매수 중단' : '⛔ 새 매수를 멈췄어요 · 봇은 팔지 않아요'} · ${[...msg].slice(0, 120).join('')}`, kstStamp(entry.at || Date.now())], -1, max);
+    return joinWithin([`${label} ${kind === 'halt' ? '⏸ 신규 매수 중단' : '⛔ 새 매수를 멈췄어요 · 익절과 이탈 매도는 계속해요'} · ${[...msg].slice(0, 120).join('')}`, kstStamp(entry.at || Date.now())], -1, max);
   }
   const who = assetLabel(entry.market, korean);
   return joinWithin([
@@ -194,7 +189,7 @@ export function dailyWindow(ms) {
 
 /**
  * 아침 요약 문구. report는 server/report.js buildReport 결과
- * 종목마다 이탈 신호(보유 중이면 며칠째인지), 회차, 손익, 어제(오전 9시~오늘 9시) 산 횟수를 적는다. 길면 뒤쪽 종목부터 "외 n종목"으로 줄인다
+ * 종목마다 이탈 신호, 회차, 손익, 어제(오전 9시~오늘 9시) 산 횟수를 적는다. 길면 뒤쪽 종목부터 "외 n종목"으로 줄인다
  */
 export function formatDailyText(report, { korean = {}, now = Date.now(), max = 190 } = {}) {
   const day = 86400000;
@@ -214,7 +209,7 @@ export function formatDailyText(report, { korean = {}, now = Date.now(), max = 1
     return [
       [...(korean[r.market] || coinOf(r.market))].slice(0, 10).join(''),
       r.running ? '' : '⏸정지',
-      !r.signal?.on ? '' : h && r.signal.days >= 1 ? `⚠이탈 ${r.signal.days}일째` : '⚠이탈',
+      r.signal?.on ? '⚠이탈' : '',
       `${r.cycle?.round ?? 0}/${r.cycle?.splits ?? 0}회`,
       gain,
       sold ? '오늘 매도' : '',

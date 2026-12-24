@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultSettings2, addSlot, removeAllSlots } from '../lib/slots.js';
+import { addSlot, removeAllSlots } from '../lib/slots.js';
+import { oneSlotSettings } from './helpers.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function three() {
-  const s = defaultSettings2();
+  const s = oneSlotSettings();
   addSlot(s, { market: 'KRW-ETH', max: 10 });
   addSlot(s, { market: 'KRW-XRP', max: 10 });
   return s;
@@ -24,7 +25,7 @@ test('보유 없으면 전부 지우고 기본 종목 하나를 새로 만든다
   assert.deepEqual(r.removed, before);
   assert.deepEqual(r.kept, []);
   assert.ok(r.fresh);
-  assert.equal(s.slots.length, 1);
+  assert.deepEqual(s.slots.map((x) => x.market), ['KRW-ETH']);
   assert.ok(!before.includes(s.slots[0].id), '새 ID');
   assert.equal(s.selectedSlotId, s.slots[0].id);
 });

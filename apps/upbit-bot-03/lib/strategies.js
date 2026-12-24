@@ -1,14 +1,14 @@
 // 전략: 같은 입력 → 같은 출력인 순수 함수 (DOM·시간·네트워크 의존 없음)
-import { DAY_MS, dayStartUtc, kstDateKey, nextCloseTime, unitMs } from './candles.js';
+import { DAY_MS, dayStartUtc, nextCloseTime, unitMs } from './candles.js';
 import { FEE_RATE, MIN_ORDER_KRW, canSell } from './market-rules.js';
 
 export const STRATEGIES = {
   infinite: {
     id: 'infinite',
     name: '무한매수',
-    defaults: { budgetKrw: 250000, splits: 40, takePct: 5, maDays: 20 },
-    summary: '20일 평균 위에 있을 때 15분마다 조금씩 사고, 평균 매입가보다 5% 오르면 모두 팔아요. 평균 아래로 내려가면 알리기만 하고 팔지 않아요.',
-    desc: '하루 봉이 20일 평균 위로 마감했고 막 마감된 15분봉도 평균 위면 1회분을 삽니다. 평균 매입가보다 정한 만큼 오르면 모두 팔고 다음 15분봉부터 새 사이클을 시작합니다. 하루 봉이 평균과 같거나 아래로 마감하면 이탈 신호를 알리고 새로 사는 것만 쉽니다. 이때 팔지는 사용자가 정합니다. 손실을 막는 자동 매도는 없습니다.'
+    defaults: { budgetKrw: 500000, splits: 40, takePct: 5, maDays: 20 },
+    summary: '20일 평균 위에 있을 때 15분마다 조금씩 사고, 평균 매입가보다 5% 오르면 모두 팔아요. 하루 봉이 평균 아래로 마감하면(오전 9시) 손해여도 모두 팔고 쉬어요.',
+    desc: '하루 봉이 20일 평균 위로 마감했고 막 마감된 15분봉도 평균 위면 1회분을 삽니다. 평균 매입가보다 정한 만큼 오르면 모두 팔고 다음 15분봉부터 새 사이클을 시작합니다. 하루 봉이 평균과 같거나 아래로 마감하면 이탈 신호로 보고, 손익과 상관없이 보유분을 모두 시장가로 팝니다. 신호가 풀리면 새 사이클로 다시 삽니다.'
   }
 };
 export const DEFAULT_STRATEGY = 'infinite';
@@ -28,6 +28,11 @@ export const BAR_LATE_MS = 5 * 60 * 1000;
 /** 1회분 최소 금액: 수수료를 빼고 업비트 최소 주문(5,000원)이 되는 돈 */
 export const MIN_UNIT_KRW = MIN_ORDER_KRW * (1 + FEE_RATE);
 export const SPLIT_CHOICES = [40, 10];
+/** 최소 주문보다 작은 보유분의 안내. 기록은 지우지 않는다 */
+export const TOO_SMALL_MSG = '보유분이 5,000원보다 작아 아직 못 팔아요';
+/** 매도 이유와 직접 매수를 막는 안내 */
+export const EXIT_REASON = '이탈 매도';
+export const SIGNAL_BUY_MSG = '이탈 신호 중에는 사지 않아요';
 export const POOR_MSG = '돈이 모자라요 · 10회로 바꾸거나 쓸 돈을 늘리세요';
 
 // 숫자 파라미터 범위 (UI 입력과 검증에 같이 사용)
@@ -139,11 +144,14 @@ export function costAvg(position) {
 /** 소수 가격은 더하면서 생긴 반올림 오차로 '값 = 평균'이 살짝 위로 보일 수 있어 그만큼은 같다고 본다 */
 export const aboveMa = (value, ma) => value - ma > ma * 1e-12;
 
-/** end번째 일봉까지(포함)의 추세: 종가 > 최근 maDays개 종가 평균. 봉이 모자라면 null */
+/** end번째 일봉까지(포함)의 추세: 종가 > 최근 maDays개 종가 평균. 봉이 모자라거나 종가가 잘못됐으면(0 등) null */
 export function dailyTrend(days, maDays, end = days.length - 1) {
   if (!(maDays >= 1) || end < maDays - 1 || end >= days.length) return null;
   let sum = 0;
-  for (let i = end - maDays + 1; i <= end; i++) sum += days[i].c;
+  for (let i = end - maDays + 1; i <= end; i++) {
+    if (!(days[i].c > 0 && days[i].c < Infinity)) return null;
+    sum += days[i].c;
+  }
   const ma = sum / maDays;
   return { up: aboveMa(days[end].c, ma), ma, close: days[end].c };
 }
@@ -159,7 +167,7 @@ export function daysFresh(days, now) {
  * 새 하루 봉이 없으면 앞 상태(prev)를 그대로 돌려준다(같은 객체) — 자료가 오래돼도 마지막 확정 상태가 남는다
  * since: 지금 상태가 확정된 시각(오전 9시), day: 판단에 쓴 하루 봉의 시작 시각
  * notifiedOn·notifiedDay: 마지막으로 알린 상태와 그때의 하루 봉(엔진이 바꾼다)
- * decidedDay: '팔지 정할 때'(2일째 이상)를 마지막으로 다룬 하루 봉(엔진이 바꾼다)
+ * 같은 신호가 이어지는 동안 남기는 것(엔진이 바꾼다): sold(신호로 모두 팔았음), exitFail(매도가 실패해 다시 시도 중), failTold(실패를 이미 알림)
  */
 export function nextSignal(prev, days, maDays) {
   const end = days.length - 1;
@@ -177,24 +185,12 @@ export function nextSignal(prev, days, maDays) {
   }
   let since = days[i].t + DAY_MS;
   if (start && prev && prev.on === on && prev.maDays === maDays && prev.since > 0) since = Math.min(since, prev.since);
-  return { on, since, day, ma: t.ma, close: t.close, maDays, notifiedOn: !!prev?.notifiedOn, notifiedDay: prev?.notifiedDay ?? null, decidedDay: prev?.decidedDay ?? null };
+  const same = on && !!prev?.on && since <= prev.day + DAY_MS; // 그사이 풀렸다 다시 뜬 신호가 아님
+  return {
+    on, since, day, ma: t.ma, close: t.close, maDays, notifiedOn: !!prev?.notifiedOn, notifiedDay: prev?.notifiedDay ?? null,
+    ...(same ? { sold: !!prev.sold, exitFail: !!prev.exitFail, failTold: !!prev.failTold } : {})
+  };
 }
-
-/** 이탈 신호 일째: 신호가 시작된 마감부터 마지막으로 확인한 마감까지 센 수(새 하루 봉이 없으면 늘지 않는다). 신호가 없으면 0 */
-export function signalDays(signal) {
-  if (!signal?.on) return 0;
-  const n = Math.round((signal.day + DAY_MS - signal.since) / DAY_MS) + 1;
-  return n >= 1 ? n : 1;
-}
-/** 이번 신호의 '팔지 정할 때'를 이미 다뤘는지. 예전 저장 상태에는 decidedDay가 없다(아직으로 본다) */
-export const signalDecided = (signal) => signal.decidedDay != null && signal.decidedDay + DAY_MS >= signal.since;
-/** 신호 첫날의 안내. 다음 마감은 자정이 지나면 '오늘' 오전 9시다 */
-export function firstDayText(day, now) {
-  const word = kstDateKey(now) < kstDateKey(day + 2 * DAY_MS) ? '내일' : '오늘';
-  return `${word} 오전 9시 마감을 보고 팔지 정하세요`;
-}
-/** 2일째부터의 안내 */
-export const decideText = (n, maDays) => `${n === 2 ? '이틀' : `${n}일`} 연속 ${maDays}일 평균 아래로 마감했어요. 봇은 팔지 않아요`;
 
 /** 지금 살 수 있는 15분봉(막 마감됐고 늦지 않은 것). 없으면 null */
 export function freshBar(bars, now) {
@@ -235,8 +231,9 @@ export function cycleView({ signal = null, ready = false, price, now, position =
     signal: !signal ? null : signal.on ? 'on' : below ? 'caution' : 'off',
     signalSince: signal?.since ?? null,
     signalDay: signal?.day ?? null,
-    signalDays: signalDays(signal),
-    signalNote: !signal?.on ? '' : signalDays(signal) >= 2 ? decideText(signalDays(signal), signal.maDays) : firstDayText(signal.day, now),
+    sold: !!signal?.on && !!signal.sold,
+    exitFail: !!signal?.on && !!signal.exitFail,
+    tooSmall: !!position && priced && !canSell(position.qty, price),
     releasing: !!signal?.on && priced && !below,
     cycleNo: c.no,
     round: p.round,
@@ -257,12 +254,12 @@ export function cycleView({ signal = null, ready = false, price, now, position =
 }
 
 /**
- * 무한매수. 한 번에 주문 하나만 낸다. 우선순위: 익절 → 매수
- * 매도는 익절뿐이다: 이탈 신호·손실 한도는 여기서 매도를 만들지 않는다
+ * 무한매수. 한 번에 주문 하나만 낸다. 우선순위: 익절 → 이탈 매도 → 매수
+ * 이탈 매도는 확정된 최신 하루 봉으로만 한다(ready). 봉이 늦거나 잘못됐으면 기다린다. 손실 한도는 매도를 만들지 않는다
  */
 function evalInfinite({ days, bars, price, now, position, cycle, signal: prevSignal, params, feeRate }) {
   const signal = nextSignal(prevSignal, days, params.maDays);
-  const ready = !!signal && signal.maDays === params.maDays && daysFresh(days, now);
+  const ready = !!signal && signal.maDays === params.maDays && daysFresh(days, now) && signal.day === days[days.length - 1].t;
   const ind = cycleView({ signal, ready, price, now, position, cycle, params, feeRate });
   const { wait, takeLine: line } = ind;
   const out = (action, reason, extra = {}) => ({ action, reason, signal, indicators: ind, ...extra });
@@ -272,7 +269,10 @@ function evalInfinite({ days, bars, price, now, position, cycle, signal: prevSig
     if (canSell(position.qty, price)) return out('sell', `평균 매입가보다 ${params.takePct}% 올라 익절`, { kind: 'take' });
   }
   if (wait === 'nodata') return out('hold', signal ? '새 하루 봉을 기다리는 중' : `하루 봉 ${params.maDays}개를 기다리는 중`);
-  if (wait === 'signal') return out('hold', position ? '이탈 신호 · 새로 사지 않고 쉬는 중' : '이탈 신호 · 풀릴 때까지 기다리는 중');
+  if (wait === 'signal') {
+    if (!position) return out('hold', '이탈 신호 · 풀릴 때까지 기다리는 중');
+    return canSell(position.qty, price) ? out('sell', EXIT_REASON, { kind: 'exit' }) : out('hold', TOO_SMALL_MSG);
+  }
   if (wait === 'poor') return out('hold', POOR_MSG);
   if (wait === 'done') return out('hold', '다 샀어요 · 익절을 기다리는 중');
   if (wait === 'caution') return out('hold', `이탈 주의 · 지금 ${params.maDays}일 평균 아래라 사지 않음`);
@@ -289,7 +289,7 @@ const EVAL = { infinite: evalInfinite };
  * @param {{days, bars, price, now, position, cycle, signal, params, feeRate?}} input
  *   days·bars: 과거→최신, 마감이 확인된 봉만(형성 중인 봉은 넣지 않는다)
  * @returns {{action:'buy'|'sell'|'hold', reason:string, signal:object|null, indicators:object,
- *   kind?:'round'|'take', amount?:number, bar?:number}}
+ *   kind?:'round'|'take'|'exit', amount?:number, bar?:number}}
  *   amount: 매수 주문 금액(원), bar: 이 매수에 쓴 15분봉. 매도는 늘 전량이다
  */
 export function evaluate(strategyId, input) {

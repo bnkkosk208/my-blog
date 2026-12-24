@@ -16,6 +16,15 @@ export function oneSlotSettings() {
   return s;
 }
 
+/** v0.2.0까지의 기본 종목(BTC·ETH, 한도 25만 원)이 저장된 설정 */
+export function pairSettings() {
+  const s = defaultSettings2();
+  s.slots = [defaultSlot('s1', 'KRW-BTC'), defaultSlot('s2', 'KRW-ETH')];
+  for (const x of s.slots) x.params.infinite.budgetKrw = 250000;
+  s.nextSlotNo = 3;
+  return s;
+}
+
 /** 마감된 일봉 n개. up이면 마지막 종가가 평균보다 높다 */
 export function makeDays(now, { n = 100, up = true, price = 100000 } = {}) {
   const today = Math.floor(now / DAY) * DAY;

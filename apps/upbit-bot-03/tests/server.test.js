@@ -47,11 +47,11 @@ function fakeUpbit() {
   return st;
 }
 
-async function boot({ dryRun = false, dailyMax = 10, ledgerFile, upbit = fakeUpbit() } = {}) {
+async function boot({ dryRun = false, dailyMax = 10, ledgerFile, upbit = fakeUpbit(), markets = 'KRW-BTC' } = {}) {
   const port = await freePort();
   const config = loadConfig({
     PORT: String(port), DRY_RUN: String(dryRun), UPBIT_ACCESS_KEY: 'FAKE-A', UPBIT_SECRET_KEY: 'FAKE-S',
-    LOCAL_TOKEN: TOKEN, MAX_ORDER_KRW: '50000', DAILY_MAX_ORDERS: String(dailyMax), ALLOWED_MARKETS: 'KRW-BTC'
+    LOCAL_TOKEN: TOKEN, MAX_ORDER_KRW: '50000', DAILY_MAX_ORDERS: String(dailyMax), ALLOWED_MARKETS: markets
   });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'upbit-bot-test-'));
   const file = ledgerFile || path.join(dir, 'data', 'positions.json');
@@ -202,5 +202,26 @@ test('장부 파일: 재시작 후 유지, 권한 0600, 파일 삭제 시 초기
   } finally {
     await s3.close();
     fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
+test('Review v0.3.0: 허용 마켓 기본값은 KRW-ETH, 허용에서 뺀 마켓도 봇이 산 만큼은 팔 수 있고 살 수는 없다', async () => {
+  assert.deepEqual(loadConfig({}).allowedMarkets, ['KRW-ETH']);
+  for (const dryRun of [false, true]) {
+    const s = await boot({ dryRun });
+    await s.buy(10000);
+    await s.settle();
+    await s.close(true);
+    const s2 = await boot({ dryRun, ledgerFile: s.file, markets: 'KRW-ETH' });
+    try {
+      assert.equal((await s2.buy(10000)).body.code, 'market_not_allowed');
+      assert.equal((await s2.sell('0.0003')).body.code, 'over_position');
+      assert.equal((await s2.sell('0.0002')).status, 200);
+      await s2.settle();
+      assert.equal((await s2.sell('0.0002')).body.code, 'market_not_allowed', '다 판 뒤에는 다시 막는다');
+    } finally {
+      await s2.close();
+      fs.rmSync(s.dir, { recursive: true, force: true });
+    }
   }
 });

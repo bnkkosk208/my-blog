@@ -224,7 +224,7 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .slot-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-/* 이탈 신호가 2일째 이상이고 들고 있을 때: 고른 종목 표시보다 앞선다 */
+/* 이탈 신호인데 봇이 팔지 못하고 있을 때(정지 중·매도 실패): 고른 종목 표시보다 앞선다 */
 .slot-card.alarm { border-color: var(--live); box-shadow: 0 0 0 1px var(--live); }
 .card-main {
   flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px;

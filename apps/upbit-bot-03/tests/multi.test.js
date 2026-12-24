@@ -15,7 +15,7 @@ import { kstDateKey } from '../lib/candles.js';
 import { calcOrderKrw } from '../lib/market-rules.js';
 import { evaluate, lastBarStart } from '../lib/strategies.js';
 import { tradePoints, pointGap, nearestPoint, fmtGapPct } from '../ui/points.js';
-import { makeDays, makeBars, oneSlotSettings } from './helpers.js';
+import { makeDays, makeBars, oneSlotSettings, pairSettings } from './helpers.js';
 
 const H = 3600 * 1000;
 const D = 24 * H;
@@ -250,7 +250,7 @@ test('9.1-7b 매수·매도 포인트: evaluate가 준 선만 보여 줌, 방향
     assert.equal(fmtGapPct(nearestPoint(held, 100000000).gap), '+5.0%');
     assert.equal(nearestPoint(held, 105000000).hit, true);
     const on = tradePoints({ result: run({ position, days: makeDays(now, { price: 100000000, up: false }) }), position });
-    assert.deepEqual(on, held, '이탈 신호는 매도선을 만들지 않는다');
+    assert.deepEqual(on, held, '이탈 매도는 가격이 아니라 9시 마감으로 정해 매도선이 없다');
     assert.equal(nearestPoint([], 1), null);
     assert.equal(fetches, 0);
   } finally {
@@ -487,18 +487,28 @@ test('9.1-12 슬롯별 안전장치: A 1회 최대 50,000원, B는 제한 없음
 // ---------- 13. 저장값 ----------
 const memStore = () => createStore({ storage: null });
 
-test('9.1-13 저장 데이터 없음 → 기본 종목 BTC·ETH(무한매수)·하루 400회 / 옛 이름(settings)의 저장값은 읽지 않음', () => {
+test('9.1-13 저장 데이터 없음 → 기본 종목 ETH 하나(무한매수·50만 원)·하루 400회 / 옛 이름(settings)의 저장값은 읽지 않음', () => {
   const st = memStore();
   st.set('settings', { market: 'KRW-ETH', strategyId: 'dip' });
   const s = loadSlotsSettings(st);
-  assert.deepEqual(s.slots.map((x) => [x.market, x.strategyId]), [['KRW-BTC', 'infinite'], ['KRW-ETH', 'infinite']]);
+  assert.deepEqual(s.slots.map((x) => [x.market, x.strategyId, x.params.infinite.budgetKrw]), [['KRW-ETH', 'infinite', 500000]]);
   assert.equal(s.account.dailyMaxOrders, 400);
   assert.equal(s.account.maxLossPct, 20);
-  assert.equal(addSlot(s).slot.id, 's3');
+  assert.equal(addSlot(s).slot.id, 's2');
   // 슬롯이 모두 지워진 저장값: 계좌 설정은 살리고 기본 종목을 새 번호로
   st.set(SETTINGS_KEY, { version: 2, slots: [], nextSlotNo: 7, account: { maxLossPct: 15 } });
   const again = loadSlotsSettings(st);
-  assert.deepEqual([again.slots.map((x) => x.id), again.nextSlotNo, again.account.maxLossPct], [['s7', 's8'], 9, 15]);
+  assert.deepEqual([again.slots.map((x) => x.id), again.nextSlotNo, again.account.maxLossPct], [['s7'], 8, 15]);
+});
+
+test('v0.3.0: 저장된 BTC·ETH 종목과 설정은 그대로 읽는다', () => {
+  const st = memStore();
+  const old = pairSettings();
+  old.slots[0].params.infinite.takePct = 7;
+  st.set(SETTINGS_KEY, structuredClone(old));
+  const s = loadSlotsSettings(st);
+  assert.deepEqual(s.slots, old.slots);
+  assert.deepEqual([s.nextSlotNo, s.selectedSlotId], [3, 's1']);
 });
 
 // ---------- 14. 슬롯 규칙 ----------

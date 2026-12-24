@@ -31,13 +31,13 @@ export function normalizeNotifySettings(raw) {
 export function notifyPlan(entry, s, { korean = '', now = Date.now(), alertSeen = new Map() } = {}) {
   if (!s?.on || !entry) return null;
   if (entry.mode === 'paper' && !s.paper) return null;
-  // 이탈 신호 발생·해제, 익절, 회차 소진
+  // 이탈 신호 해제, 이탈 매도와 그 실패, 익절, 회차 소진
   if (entry.notice) {
     const text = formatNoticeText(entry, { korean });
     return text ? { id: noticeId(entry), text } : null;
   }
-  // 익절로 다 판 것은 바로 뒤의 익절 알림 하나로 보낸다(일부만 팔렸으면 체결 내역을 보낸다)
-  if (entry.kind === 'sell' && entry.take && !entry.part) return null;
+  // 익절·이탈 매도로 다 판 것은 바로 뒤의 알림 하나로 보낸다(일부만 팔렸으면 체결 내역을 보낸다)
+  if (entry.kind === 'sell' && (entry.take || entry.exit) && !entry.part) return null;
   // 15분마다 사는 자동 매수는 보내지 않는다(하루 최대 192건이라 알림 상한을 넘음)
   if (entry.kind === 'buy' && !entry.manual) return null;
   if (entry.kind === 'buy' || entry.kind === 'sell') return { id: notifyId(entry), text: formatTradeText(entry, { korean }) };

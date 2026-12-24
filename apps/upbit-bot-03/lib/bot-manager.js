@@ -440,14 +440,14 @@ export class BotManager extends EventTarget {
    * onFilled(Review v2.5): 체결 뒤 봇 시작(캔들 요청 — 브라우저는 Origin 한도로 10초 넘게 걸릴 수 있음) 전에 한 번 부른다(화면 진행 표시용)
    * @returns {Promise<{ok, error?, fill?, position?, started?, startError?}>}
    */
-  async manualBuy(id, { krw, expectAdd = false, expectNew = false, startAfter = false, ackSignal = false, onFilled = null } = {}) {
+  async manualBuy(id, { krw, expectAdd = false, expectNew = false, startAfter = false, onFilled = null } = {}) {
     const slot = this.slotOf(id);
     const e = this.engines.get(id);
     if (!slot || !e) return { ok: false, error: '슬롯이 없습니다' };
     if (!e.running) e.configure(slotConfig(slot, this.mode));
     const willStart = !!startAfter && !e.running;
     if (this.guard.tripped) return { ok: false, error: LOSS_HALT_MSG };
-    const r = await e.manualBuy({ krw, expectAdd, expectNew, willStart, ackSignal });
+    const r = await e.manualBuy({ krw, expectAdd, expectNew, willStart });
     if (r.ok && willStart && !e.running) {
       try {
         onFilled?.(r);
@@ -588,7 +588,7 @@ export class BotManager extends EventTarget {
     return true;
   }
 
-  /** 실현+평가 손실이 전체 투자 한도의 maxLossPct에 닿으면 새 매수만 멈추고 알린다. 팔지 않으며 익절은 계속한다 */
+  /** 실현+평가 손실이 전체 투자 한도의 maxLossPct에 닿으면 새 매수만 멈추고 알린다. 익절과 이탈 매도는 계속한다 */
   checkGuard() {
     const v = this.lossView();
     const perf = this.data.account.perf;
@@ -598,7 +598,7 @@ export class BotManager extends EventTarget {
     if (this.guard.tripped || !this.runningCount || !(v.limit > 0) || v.pnl > -v.limit) return;
     const reason = `전체 손실 한도 −${v.pct}%(${Math.round(v.pnl).toLocaleString('ko-KR')}원)`;
     this.guard.tripped = { at: this.now(), reason };
-    this.log('warn', `${reason} 도달 — 새 매수를 멈췄습니다. 봇은 팔지 않고 익절은 계속합니다. 다시 사려면 직접 해제하세요`);
+    this.log('warn', `${reason} 도달 — 새 매수를 멈췄습니다. 익절과 이탈 매도는 계속합니다. 다시 사려면 직접 해제하세요`);
     this.flush();
     try {
       this.commitFn(); // 바로 꺼져도 한도에 닿았다는 기록이 남게

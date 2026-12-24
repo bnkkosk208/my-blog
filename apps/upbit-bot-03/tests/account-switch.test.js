@@ -12,7 +12,7 @@ import { createApp, loadConfig, FEATURES, VERSION } from '../server/server.js';
 import { loadEnv, parseEnv } from '../server/env.js';
 import { decodeJwtUnsigned } from '../server/upbit-auth.js';
 import { dataFiles, finishAccountSwitch, hashAccessKey, readMarker, writeMarker, SWITCH_PHRASE } from '../server/account-switch.js';
-import { defaultSettings2 } from '../lib/slots.js';
+import { pairSettings } from './helpers.js';
 import { LiveBroker } from '../lib/brokers.js';
 import { RemoteManager } from '../ui/remote.js';
 import { createKeysPanel, keysButtonMode, holdingLines } from '../ui/keys.js';
@@ -208,7 +208,7 @@ function seedFiles(dir, { pending = {} } = {}) {
 const position = (market, qty) => ({ market, qty, avgPrice: 1e8, cost: qty * 1e8, buys: 1, at: 1, entryAt: 1 });
 
 function importBody({ mode = 'paper', livePos = true } = {}) {
-  const s2 = defaultSettings2();
+  const s2 = pairSettings();
   s2.notify = { on: true, paper: true, alerts: false };
   const acc = { dailyCount: { date: '', count: 0 }, dailyPnl: { date: '', pnl: 0, base: 0 }, buyHalt: null };
   const log = (m) => [{ at: 1, mode: m, kind: 'buy', market: 'KRW-BTC', msg: OLD_MARK }];
@@ -275,7 +275,7 @@ function assertNoKeyText(label, text) {
 
 // ---------- 성공 ----------
 test('버전·기능 이름', () => {
-  assert.equal(VERSION, '0.2.0');
+  assert.equal(VERSION, '0.3.0');
   assert.ok(FEATURES.includes('account-switch'));
 });
 
@@ -310,7 +310,7 @@ test('성공(PC): 지움은 파일·메모리에서 비고 남김은 그대로, 
     assert.notEqual(st.bootId, bootId, '열린 화면이 전체를 다시 받는다');
     assert.equal(st.mode, 'paper');
     assert.equal(st.accountEpoch, r.body.accountEpoch);
-    assert.deepEqual(st.settings2.slots.map((s) => s.market), ['KRW-BTC', 'KRW-ETH']);
+    assert.deepEqual(st.settings2.slots.map((s) => s.market), ['KRW-ETH'], '새로 시작하면 이더리움 하나');
     assert.equal(st.settings2.notify?.on || false, false);
     assert.ok(Object.values(st.slots).every((s) => !s.running && !s.state.position && !s.state.realizedPnl));
     assert.ok(!JSON.stringify(st).includes(OLD_MARK));

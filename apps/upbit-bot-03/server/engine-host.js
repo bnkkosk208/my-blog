@@ -768,7 +768,7 @@ export function createEngineHost({
     if (arm) return arm;
     let startAfter = !!b.startAfter;
     if (startAfter && (validateSlot(slot, settings.slots).length || validateAccount(settings).length || (manager.mode === 'live' && (!serverInfo.allowedMarkets.includes(slot.market) || serverLimitError(slot))))) startAfter = false;
-    const r = await manager.manualBuy(slot.id, { krw: Number(b.krw), expectAdd: !!b.expectAdd, expectNew: !b.expectAdd, startAfter, ackSignal: b.ackSignal === true });
+    const r = await manager.manualBuy(slot.id, { krw: Number(b.krw), expectAdd: !!b.expectAdd, expectNew: !b.expectAdd, startAfter });
     restored = restored.filter((x) => !(r.started && x === slot.id));
     return ok({ result: r });
   }
@@ -885,7 +885,7 @@ export function createEngineHost({
     }
     restored = was;
     restoredWhy = '서버가 다시 켜져서 실거래 종목은 자동으로 시작하지 않았어요(실거래 진입 확인 후 재개). ';
-    const msg = `서버 재시작 — 실거래 종목 ${was.length}개를 정지 상태로 두었습니다. 그동안 익절과 이탈 신호 알림도 멈춥니다. 앱에서 실거래 진입 확인 후 재개하세요`;
+    const msg = `서버 재시작 — 실거래 종목 ${was.length}개를 정지 상태로 두었습니다. 그동안 익절과 이탈 매도도 하지 않습니다. 앱에서 실거래 진입 확인 후 재개하세요`;
     addLog({ at: now(), mode: 'live', kind: 'warn', market: '', msg });
     const s = notifySettings();
     if (s.on) sendKakao({ id: `live:restart:${bootId}`, text: clampText(`[실거래] ⏸ ${msg} · ${kstStamp(now())}`) });
