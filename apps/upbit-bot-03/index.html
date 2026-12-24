@@ -30,6 +30,7 @@
   <script type="importmap">
 {
   "imports": {
+    "./lib/backtest.js": "./lib/backtest.js?v=0.1.0",
     "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.1.0",
     "./lib/bot.js": "./lib/bot.js?v=0.1.0",
     "./lib/brokers.js": "./lib/brokers.js?v=0.1.0",
@@ -257,7 +258,7 @@
 
         <details class="bt-section" id="bt-section">
           <summary>백테스트 · <span id="bt-slot-name">-</span></summary>
-          <p class="muted small">선택한 종목의 지금 설정으로 최근 약 60일(1시간 봉)을 시험해요. 업비트 요청 제한 때문에 2~3분 걸려요. 과거 성과가 미래를 보장하지 않아요.</p>
+          <p class="muted small">선택한 종목의 지금 설정으로 최근 약 30일(15분봉)을 봇과 같은 규칙으로 시험해요. 업비트 요청 제한 때문에 3분쯤, 봇이 켜져 있으면 6분쯤 걸려요. 짧은 기간이라 크게 떨어지는 장은 빠져 있을 수 있어요. 과거 성과가 미래를 보장하지 않아요.</p>
           <button type="button" class="btn primary" id="backtest-btn">백테스트 실행</button>
           <p class="error small" id="backtest-error" role="alert"></p>
           <div id="backtest-result"></div>
@@ -363,7 +364,7 @@
             <fieldset class="notify-opts">
               <legend class="sr-only">알림 설정</legend>
               <label class="check"><input type="checkbox" id="notify-on"> 알림 켜기</label>
-              <label class="check sub"><input type="checkbox" id="notify-trades" checked disabled> 매수·매도 체결(항상)</label>
+              <label class="check sub"><input type="checkbox" id="notify-trades" checked disabled> 이탈 신호·익절·회차 소진·직접 사고판 것(항상)</label>
               <label class="check sub"><input type="checkbox" id="notify-paper"> 모의투자도 보내기</label>
               <label class="check sub"><input type="checkbox" id="notify-alerts"> 봇 오류·신규 매수 중단도 보내기</label>
               <label class="check sub"><input type="checkbox" id="notify-daily"> 매일 아침 요약 보내기(오전 9시 10분쯤, 서버 실행일 때)</label>
@@ -408,8 +409,8 @@
             <p class="small notify-msg" id="notify-msg" role="status"></p>
             <p class="small muted notify-recent" id="notify-recent"></p>
           </div>
-          <p class="small muted">ⓘ 카카오톡 "나와의 채팅"으로 옵니다. 카카오 정책상 소리·푸시 알림은 울리지 않아요.</p>
-          <p class="small muted">ⓘ 체결 내용(종목·가격·수량·금액·손익)이 카카오 서버를 거쳐 내 카톡에 저장됩니다. 설정 방법은 server 폴더 README의 ⑪을 보세요.</p>
+          <p class="small muted">ⓘ 카카오톡 "나와의 채팅"으로 옵니다. 카카오 정책상 소리·푸시 알림은 울리지 않아요. 이탈 신호를 놓치지 않게 오전 9시 이후 한 번은 앱을 보세요. 15분마다 사는 것은 보내지 않아요.</p>
+          <p class="small muted">ⓘ 알림 내용(종목·가격·수량·금액·손익·회차)이 카카오 서버를 거쳐 내 카톡에 저장됩니다. 설정 방법은 server 폴더 README의 ⑪을 보세요.</p>
         </div>
         </details>
 
@@ -498,6 +499,7 @@
           <p class="error small" id="market-error" role="alert"></p>
         </div>
         <p class="muted small" id="strategy-desc"></p>
+        <p class="no-stop small" id="no-stop-note"><strong>수익 보장 없음.</strong> 직접 팔지 않으면 손실을 막는 장치가 없어요. 이탈 신호가 떠도 봇은 팔지 않으니, 오전 9시가 지나면 하루 한 번 확인하세요.</p>
         <div class="params" id="params"></div>
         <p class="error small" id="param-error" role="alert"></p>
         <label class="check block"><input type="checkbox" id="reinvest-on"> 번 돈도 다시 투자</label>

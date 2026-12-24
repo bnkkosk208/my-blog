@@ -1,6 +1,6 @@
 // v2.4 카카오톡 매매 알림 큐(브라우저). 카카오 API는 로컬 서버만 부르고, 여기서는 로컬 서버 /api/notify/*만 부른다
 // 매매와 완전히 분리: onLog는 큐에 넣고 바로 돌아오며 어떤 예외도 밖으로 던지지 않는다
-import { formatTradeText, formatAlertText, notifyId } from '../lib/notify-format.js';
+import { formatTradeText, formatAlertText, formatNoticeText, noticeId, notifyId } from '../lib/notify-format.js';
 
 export const RETRY_DELAYS_MS = [5000, 30000];
 export const REQUEST_TIMEOUT_MS = 12000;
@@ -31,6 +31,13 @@ export function normalizeNotifySettings(raw) {
 export function notifyPlan(entry, s, { korean = '', now = Date.now(), alertSeen = new Map() } = {}) {
   if (!s?.on || !entry) return null;
   if (entry.mode === 'paper' && !s.paper) return null;
+  // 이탈 신호 발생·해제, 익절, 회차 소진
+  if (entry.notice) {
+    const text = formatNoticeText(entry, { korean });
+    return text ? { id: noticeId(entry), text } : null;
+  }
+  // 익절로 다 판 것은 바로 뒤의 익절 알림 하나로 보낸다(일부만 팔렸으면 체결 내역을 보낸다)
+  if (entry.kind === 'sell' && entry.take && !entry.part) return null;
   // 15분마다 사는 자동 매수는 보내지 않는다(하루 최대 192건이라 알림 상한을 넘음)
   if (entry.kind === 'buy' && !entry.manual) return null;
   if (entry.kind === 'buy' || entry.kind === 'sell') return { id: notifyId(entry), text: formatTradeText(entry, { korean }) };

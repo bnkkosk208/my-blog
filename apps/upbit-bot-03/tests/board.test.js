@@ -1,70 +1,14 @@
-// v2.1 종목 보드(spec-board.md) 테스트: 카드용 포인트 문구, 정지 종목 캔들 로드 순서·중복 제거·요청 간격
+// v2.1 종목 보드(spec-board.md) 테스트: 정지 종목 캔들 로드 순서·중복 제거·요청 간격
 // 가짜 시계·가짜 fetch(실제 네트워크 없음). 실행: node --test tests/board.test.js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPublicClient } from '../lib/upbit-public.js';
 import { createCandleCache } from '../lib/candle-cache.js';
-import { tradePoints, cardPointLines, signalText, infiniteCardPoint } from '../ui/points.js';
 import { planCandleLoads, previewBackoff, PREVIEW_RETRY_MS } from '../ui/board.js';
 
 const H = 3600 * 1000;
 const D = 24 * H;
 const T0 = Date.UTC(2026, 10, 9); // KST 09:00
-
-// ---------- 카드용 포인트 문구 ----------
-const buyAt = (price) => [{ kind: 'buy', label: '매수선', price }];
-
-test('board-1 카드 포인트: 매수선(가격·거리·도달)', () => {
-  const points = buyAt(90000000);
-  const far = cardPointLines({ points, price: 91000000 });
-  assert.equal(far.state, 'lines');
-  assert.deepEqual(far.lines, [{ kind: 'buy', name: '매수선', price: 90000000, gapText: '−1.1%', hit: false }]);
-  assert.equal(far.text, '매수선까지 −1.1%');
-  const hit = cardPointLines({ points, price: 89500000 });
-  assert.equal(hit.lines[0].hit, true);
-  assert.equal(hit.lines[0].gapText, '도달');
-  assert.equal(hit.text, '매수선 도달');
-});
-
-test('board-2 카드 포인트: 가까운 순으로 max개만 고르고 매수→위쪽 매도→아래쪽 매도 순으로 보여 줌', () => {
-  const points = [{ kind: 'buy', label: '추가 매수선', price: 80000000 }, { kind: 'sell-up', label: '절반 매도선', price: 94500000 }, { kind: 'sell-down', label: '나머지 매도선', price: 87300000 }];
-  const r = cardPointLines({ points, price: 92000000 });
-  assert.deepEqual(r.lines.map((l) => [l.kind, l.name, l.price, l.gapText]), [
-    ['sell-up', '절반 매도선', 94500000, '+2.7%'],
-    ['sell-down', '나머지 매도선', 87300000, '−5.1%']
-  ]);
-  assert.deepEqual(cardPointLines({ points, price: 92000000, max: 3 }).lines.map((l) => l.kind), ['buy', 'sell-up', 'sell-down']);
-  const hit = cardPointLines({ points, price: 87000000 });
-  assert.ok(hit.lines.some((l) => l.name === '나머지 매도선' && l.hit && l.gapText === '도달'));
-});
-
-test('board-2b 이탈 신호 한 줄과 카드: 신호·주의·평균 위·확인 중을 나눠 보여 주고, 보유 중에만 익절가를 붙인다', () => {
-  const since = Date.UTC(2026, 11, 24, 0, 0);
-  assert.equal(signalText({ signal: 'on', signalSince: since, ready: true }), '⚠ 이탈 신호 · 12/24 09:00부터');
-  assert.match(signalText({ signal: 'on', signalSince: since, ready: false }), /이탈 신호/, '새 봉을 기다리는 동안에도 확정 신호는 보인다');
-  assert.equal(signalText({ signal: 'caution', ready: true }), '이탈 주의 · 지금 평균 아래');
-  assert.equal(signalText({ signal: 'off', ready: true, maGap: 0.031 }), '평균 위 · +3.1%');
-  assert.equal(signalText({ signal: 'off', ready: false }), '평균을 확인하는 중');
-  const result = { indicators: { signal: 'off', ready: true, maGap: 0.031, round: 12, splits: 40, takeLine: 105 } };
-  assert.equal(infiniteCardPoint({ result: null }), null);
-  assert.equal(infiniteCardPoint({ result }).text, '평균 위 · +3.1% · 12/40회');
-  assert.deepEqual(tradePoints({ result }), []);
-  const position = {};
-  const points = tradePoints({ result, position });
-  assert.deepEqual(points, [{ kind: 'sell-up', label: '익절가', price: 105 }]);
-  const card = infiniteCardPoint({ result, position, point: cardPointLines({ points, price: 100 }) });
-  assert.equal(card.lines[0].name, '익절가');
-  assert.match(card.text, /12\/40회 · 익절가까지 \+5\.0%/);
-});
-
-test('board-3 카드 포인트: 불러오는 중 · 판정 대기 · 없음 · 현재가 없음', () => {
-  assert.deepEqual(cardPointLines({ points: [], price: 1, hasData: false, loading: true }), { state: 'loading', text: '불러오는 중…', lines: [] });
-  assert.deepEqual(cardPointLines({ points: [], price: 1, hasData: false }), { state: 'none', text: '-', lines: [] });
-  assert.equal(cardPointLines({ points: [], price: 1, waiting: true }).text, '판정 대기');
-  assert.deepEqual(cardPointLines({ points: [], price: 1 }), { state: 'none', text: '-', lines: [] });
-  // 현재가가 아직 없으면 거리 없이 가격만
-  assert.deepEqual(cardPointLines({ points: buyAt(90000000), price: undefined }).lines, [{ kind: 'buy', name: '매수선', price: 90000000, gapText: '', hit: false }]);
-});
 
 // ---------- 로드 시 캔들 예약 순서 ----------
 const unitOf = (s) => s.unit;
@@ -164,14 +108,6 @@ test('board-6 로드 예약: P2로 한 건씩, 실행 중 판정(P1)이 먼저, 
 });
 
 // ---------- Review 추가 ----------
-test('Review: 빈 캔들 응답은 "불러오는 중"이 아니라 "캔들 없음"', () => {
-  const r = cardPointLines({ points: [], price: 100, loading: false, empty: true, hasData: false });
-  assert.equal(r.state, 'none');
-  assert.equal(r.text, '캔들 없음');
-  // 아직 받기 전이면 그대로 불러오는 중
-  assert.equal(cardPointLines({ points: [], price: 100, loading: true, hasData: false }).state, 'loading');
-});
-
 test('Review: 미리보기 캔들 재시도 대기 — 빈 응답·마감 지난 봉뿐이면 1분, 형성 중인 봉이 있으면 0', () => {
   const now = T0 + 5 * 60000 + 1000;
   assert.equal(previewBackoff([], 60000, now), PREVIEW_RETRY_MS);

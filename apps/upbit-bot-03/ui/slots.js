@@ -83,8 +83,7 @@ export function acctDiffView({ mode, acctQty = null, botQty = 0, coin = '' } = {
 
 /**
  * 종목 보드. 같은 슬롯 구성이면 카드를 다시 만들지 않고 바뀐 글자만 바꾼다(포커스 유지, 초당 최대 2회 호출)
- * cards: [{ id, name, code, price, changeRate, volumeText, rsi:{text, oversold}, status, statusCls,
- *   point:{state, text, head?(선 위에 보이는 한 줄), lines:[{kind,name,price,gapText,hit}]}, holding: holdingView() 결과|null,
+ * cards: [{ id, name, code, price, changeRate, view: points.js cardView() 결과, holding: holdingView() 결과|null,
  *   badges:[{text,cls}], running, toggleDisabled, toggleTitle, buyLabel, buyDisabled, buyTitle, selected, ariaLabel,
  *   sellVisible, sellDisabled, sellTitle }]
  * 매수·매도 버튼은 꺼져도 disabled 대신 aria-disabled(터치로 눌러도 이유가 보이게 — 콜백이 이유 창을 띄운다)
@@ -103,28 +102,38 @@ export function renderBoard(ul, cards, { onSelect, onToggle, onBuy, onSettings, 
 
 function buildCard(r, { onSelect, onToggle, onBuy, onSettings, onSell }) {
   const main = el('button', { type: 'button', class: 'card-main', dataset: { id: r.id } }, [
-    // 윗부분(이름·가격·상태)은 오른쪽 버튼 2개(시작/정지, 매수/추가) 높이만큼 자리를 잡아 아래 포인트 줄과 겹치지 않게 한다
+    // 윗부분(이름·사이클·가격)은 오른쪽 버튼 두 개만큼 자리를 비운다
     el('span', { class: 'card-top' }, [
       el('span', { class: 'card-head' }, [
         el('span', { class: 'slot-name' }),
+        el('span', { class: 'slot-cycle' }),
         el('span', { class: 'slot-badges' })
       ]),
       el('span', { class: 'card-price-row' }, [
         el('span', { class: 'slot-price num' }),
-        el('span', { class: 'slot-chg num' }),
-        // v2.3 RSI 지수(참고용). 좁으면 숫자·배지가 통째로 다음 줄로 넘어간다
-        el('span', { class: 'slot-rsi' }, [
-          el('span', { class: 'rsi-num num' }),
-          el('span', { class: 'rsi-badge', text: '과매도', hidden: true })
-        ])
-      ]),
-      el('span', { class: 'card-meta' }, [
-        el('span', { class: 'slot-meta' }),
-        el('span', { class: 'slot-vol muted' })
+        el('span', { class: 'slot-chg num' })
       ])
     ]),
-    el('span', { class: 'card-points' }),
-    el('span', { class: 'card-hold num' })
+    el('span', { class: 'card-notes' }),
+    el('span', { class: 'card-sig' }),
+    el('span', { class: 'card-round' }, [
+      el('span', { class: 'round-num num' }, [el('strong'), el('span')]),
+      el('span', { class: 'round-next num' })
+    ]),
+    el('span', { class: 'round-bar', 'aria-hidden': 'true' }),
+    el('span', { class: 'card-row num' }, [
+      el('span', {}, ['쓴 돈 ', el('b', { class: 'spent' })]),
+      el('span', {}, ['남은 돈 ', el('b', { class: 'left' })])
+    ]),
+    el('span', { class: 'card-row num card-lines' }, [
+      el('span', { class: 'avg' }),
+      el('span', {}, [el('span', { class: 'take' }), el('small', { class: 'take-gap' })])
+    ]),
+    el('span', { class: 'card-row num card-hold' }, [
+      el('span', {}, ['평가 ', el('b', { class: 'hold-value' })]),
+      el('b', { class: 'hold-pnl' })
+    ]),
+    el('span', { class: 'card-row num card-real' })
   ]);
   main.addEventListener('click', () => onSelect?.(r.id));
   main.addEventListener('keydown', (e) => {
@@ -170,7 +179,7 @@ function updateCard(li, r) {
   if (r.selected) main.setAttribute('aria-current', 'true');
   else main.removeAttribute('aria-current');
   if (main.getAttribute('aria-label') !== r.ariaLabel) main.setAttribute('aria-label', r.ariaLabel);
-  setText(li.querySelector('.slot-name'), `${r.name} ${r.code}`.trim());
+  setText(li.querySelector('.slot-name'), r.code);
 
   // 현재가: 바뀌면 잠깐 색을 깜빡인다
   const priceEl = li.querySelector('.slot-price');
@@ -191,18 +200,6 @@ function updateCard(li, r) {
   setText(chg, Number.isFinite(cr) ? `${cr > 0 ? '▲' : cr < 0 ? '▼' : ''}${(Math.abs(cr) * 100).toFixed(2)}%` : '');
   setClass(chg, `slot-chg num ${Number.isFinite(cr) ? trendClass(cr) : ''}`.trim());
 
-  const rsi = li.querySelector('.slot-rsi');
-  setText(rsi.querySelector('.rsi-num'), r.rsi?.text || 'RSI —');
-  rsi.classList.toggle('oversold', !!r.rsi?.oversold);
-  const badge = rsi.querySelector('.rsi-badge');
-  if (badge.hidden !== !r.rsi?.oversold) badge.hidden = !r.rsi?.oversold;
-
-  // v2.3: 전략이 하나라 상태 줄에 전략 이름("조정 · ")을 붙이지 않는다
-  const meta = li.querySelector('.slot-meta');
-  setText(meta, r.status || '');
-  setClass(meta, `slot-meta ${r.statusCls || ''}`.trim());
-  setText(li.querySelector('.slot-vol'), r.volumeText || '');
-
   const badges = li.querySelector('.slot-badges');
   const btext = (r.badges || []).map((b) => b.text).join('|');
   if (badges.dataset.b !== btext) {
@@ -211,40 +208,8 @@ function updateCard(li, r) {
     for (const b of r.badges || []) badges.append(el('span', { class: `badge ${b.cls || ''}`, text: b.text }));
   }
 
-  updatePoints(li.querySelector('.card-points'), r.point);
-
-  const hold = li.querySelector('.card-hold');
-  if (r.holding) {
-    // (Review) 여기서 글자를 비우면 두 번째 갱신부터 수량·평가손익이 지워지므로 서명이 바뀔 때만 다시 만든다
-    // v2.5: 1줄째 "매입 … · 평가 …" + 오른쪽 손익, 2줄째 작게 평단·수량·매수 횟수(+ 실현). 숫자 덩어리는 줄바꿈으로 쪼개지지 않는다
-    const h = r.holding;
-    const sig = `${h.empty ? 'e' : ''}|${h.costText}|${h.valueText}|${h.pnlText}|${h.pnlCls}|${h.qtyText}|${h.realizedText}|${h.realizedCls}`;
-    if (hold.dataset.s !== sig) {
-      hold.dataset.s = sig;
-      clear(hold);
-      const real = h.realizedText ? el('span', { class: `hold-real ${h.realizedCls || ''}`.trim(), text: h.realizedText }) : null;
-      if (h.empty) {
-        hold.append(el('span', { class: 'hold-sub' }, [real]));
-      } else {
-        hold.append(
-          el('span', { class: 'hold-main' }, [
-            el('span', { class: 'hold-amt' }, [
-              el('span', { class: 'hold-cost', text: h.costText }),
-              el('span', { class: 'hold-sep', text: '·', 'aria-hidden': 'true' }),
-              el('span', { class: 'hold-value', text: h.valueText })
-            ]),
-            el('span', { class: `hold-pnl ${h.pnlCls || ''}`.trim(), text: h.pnlText })
-          ]),
-          el('span', { class: 'hold-sub' }, [el('span', { class: 'hold-qty muted', text: h.qtyText }), real].filter(Boolean))
-        );
-      }
-    }
-    hold.hidden = false;
-  } else {
-    hold.dataset.s = '';
-    clear(hold);
-    hold.hidden = true;
-  }
+  updateCycle(li, r.view);
+  updateHolding(li, r.holding);
 
   const t = li.querySelector('.slot-toggle');
   setText(t, r.running ? '■' : '▶');
@@ -255,7 +220,7 @@ function updateCard(li, r) {
 
   const b = li.querySelector('.slot-buy');
   if (b) {
-    // 44px 버튼 안에 두 줄로: "바로/매수", "추가/매수"
+    // 버튼 안에 두 줄로: "바로/매수", "추가/매수"
     setText(b, (r.buyLabel || '바로매수').replace(/^(..)/, '$1\n'));
     const label = `${r.name || r.code} ${r.buyLabel === '추가매수' ? '추가매수' : '바로매수'}`;
     if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label);
@@ -272,6 +237,7 @@ function updateCard(li, r) {
   const sell = li.querySelector('.card-sell');
   if (sell) {
     if (sell.hidden !== !r.sellVisible) sell.hidden = !r.sellVisible;
+    sell.classList.toggle('hot', !!r.view.alarm);
     setAria(sell, 'aria-label', `${who} 보유분 시장가 매도`);
     setAria(sell, 'aria-disabled', r.sellDisabled ? 'true' : null);
     sell.title = r.sellTitle || '';
@@ -286,40 +252,56 @@ function setAria(node, name, value) {
   }
 }
 
-// 포인트 줄: 구성이 바뀌면 다시 만들고, 같으면 글자만 바꾼다
-function updatePoints(box, p) {
-  const pt = p || { state: 'none', text: '-', lines: [] };
-  const shape = pt.state === 'lines' ? `${pt.head ? 'h|' : ''}${pt.lines.map((l) => `${l.kind}:${l.name}`).join(',')}` : pt.state;
-  if (box.dataset.shape !== shape) {
-    box.dataset.shape = shape;
-    clear(box);
-    if (pt.state === 'lines') {
-      if (pt.head) box.append(el('span', { class: 'cp-text note' }));
-      for (const _ of pt.lines) {
-        box.append(el('span', { class: 'cp-line' }, [
-          el('span', { class: 'cp-name' }),
-          el('span', { class: 'cp-price num' }),
-          el('span', { class: 'cp-gap num' })
-        ]));
-      }
-    } else {
-      box.append(el('span', { class: `cp-text ${pt.state}` }));
-    }
+/** 여러 줄 글자. 바뀌었을 때만 다시 만든다 */
+function setLines(box, lines) {
+  const sig = lines.map((l) => `${l.cls || ''}:${l.text}`).join('|');
+  if (box.dataset.s === sig) return;
+  box.dataset.s = sig;
+  clear(box);
+  for (const l of lines) box.append(el('span', { class: l.cls || null, text: l.text }));
+}
+
+// 신호 줄, 회차와 막대, 쓴 돈·남은 돈, 평균 매입가·익절가(points.js cardView)
+function updateCycle(li, v) {
+  li.classList.toggle('alarm', v.alarm);
+  setText(li.querySelector('.slot-cycle'), v.cycle);
+  const notes = li.querySelector('.card-notes');
+  notes.hidden = !v.notes.length;
+  setLines(notes, v.notes);
+  const sig = li.querySelector('.card-sig');
+  setClass(sig, `card-sig ${v.tone}`);
+  setLines(sig, [{ cls: 'sig-main', text: v.sig }, ...v.sub.map((text) => ({ cls: 'sig-sub', text }))]);
+  setText(li.querySelector('.round-num strong'), String(v.round));
+  setText(li.querySelector('.round-num span'), `/${v.splits}회`);
+  setText(li.querySelector('.round-next'), v.next);
+  const bar = li.querySelector('.round-bar');
+  if (bar.children.length !== v.splits) {
+    clear(bar);
+    for (let k = 0; k < v.splits; k += 1) bar.append(el('i'));
   }
-  if (pt.state === 'lines') {
-    if (pt.head) setText(box.firstChild, pt.head);
-    pt.lines.forEach((l, i) => {
-      const line = box.children[i + (pt.head ? 1 : 0)];
-      setClass(line, `cp-line ${l.kind}${l.hit ? ' hit' : ''}${l.blocked ? ' blocked' : ''}`);
-      setText(line.children[0], l.name);
-      setText(line.children[1], fmtPrice(l.price));
-      setText(line.children[2], l.gapText);
-      // v2.6: 사지 않는 이유(마우스를 올리면 전체 문장)
-      if ((line.title || '') !== (l.title || '')) line.title = l.title || '';
-    });
-  } else {
-    setText(box.firstChild, pt.text);
+  [...bar.children].forEach((c, k) => setClass(c, k < v.round ? 'f' : ''));
+  setText(li.querySelector('.spent'), fmtKrw(Math.round(v.spent)));
+  setText(li.querySelector('.left'), fmtKrw(Math.round(v.left)));
+  li.querySelector('.card-lines').hidden = !(v.avgPrice > 0);
+  if (v.avgPrice > 0) {
+    setText(li.querySelector('.avg'), `평균 매입가 ${fmtPrice(v.avgPrice)}`);
+    setText(li.querySelector('.take'), `익절가 ${fmtPrice(v.takeLine)}`);
+    setText(li.querySelector('.take-gap'), v.takeGapText ? ` (${v.takeGapText})` : '');
   }
+}
+
+function updateHolding(li, h) {
+  const row = li.querySelector('.card-hold');
+  row.hidden = !h || h.empty;
+  if (!row.hidden) {
+    setText(row.querySelector('.hold-value'), h.valueText.replace(/^평가 /, '') === '-' ? '-' : `${h.valueText.replace(/^평가 /, '')}원`);
+    setText(row.querySelector('.hold-pnl'), h.pnlText);
+    setClass(row.querySelector('.hold-pnl'), `hold-pnl ${h.pnlCls || ''}`.trim());
+  }
+  const real = li.querySelector('.card-real');
+  real.hidden = !h?.realizedText;
+  setText(real, h?.realizedText ? `이 종목 ${h.realizedText}` : '');
+  setClass(real, `card-row num card-real ${h?.realizedCls || ''}`.trim());
 }
 
 /**

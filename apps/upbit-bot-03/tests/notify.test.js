@@ -12,7 +12,8 @@ import { computeAccountSummary } from '../lib/bot-manager.js';
 import { defaultSlot } from '../lib/slots.js';
 import { holdingView } from '../ui/slots.js';
 import { formatTradeText, formatAlertText, notifyId, clampText, NOTIFY_ID_RE } from '../lib/notify-format.js';
-import { createNotifier, normalizeNotifySettings, RETRY_DELAYS_MS } from '../ui/notify.js';
+import { createNotifier, notifyPlan, normalizeNotifySettings, RETRY_DELAYS_MS } from '../ui/notify.js';
+import { bench } from './helpers.js';
 import { createApp, loadConfig } from '../server/server.js';
 import { createKakao, sanitizeText } from '../server/kakao.js';
 
@@ -610,4 +611,53 @@ test('main.js: 알림은 새 로그(addLog)에서만 — 저장 로그 복원 �
   const addLog = src.slice(src.indexOf('function addLog(entry)'), src.indexOf('function selectedLogSlot('));
   assert.ok(addLog.includes('notifier?.onLog(entry)'));
   assert.ok(!/logs:\s*\{[^}]*onLog/.test(src));
+});
+
+// ---------- 03호 알림(spec 4장) ----------
+const ON = { on: true, paper: true, alerts: false };
+const DAY24 = Date.UTC(2026, 11, 23);
+const noticeEntry = (extra) => ({ at: Date.UTC(2026, 11, 24, 0, 0, 6), mode: 'paper', kind: 'warn', slotId: 's1', market: 'KRW-BTC', msg: 'x', cycle: 3, round: 12, splits: 40, ma: 61900000, maDays: 20, close: 61000000, day: DAY24, held: true, pnlPct: -0.0312, ...extra });
+const textOf = (extra) => notifyPlan(noticeEntry(extra), ON, { korean: '비트코인' })?.text;
+
+test('알림 문구: 이탈 신호 발생·해제, 익절, 회차 소진', () => {
+  assert.equal(textOf({ notice: 'signal-on' }), '[모의] ⚠ 이탈 신호 · 비트코인(BTC)\n종가 61,000,000원 · 20일 평균 61,900,000원\n12/40회 · 손익 −3.1%\n봇은 팔지 않아요. 앱에서 확인하세요\n12/24 09:00:06 KST');
+  assert.match(textOf({ notice: 'signal-on', held: false, round: 0, pnlPct: undefined }), /보유 없음\n신호가 풀릴 때까지 새로 사지 않아요/);
+  assert.match(textOf({ notice: 'signal-off' }), /이탈 신호 해제 · 비트코인\(BTC\)[\s\S]*다시 사기 시작해요/);
+  assert.match(textOf({ notice: 'signal-off', round: 40 }), /다 산 상태라 익절을 기다려요/);
+  assert.match(textOf({ notice: 'signal-off', halted: true }), /새 매수는 아직 멈춰 있어요/);
+  assert.match(textOf({ notice: 'take-profit', pnl: 12300.4, pnlPct: 0.0487 }), /익절 · 비트코인\(BTC\)\n\+12,300원\(\+4\.9%\) · 3번째 사이클 끝/);
+  assert.match(textOf({ notice: 'splits-done', round: 40 }), /40\/40회 다 샀어요 · 비트코인\(BTC\)\n익절 대기/);
+  assert.equal(textOf({ notice: '모르는 것' }), undefined);
+  const long = notifyPlan(noticeEntry({ notice: 'signal-on' }), ON, { korean: '가'.repeat(60) });
+  assert.ok(len(long.text) <= 193 && NOTIFY_ID_RE.test(long.id));
+  assert.equal(notifyPlan(noticeEntry({ notice: 'signal-on' }), { ...ON, paper: false }), null);
+  assert.equal(notifyPlan(noticeEntry({ notice: 'signal-on' }), { ...ON, on: false }), null);
+  // 같은 하루 봉의 신호는 언제 다시 와도 같은 id(카카오 쪽에서도 한 번), 다음 날은 다른 id
+  const id = (extra) => notifyPlan(noticeEntry({ notice: 'signal-on', ...extra }), ON).id;
+  assert.equal(id({}), id({ at: 1 }));
+  assert.notEqual(id({}), id({ day: DAY24 + 86400000 }));
+});
+
+test('알림 흐름: 매수 40번에 카톡 0건, 회차 소진·신호·해제·익절 각 1건. 신호 중 다시 켜도 겹치지 않는다', async () => {
+  const b = bench({ params: { budgetKrw: 250000, splits: 40 } });
+  const sent = () => b.logs.map((l) => notifyPlan(l, ON)).filter(Boolean).map((p) => p.id.split(':')[3]);
+  await b.m.start('s1');
+  await b.bar(39);
+  assert.deepEqual([b.count('buy'), sent()], [39, []]);
+  await b.bar(3);
+  assert.deepEqual([b.count('buy'), sent()], [40, ['splits-done']]);
+  await b.nextDay(false);
+  for (let i = 0; i < 3; i += 1) {
+    b.make();
+    await b.m.start('s1');
+    await b.bar(2);
+  }
+  assert.deepEqual(sent(), ['splits-done', 'signal-on']);
+  await b.nextDay(true);
+  await b.tick(106000);
+  assert.deepEqual(sent(), ['splits-done', 'signal-on', 'signal-off', 'take-profit']);
+  assert.equal((await b.e().sellPosition()).ok, false);
+  await b.bar();
+  await b.e().sellPosition();
+  assert.equal(sent().at(-1), 'sell', '직접 판 것은 체결 내역을 보낸다');
 });

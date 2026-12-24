@@ -134,6 +134,8 @@ test('notifyPlan: 매도와 직접 산 것은 보내고 15분마다 사는 자�
   assert.equal(notifyPlan(e, { on: false, paper: true }), null);
   assert.equal(notifyPlan({ ...e, kind: 'error' }, { on: true, paper: true, alerts: false }), null);
   assert.ok(notifyPlan({ ...e, kind: 'error' }, { on: true, paper: true, alerts: true }));
+  assert.equal(notifyPlan({ ...e, take: true }, { on: true, paper: true }), null, '전량 익절은 익절 알림 하나로');
+  assert.ok(notifyPlan({ ...e, take: true, part: true }, { on: true, paper: true }), '일부만 팔린 익절은 체결 내역을 보낸다');
 });
 
 // ---------- 4. 서버 엔진 ----------
@@ -348,8 +350,9 @@ test('서버 엔진(모의): import → 실행 → 15분봉 마감에 매수 →
     await until(() => t.kakao.sent.length === 1);
     const sellLog = (await t.call('GET', `/api/engine/state?since=${seq0}`)).body.logs.find((l) => l.kind === 'sell');
     const { seq: _s, ...entry } = sellLog;
-    assert.equal(t.kakao.sent[0].id, notifyId(entry));
-    assert.match(t.kakao.sent[0].text, /\[모의\] ▼.*비트코인\(BTC\)/);
+    assert.equal(entry.take, true);
+    assert.match(t.kakao.sent[0].id, /^paper:s1:KRW-BTC:take-profit:1:/);
+    assert.match(t.kakao.sent[0].text, /\[모의\] 익절 · 비트코인\(BTC\)\n\+[\d,]+원\(\+\d\.\d%\) · 1번째 사이클 끝/);
     await sleep(50);
     assert.equal(t.kakao.sent.length, 1);
 

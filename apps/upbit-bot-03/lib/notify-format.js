@@ -20,10 +20,10 @@ function signedKrw(n) {
   return minus(`${n > 0 ? '+' : ''}${krw(n)}`);
 }
 
-function pct(r) {
+function pct(r, digits = 2) {
   if (r == null || !Number.isFinite(r)) return '-';
   const v = r * 100;
-  return minus(`${v > 0 ? '+' : ''}${v.toFixed(2)}%`);
+  return minus(`${v > 0 ? '+' : ''}${v.toFixed(digits)}%`);
 }
 
 function price(p) {
@@ -125,6 +125,35 @@ export function formatTradeText(entry, { modeLabel, korean = '', max = NOTIFY_MA
   return joinWithin(lines, 5, max);
 }
 
+const pct1 = (r) => pct(r, 1);
+
+/**
+ * 이탈 신호 발생·해제, 익절, 회차 소진 알림 문구(bot.js notice). 모르는 종류면 ''
+ * @param {object} e 로그 항목 { notice, market, cycle, round, splits, ma, maDays, close, held, pnl, pnlPct, halted, at }
+ */
+export function formatNoticeText(e, { modeLabel, korean = '', max = NOTIFY_MAX_CHARS } = {}) {
+  const label = modeLabel || modeLabelOf(e);
+  const who = assetLabel(e.market, korean) || '-';
+  const round = `${e.round}/${e.splits}회`;
+  const levels = `종가 ${price(e.close)} · ${e.maDays}일 평균 ${price(e.ma)}`;
+  const mine = e.held ? `${round}${Number.isFinite(e.pnlPct) ? ` · 손익 ${pct1(e.pnlPct)}` : ''}` : '보유 없음';
+  const body = {
+    'signal-on': () => [`⚠ 이탈 신호 · ${who}`, levels, mine, e.held ? '봇은 팔지 않아요. 앱에서 확인하세요' : '신호가 풀릴 때까지 새로 사지 않아요'],
+    'signal-off': () => [`이탈 신호 해제 · ${who}`, levels, mine, e.halted ? '손실 한도에 닿아 새 매수는 아직 멈춰 있어요' : e.held && e.round >= e.splits ? '다 산 상태라 익절을 기다려요' : '다시 사기 시작해요'],
+    'take-profit': () => [`익절 · ${who}`, `${signedKrw(Math.round(e.pnl))}(${pct1(e.pnlPct)}) · ${e.cycle}번째 사이클 끝`],
+    'splits-done': () => [`${round} 다 샀어요 · ${who}`, '익절 대기 · 더 사지 않아요']
+  }[e.notice];
+  if (!body) return '';
+  const [title, ...rest] = body();
+  return joinWithin([`${label} ${title}`, ...rest, kstStamp(e.at || Date.now())], -1, max);
+}
+
+/** 신호는 하루 봉마다 하나, 익절·회차 소진은 사이클마다 하나 */
+export function noticeId(e) {
+  const key = String(e.notice).startsWith('signal') ? e.day : `${e.cycle}:${Math.round(e.at || 0)}`;
+  return [e.mode || 'x', e.slotId || '', e.market || '', e.notice, key].join(':').replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 100);
+}
+
 /** 봇 오류·신규 매수 중단 알림 문구 */
 export function formatAlertText(entry, { modeLabel, korean = '', kind = 'error', max = NOTIFY_MAX_CHARS } = {}) {
   const label = modeLabel || modeLabelOf(entry);
@@ -158,8 +187,8 @@ export function dailyWindow(ms) {
 }
 
 /**
- * v0.6 아침 요약 문구. report는 server/report.js buildReport 결과
- * 오늘 9시 뒤의 매매가 있으면 "오늘 매도·매수", 없으면 보유·대기를 적는다. 길면 뒤쪽 종목부터 "외 n종목"으로 줄인다
+ * 아침 요약 문구. report는 server/report.js buildReport 결과
+ * 종목마다 이탈 신호, 회차, 손익, 어제(오전 9시~오늘 9시) 산 횟수를 적는다. 길면 뒤쪽 종목부터 "외 n종목"으로 줄인다
  */
 export function formatDailyText(report, { korean = {}, now = Date.now(), max = 190 } = {}) {
   const day = 86400000;
@@ -171,12 +200,20 @@ export function formatDailyText(report, { korean = {}, now = Date.now(), max = 1
     ? '⛔ 손실 한도에 닿아 새 매수를 멈췄어요'
     : !rows.length ? '⚠ 등록한 종목이 없어요' : stopped === rows.length ? '⚠ 봇이 모두 멈춰 있어요' : stopped ? `⚠ ${stopped}종목이 멈춰 있어요` : '';
   const body = rows.map((r) => {
-    const today = (report.trades || []).filter((t) => t.market === r.market && Date.parse(t.at) >= nineAm);
-    const did = today.some((t) => t.side === 'sell') ? '오늘 매도' : today.some((t) => t.side === 'buy') ? '오늘 매수' : '';
+    const trades = (report.trades || []).filter((t) => t.market === r.market).map((t) => ({ side: t.side, at: Date.parse(t.at) }));
+    const sold = trades.some((t) => t.side === 'sell' && t.at >= nineAm);
+    const bought = trades.filter((t) => t.side === 'buy' && t.at >= nineAm - day && t.at < nineAm).length;
     const h = r.holding;
-    const state = [r.running ? '' : '⏸정지', did, h ? '보유' : did ? '' : '대기(현금)'].filter(Boolean).join('·');
-    const gain = h ? (r.unrealized == null ? ' 시세 없음' : ` ${pct(h.cost > 0 ? r.unrealized / h.cost : null)}(${signedKrw(r.unrealized)})`) : '';
-    return `${[...(korean[r.market] || coinOf(r.market))].slice(0, 10).join('')} ${state}${gain}`;
+    const gain = !h ? '' : r.unrealized == null ? '시세 없음' : `${pct(h.cost > 0 ? r.unrealized / h.cost : null)}(${signedKrw(r.unrealized)})`;
+    return [
+      [...(korean[r.market] || coinOf(r.market))].slice(0, 10).join(''),
+      r.running ? '' : '⏸정지',
+      r.signal?.on ? '⚠이탈' : '',
+      `${r.cycle?.round ?? 0}/${r.cycle?.splits ?? 0}회`,
+      gain,
+      sold ? '오늘 매도' : '',
+      `어제 ${bought}번 삼`
+    ].filter(Boolean).join(' ');
   });
   const tail = [`실현 손익 ${signedKrw(report.total?.realized || 0)}`, kstStamp(now)];
   for (let n = body.length; n >= 0; n -= 1) {

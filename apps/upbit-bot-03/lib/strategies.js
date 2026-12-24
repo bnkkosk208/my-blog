@@ -197,14 +197,12 @@ export const lastBarStart = (now) => Math.floor(now / BAR_MS) * BAR_MS - BAR_MS;
 
 // ---------- 실시간 판단 ----------
 /**
- * 무한매수. 한 번에 주문 하나만 낸다. 우선순위: 익절 → 매수
- * 매도는 익절뿐이다: 이탈 신호·손실 한도는 여기서 매도를 만들지 않는다
- * 화면·알림이 쓰는 값은 indicators에 모두 담는다. wait: 사지 않는 까닭
- *   'nodata' | 'signal' | 'caution' | 'poor' | 'done' | ''(때가 되면 삼)
+ * 신호·회차·돈·다음 매수·익절가를 한 번에 계산한다. 판단(evaluate)과 화면이 같이 쓴다
+ * 판단 뒤에 체결돼도 화면이 옛 회차를 보이지 않게, 화면은 지금 보유분·사이클로 다시 부른다
+ * ready: 오늘 쓸 하루 봉이 확인됐는지. wait: 사지 않는 까닭
+ *   'nodata' | 'signal' | 'poor' | 'done' | 'caution' | ''(때가 되면 삼)
  */
-function evalInfinite({ days, bars, price, now, position, cycle, signal: prevSignal, params, feeRate }) {
-  const signal = nextSignal(prevSignal, days, params.maDays);
-  const ready = !!signal && signal.maDays === params.maDays && daysFresh(days, now);
+export function cycleView({ signal = null, ready = false, price, now, position = null, cycle = null, params, feeRate = FEE_RATE }) {
   const priced = price > 0;
   const c = cycle || freshCycle();
   const p = cycleProgress({ position, cycle: c, params, feeRate });
@@ -212,7 +210,7 @@ function evalInfinite({ days, bars, price, now, position, cycle, signal: prevSig
   const poor = !position && !unitOk(p.unit);
   const wait = !ready ? 'nodata' : signal.on ? 'signal' : poor ? 'poor' : p.done ? 'done' : below ? 'caution' : '';
   const line = position ? takeLine(position.avgPrice, params.takePct) : null;
-  const ind = {
+  return {
     ready,
     ma: signal?.ma ?? null,
     dayClose: signal?.close ?? null,
@@ -229,6 +227,7 @@ function evalInfinite({ days, bars, price, now, position, cycle, signal: prevSig
     left: p.left,
     unit: p.unit,
     budget: p.budget,
+    order: p.order,
     wait,
     nextBuyAt: wait ? null : nextCloseTime(now, BAR_UNIT),
     nextBuyKrw: wait ? null : Math.min(p.unit, p.left),
@@ -236,8 +235,19 @@ function evalInfinite({ days, bars, price, now, position, cycle, signal: prevSig
     takeLine: line,
     takeGap: line && priced ? line / price - 1 : null
   };
+}
+
+/**
+ * 무한매수. 한 번에 주문 하나만 낸다. 우선순위: 익절 → 매수
+ * 매도는 익절뿐이다: 이탈 신호·손실 한도는 여기서 매도를 만들지 않는다
+ */
+function evalInfinite({ days, bars, price, now, position, cycle, signal: prevSignal, params, feeRate }) {
+  const signal = nextSignal(prevSignal, days, params.maDays);
+  const ready = !!signal && signal.maDays === params.maDays && daysFresh(days, now);
+  const ind = cycleView({ signal, ready, price, now, position, cycle, params, feeRate });
+  const { wait, takeLine: line } = ind;
   const out = (action, reason, extra = {}) => ({ action, reason, signal, indicators: ind, ...extra });
-  if (!priced) return out('hold', '현재가를 기다리는 중');
+  if (!(price > 0)) return out('hold', '현재가를 기다리는 중');
   if (position && price >= line * (1 - 1e-12)) {
     // 5,000원보다 작으면 업비트가 받지 않는다. 막혀 있지 않게 아래 매수 판단으로 넘어간다
     if (canSell(position.qty, price)) return out('sell', `평균 매입가보다 ${params.takePct}% 올라 익절`, { kind: 'take' });
@@ -248,9 +258,9 @@ function evalInfinite({ days, bars, price, now, position, cycle, signal: prevSig
   if (wait === 'done') return out('hold', '다 샀어요 · 익절을 기다리는 중');
   if (wait === 'caution') return out('hold', `이탈 주의 · 지금 ${params.maDays}일 평균 아래라 사지 않음`);
   const bar = freshBar(bars, now);
-  if (!bar || bar.t <= c.lastBar) return out('hold', '다음 15분봉을 기다리는 중');
+  if (!bar || bar.t <= (cycle?.lastBar || 0)) return out('hold', '다음 15분봉을 기다리는 중');
   if (!aboveMa(bar.c, signal.ma)) return out('hold', `15분봉이 ${params.maDays}일 평균 아래로 마감해 사지 않음`);
-  return out('buy', `${Math.min(p.round + 1, p.splits)}/${p.splits}회 매수`, { kind: 'round', amount: p.order, bar: bar.t });
+  return out('buy', `${Math.min(ind.round + 1, ind.splits)}/${ind.splits}회 매수`, { kind: 'round', amount: ind.order, bar: bar.t });
 }
 
 const EVAL = { infinite: evalInfinite };

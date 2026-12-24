@@ -14,7 +14,7 @@ import {
 import { kstDateKey } from '../lib/candles.js';
 import { calcOrderKrw } from '../lib/market-rules.js';
 import { evaluate, lastBarStart } from '../lib/strategies.js';
-import { tradePoints, pointGap, nearestPoint, slotPointText } from '../ui/points.js';
+import { tradePoints, pointGap, nearestPoint, fmtGapPct } from '../ui/points.js';
 import { makeDays, makeBars, oneSlotSettings } from './helpers.js';
 
 const H = 3600 * 1000;
@@ -247,12 +247,11 @@ test('9.1-7b 매수·매도 포인트: evaluate가 준 선만 보여 줌, 방향
     assert.equal(pointGap(held[0], 105000000).hit, true);
     assert.equal(pointGap(held[0], 104999999).hit, false);
     assert.equal(nearestPoint(held, 100500000).label, '익절가');
-    assert.equal(slotPointText({ points: held, price: 100000000 }), '익절가까지 +5.0%');
-    assert.equal(slotPointText({ points: held, price: 105000000 }), '익절가 도달');
+    assert.equal(fmtGapPct(nearestPoint(held, 100000000).gap), '+5.0%');
+    assert.equal(nearestPoint(held, 105000000).hit, true);
     const on = tradePoints({ result: run({ position, days: makeDays(now, { price: 100000000, up: false }) }), position });
     assert.deepEqual(on, held, '이탈 신호는 매도선을 만들지 않는다');
-    assert.equal(slotPointText({ points: [], price: 1, hasData: false }), '-');
-    assert.equal(slotPointText({ points: [], price: 1, waiting: true }), '판정 대기');
+    assert.equal(nearestPoint([], 1), null);
     assert.equal(fetches, 0);
   } finally {
     globalThis.fetch = realFetch;

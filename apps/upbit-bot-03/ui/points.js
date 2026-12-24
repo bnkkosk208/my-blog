@@ -1,6 +1,8 @@
-// 매수·매도 가격선(카드·설정 창 표시용). 전략 판단(evaluate)이 준 값만 보여 준다
+// 종목 카드의 글자(이탈 신호·회차·다음 매수)와 익절가. 전략 함수가 준 값만 보여 준다
 // DOM·전역 상태·네트워크 없음
 import { dayStartUtc, formatKst } from '../lib/candles.js';
+import { POOR_MSG } from '../lib/strategies.js';
+import { fmtPrice } from './views.js';
 
 // 상태 줄용 등락률(예: −3.2%)
 export function fmtGapPct(r, digits = 1) {
@@ -27,21 +29,81 @@ export function tradePoints({ result = null, position = null }) {
   return position && line > 0 ? [{ kind: 'sell-up', label: '익절가', price: line }] : [];
 }
 
-/** 이탈 신호·이탈 주의·평균 위 한 줄 */
-export function signalText(i = {}) {
-  if (i.signal === 'on') return `⚠ 이탈 신호 · ${formatKst(i.signalSince, 'datetime')}부터`;
-  if (!i.ready) return '평균을 확인하는 중';
-  if (i.signal === 'caution') return '이탈 주의 · 지금 평균 아래';
-  return Number.isFinite(i.maGap) ? `평균 위 · ${fmtGapPct(i.maGap)}` : '평균 위';
+/** '12/24 오전 9시' (분이 있으면 '오전 9:15') */
+export function kstWhen(ms) {
+  const [date, hm] = formatKst(ms, 'datetime').split(' ');
+  const [h, m] = hm.split(':').map(Number);
+  return `${date} ${h < 12 ? '오전' : '오후'} ${h % 12 || 12}${m ? `:${hm.slice(3)}` : '시'}`;
 }
 
-/** 카드에 보여 줄 신호·회차 줄과 익절가(임시 모양). 판단 결과가 없으면 null */
-export function infiniteCardPoint({ result = null, position = null, point = null }) {
-  const i = result?.indicators;
-  if (!i) return null;
-  const head = `${signalText(i)} · ${i.round}/${i.splits}회`;
-  if (!position || point?.state !== 'lines') return { state: 'start', text: head, lines: [] };
-  return { ...point, head, text: `${head} · ${point.text}` };
+const won = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
+
+/** 이탈 신호·이탈 주의·평균 위 한 줄(cycleView 값) */
+export function signalText(i = {}, { maDays = 20, held = true } = {}) {
+  if (i.signal === 'on') return held ? `⚠ 이탈 신호 · ${kstWhen(i.signalSince)}부터` : '이탈 신호 · 기다리는 중';
+  if (!i.ready || !i.signal) return `${maDays}일 평균을 확인하는 중`;
+  if (i.signal === 'caution') return `이탈 주의 · 지금 ${maDays}일 평균 아래예요(오전 9시에 확정)`;
+  return `✓ ${maDays}일 평균 위${Number.isFinite(i.maGap) ? ` · ${fmtGapPct(i.maGap)}` : ''}`;
+}
+
+/** 다음 매수 줄: 때가 되면 살 시각과 금액, 아니면 사지 않는 까닭 */
+function nextText(i, { held, running, halted, exitOnly, buyBlock }) {
+  if (!running) return held ? '정지 중 · 익절도 하지 않아요' : '정지 중 · ▶를 누르면 시작해요';
+  if (i.done) return '익절 대기 · 더 사지 않아요';
+  if (halted) return '쉬는 중(손실 한도)';
+  if (buyBlock) return '쉬는 중(확인 필요)';
+  if (i.signal === 'on') return held ? '쉬는 중(이탈 신호)' : '신호가 풀리면 시작해요';
+  if (i.wait === 'nodata') return '확인될 때까지 사지 않아요';
+  if (i.wait === 'poor') return '쉬는 중(돈 부족)';
+  if (exitOnly) return '쉬는 중(하루 한도)';
+  if (i.wait === 'caution') return '평균 위로 올라오면 다시 사요';
+  return `다음 매수 ${formatKst(i.nextBuyAt, 'hm')} · 약 ${won(i.nextBuyKrw)}`;
+}
+
+/**
+ * 종목 카드의 신호·회차·돈 글자(순수 함수)
+ * @param {{ view:object, maDays:number, held:boolean, running:boolean, empty?:boolean, halted?:boolean, exitOnly?:boolean, buyBlock?:string, error?:string }} o
+ *   view: cycleView 결과(지금 보유분으로 계산한 것) / empty: 봉을 받았지만 평균을 낼 만큼 없음 / halted: 전체 손실 한도에 닿음
+ * @returns {{ tone:'ok'|'warn'|'bad'|'wait', alarm:boolean, notes:Array<{cls,text}>, sig:string, sub:string[], cycle:string, round, splits, next:string, spent, left, avgPrice, takeLine, takeGapText, aria:string }}
+ *   alarm: 이탈 신호이고 팔 것이 있음 → 빨간 테두리와 강조된 [매도]
+ */
+export function cardView({ view: i, maDays = 20, held = false, running = false, empty = false, halted = false, exitOnly = false, buyBlock = '', error = '' }) {
+  const on = i.signal === 'on';
+  const known = on || (i.ready && !!i.signal);
+  const tone = on ? (held ? 'bad' : 'wait') : !known ? 'wait' : i.signal === 'caution' ? 'warn' : 'ok';
+  const sig = !known && empty ? `봉이 모자라 ${maDays}일 평균을 낼 수 없어요` : signalText(i, { maDays, held });
+  const sub = [];
+  if (known && i.ma > 0) {
+    const gap = Number.isFinite(i.maGap) && i.signal !== 'off' ? ` (지금 ${fmtGapPct(i.maGap)})` : '';
+    sub.push(`${maDays}일 평균 ${fmtPrice(i.ma)}원${gap}`);
+  }
+  if (on && i.releasing) sub.push('오늘 이대로 마감하면 풀려요');
+  if (on && held) sub.push('봇은 팔지 않아요. 팔려면 [매도]를 누르세요.');
+  const notes = [];
+  if (halted) notes.push({ cls: 'bad', text: '손실 한도 도달 · 새 매수 멈춤' });
+  if (error && !running) notes.push({ cls: 'bad', text: `오류 · ${error}` });
+  if (buyBlock && (running || held)) notes.push({ cls: 'warn', text: `새 매수 멈춤 · ${buyBlock}` });
+  if (running && exitOnly) notes.push({ cls: 'warn', text: '오늘 계좌 한도에 닿아 새로 사지 않아요' });
+  if (running && i.wait === 'poor') notes.push({ cls: 'warn', text: POOR_MSG });
+  const next = nextText(i, { held, running, halted, exitOnly, buyBlock });
+  const cycle = `${i.cycleNo}번째 사이클`;
+  return {
+    tone,
+    alarm: on && held,
+    notes,
+    sig,
+    sub,
+    cycle,
+    round: i.round,
+    splits: i.splits,
+    next,
+    spent: i.spent,
+    left: i.left,
+    avgPrice: held ? i.avgPrice : null,
+    takeLine: held ? i.takeLine : null,
+    takeGapText: held && Number.isFinite(i.takeGap) ? (i.takeGap <= 0 ? '도달' : fmtGapPct(i.takeGap)) : '',
+    aria: [cycle, ...notes.map((n) => n.text), sig, ...sub, `${i.round}/${i.splits}회`, next].join(', ')
+  };
 }
 
 /**
@@ -71,57 +133,6 @@ export function nearestPoint(points, price) {
   return best;
 }
 
-/**
- * 슬롯 행 2줄째의 "다음 포인트까지 거리" 문구
- * @param {{ points, price, waiting, hasData }} o
- *   waiting: 캔들 대기 중(판정 대기) / hasData: 캔들이나 판정 결과가 있음(정지 슬롯은 없으면 '-')
- */
-export function slotPointText({ points, price, waiting = false, hasData = true }) {
-  if (waiting && !(points && points.length)) return '판정 대기';
-  if (!hasData) return '-';
-  const pt = nearestPoint(points, price);
-  if (!pt) return '-';
-  const name = pt.label;
-  if (pt.hit) return `${name} 도달`;
-  if (pt.gap == null) return `${name} ${Math.round(pt.price).toLocaleString('ko-KR')}`;
-  return `${name}까지 ${fmtGapPct(pt.gap)}`;
-}
-
-const KIND_ORDER = { buy: 0, 'sell-up': 1, 'sell-down': 2 };
-
-/**
- * 종목 카드(v2.1)의 매수·매도 포인트 줄. 가격선은 현재가에서 가까운 순으로 최대 max개를 고른 뒤 매수→위쪽 매도→아래쪽 매도 순으로 보여 준다
- * @param {{ points, price, waiting?, loading?, empty?, hasData?, max? }} o
- *   loading: 정지 종목의 캔들을 아직 받지 못함(로드 예약 중) / empty: 받았는데 캔들이 0개 / waiting: 실행 중인데 아직 판정 전
- * @returns {{ state:'loading'|'waiting'|'none'|'lines', text:string,
- *   lines:Array<{kind, name, price, gapText, hit}> }}
- *   text: 한 줄 요약(스크린리더·좁은 자리용). lines: 가격선 줄(state가 'lines'일 때만)
- */
-export function cardPointLines({ points, price, waiting = false, loading = false, empty = false, hasData = true, max = 2 }) {
-  const list = points || [];
-  if (waiting && !list.length) return { state: 'waiting', text: '판정 대기', lines: [] };
-  if (!hasData) {
-    if (loading) return { state: 'loading', text: '불러오는 중…', lines: [] };
-    // (Review) 받았지만 캔들이 0개(신규 상장 등) — '불러오는 중'에 머물지 않게
-    return empty ? { state: 'none', text: '캔들 없음', lines: [] } : { state: 'none', text: '-', lines: [] };
-  }
-  const priced = list
-    .filter((pt) => pt.price > 0)
-    .map((pt, i) => ({ pt, i, ...pointGap(pt, price) }));
-  if (!priced.length) return { state: 'none', text: '-', lines: [] };
-  const dist = (x) => (x.gap == null ? Infinity : x.hit ? 0 : Math.abs(x.gap));
-  const chosen = [...priced].sort((a, b) => dist(a) - dist(b) || a.i - b.i).slice(0, Math.max(1, max));
-  chosen.sort((a, b) => KIND_ORDER[a.pt.kind] - KIND_ORDER[b.pt.kind] || a.i - b.i);
-  const lines = chosen.map(({ pt, gap, hit }) => ({
-    kind: pt.kind,
-    name: pt.label,
-    price: pt.price,
-    gapText: hit ? '도달' : gap == null ? '' : fmtGapPct(gap),
-    hit
-  }));
-  return { state: 'lines', text: slotPointText({ points: list, price, waiting, hasData }), lines };
-}
-
 // ---------- RSI 지수 표시(v2.3, 참고용 — 매매 판정에 안 씀) ----------
 // 과매도 기준(결정 S4: 45 고정). 화면에 보이는 값(소수 첫째 자리 반올림)으로 판정해 숫자와 배지가 항상 맞는다
 export const OVERSOLD_RSI = 45;
@@ -148,16 +159,4 @@ export function startSellWarning({ position = null, result = null }) {
 /** 숫자 칸(간격 등 소수)에 쉼표가 있으면 오류 문구(천 단위 쉼표로 읽혀 값이 크게 바뀌는 것을 막는다) */
 export function pctCommaError(raw) {
   return String(raw ?? '').includes(',') ? '소수점은 . 으로 입력하세요(예: 0.5)' : '';
-}
-
-/**
- * (v2.6) 매수선에 닿았는데 봇이 사지 않는 이유를 카드 배지에 쓴다. 사는 상황이면 null(그냥 "도달")
- * @param {{ running:boolean, exitOnly?:boolean, halted?:boolean }} o
- * @returns {{ text:string, title:string }|null}
- */
-export function buyHitNote({ running, exitOnly = false, halted = false, buyBlock = '' }) {
-  if (!running) return { text: '정지 중', title: '봇이 정지 상태라 자동으로 사지 않아요. ▶로 시작하거나 바로매수를 누르세요' };
-  if (buyBlock) return { text: '매수 멈춤', title: `${buyBlock} — 새 매수를 멈췄어요` };
-  if (exitOnly || halted) return { text: '한도로 중단', title: '오늘 계좌 한도에 닿아 신규 매수를 멈췄어요(KST 자정에 풀림)' };
-  return null;
 }

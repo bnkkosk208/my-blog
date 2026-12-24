@@ -13,3 +13,11 @@
 - 하위 에이전트 금지, 커밋 금지, 사용자에게 메시지 금지, 실제 주문·알림 전송 금지.
 
 보고(20줄 이내): 시험 결과, 장기 검산 값, spec과 다르게 한 점, 남은 문제.
+
+## Build 1에서 넘어온 것
+- `slots[id].state.cycle` {no,budget,unit,splits,lastBar,doneNotified}, `.state.signal` {on,since,day,ma,close,maDays}, `.state.buyBlock`
+- `slots[id].lastResult.indicators`: signal('on'|'caution'|'off'|null), signalSince, releasing, ma, maGap, cycleNo, round, splits, done, spent, left, unit, budget, wait('nodata'|'signal'|'poor'|'done'|'caution'|''), nextBuyAt, nextBuyKrw, avgPrice, takeLine, takeGap. 판단 시점 값이라 매수 직후 이전 회차가 남는다 → 화면에서는 매수 직후에도 맞게 보이게 한다.
+- `account.guard.tripped` {at,reason}, 해제 `POST /api/engine/guard/release`
+- 로그 항목 `notice` = signal-on | signal-off | take-profit | splits-done, 손실 한도는 `halt` 이벤트(`all:true`)
+- 신호 중 직접 매수는 `needAck:true`로 거절되고 `ackSignal:true`면 산다(확인 창 필요, `main.js`는 임시)
+- 남은 일: 카드·상태표, 확인 창, `notice`를 카톡으로, 아침 요약, 백테스트(`lib/backtest.js` 새로), 설정 창 경고, 안 쓰는 `buyHitNote` 정리

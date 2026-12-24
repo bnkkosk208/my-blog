@@ -462,7 +462,7 @@ export class BotEngine extends EventTarget {
     const price = this.getPrice(this.config.market);
     this.notice(signal.on ? 'signal-on' : 'signal-off', signal.on ? 'warn' : 'info',
       signal.on ? `이탈 신호 — 하루 봉이 ${signal.maDays}일 평균 아래로 마감했습니다. 봇은 팔지 않고 새 매수만 쉽니다` : '이탈 신호 해제 — 다시 사기 시작합니다',
-      { ma: signal.ma, close: signal.close, since: signal.since, round: i.round, splits: i.splits, ...(pos && price > 0 ? { pnlPct: (pos.qty * price - pos.cost) / pos.cost } : {}) });
+      { ma: signal.ma, maDays: signal.maDays, close: signal.close, since: signal.since, day: signal.day, held: !!pos, round: i.round, splits: i.splits, halted: !!this.limits?.lossHalted, dryRun: !!pos?.dryRun, ...(pos && price > 0 ? { pnlPct: (pos.qty * price - pos.cost) / pos.cost } : {}) });
   }
 
   /** 알림으로도 보낼 일. 로그 한 줄에 notice(종류)와 값을 담는다: 'signal-on' | 'signal-off' | 'take-profit' | 'splits-done' */
@@ -618,7 +618,7 @@ export class BotEngine extends EventTarget {
     const tell = done && !this.state.cycle.doneNotified;
     if (tell) this.state.cycle.doneNotified = true;
     this.saveNow();
-    if (tell) this.notice('splits-done', 'info', `${splits}/${splits}회 다 샀습니다 — 익절을 기다립니다`, { round: splits, splits });
+    if (tell) this.notice('splits-done', 'info', `${splits}/${splits}회 다 샀습니다 — 익절을 기다립니다`, { round: splits, splits, dryRun: !!fill.dryRun });
   }
 
   /** 체결을 반영한 상태를 바로 저장한다. 디스크 저장이 실패해도 매매는 이어 가고, 다음 저장 때 다시 쓴다 */

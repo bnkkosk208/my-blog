@@ -7,6 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cardActionsView, acctDiffView } from '../ui/slots.js';
 import { slotLockNote } from '../ui/slot-dialog.js';
+import { cardView, kstWhen } from '../ui/points.js';
+import { cycleView, freshCycle } from '../lib/strategies.js';
+import { bench } from './helpers.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -101,10 +104,125 @@ test('cards-7 (Review) 카드 매도 뒤 숨은 매도 버튼 대신 같은 카�
   assert.match(fn, /function sellFocusFallback\(id\)[\s\S]*\.card-settings[\s\S]*\.card-main/);
 });
 
-test('cards-8 매수선 도달인데 사지 않는 이유(buyHitNote)', async () => {
-  const { buyHitNote } = await import('../ui/points.js');
-  assert.equal(buyHitNote({ running: true }), null, '실행 중이고 막힌 게 없으면 그냥 도달');
-  assert.equal(buyHitNote({ running: false }).text, '정지 중');
-  assert.equal(buyHitNote({ running: true, exitOnly: true }).text, '한도로 중단');
-  assert.equal(buyHitNote({ running: true, halted: true }).text, '한도로 중단');
+// ---------- 03호 카드: spec 3장 상태표 ----------
+// 하루 봉 20개 종가 100 → 평균 100(신호 봉만 102·98). 1회분 6,250원 × 40회, 지금은 12/24 14:05(KST)
+const NOW = Date.UTC(2026, 11, 24, 5, 5);
+const NINE = Date.UTC(2026, 11, 24);
+const P = { budgetKrw: 250000, splits: 40, takePct: 5, maDays: 20 };
+const sigOf = (on) => ({ on, since: NINE - 86400000, day: NINE - 86400000, ma: 100000000, close: on ? 98000000 : 103000000, maDays: 20 });
+const posOf = (rounds, avgPrice = 100000000) => ({ market: 'KRW-BTC', qty: (rounds * 6250) / 1.0005 / avgPrice, avgPrice, cost: rounds * 6250, buys: rounds });
+function card({ on = false, price = 103100000, rounds = 0, no = 3, ready = true, signal = sigOf(on), params = P, ...o } = {}) {
+  const position = rounds ? posOf(rounds) : null;
+  const cycle = { ...freshCycle(), no, ...(rounds ? { budget: 250000, unit: 6250, splits: 40 } : {}) };
+  return cardView({ view: cycleView({ signal, ready, price, now: NOW, position, cycle, params }), held: !!position, running: true, ...o });
+}
+
+test('상태표 1 평균 위, 사는 중', () => {
+  const v = card({ rounds: 12 });
+  assert.deepEqual([v.tone, v.sig, v.sub], ['ok', '✓ 20일 평균 위 · +3.1%', ['20일 평균 100,000,000원']]);
+  assert.deepEqual([v.round, v.splits, v.next, v.cycle], [12, 40, '다음 매수 14:15 · 약 6,250원', '3번째 사이클']);
+  assert.deepEqual([v.spent, v.left, v.avgPrice, v.takeLine, v.takeGapText], [75000, 175000, 100000000, 105000000, '+1.8%']);
+  assert.deepEqual([v.alarm, v.notes], [false, []]);
+});
+
+test('상태표 2 이탈 주의', () => {
+  const v = card({ rounds: 12, price: 99000000 });
+  assert.deepEqual([v.tone, v.sig, v.round, v.next, v.alarm], ['warn', '이탈 주의 · 지금 20일 평균 아래예요(오전 9시에 확정)', 12, '평균 위로 올라오면 다시 사요', false]);
+});
+
+test('상태표 3 이탈 신호, 보유: 빨간 테두리·강조, 봇은 팔지 않는다는 안내', () => {
+  const v = card({ on: true, rounds: 12, price: 97100000 });
+  assert.deepEqual([v.tone, v.alarm, v.sig], ['bad', true, '⚠ 이탈 신호 · 12/23 오전 9시부터']);
+  assert.deepEqual(v.sub, ['20일 평균 100,000,000원 (지금 −2.9%)', '봇은 팔지 않아요. 팔려면 [매도]를 누르세요.']);
+  assert.deepEqual([v.round, v.next], [12, '쉬는 중(이탈 신호)']);
+  assert.match(v.aria, /3번째 사이클, ⚠ 이탈 신호.*12\/40회, 쉬는 중/);
+});
+
+test('상태표 4 이탈 신호인데 현재가는 평균 위', () => {
+  const v = card({ on: true, rounds: 12, price: 101000000 });
+  assert.deepEqual([v.tone, v.alarm, v.next], ['bad', true, '쉬는 중(이탈 신호)']);
+  assert.ok(v.sub.includes('오늘 이대로 마감하면 풀려요'));
+  assert.ok(!card({ on: true, rounds: 12, price: 100000000 }).sub.includes('오늘 이대로 마감하면 풀려요'), '평균과 같으면 풀리지 않는다');
+});
+
+test('상태표 5 이탈 신호, 미보유', () => {
+  const v = card({ on: true, price: 97000000 });
+  assert.deepEqual([v.tone, v.alarm, v.sig, v.round, v.splits, v.next], ['wait', false, '이탈 신호 · 기다리는 중', 0, 40, '신호가 풀리면 시작해요']);
+  assert.ok(!v.sub.some((t) => t.includes('[매도]')), '팔 것이 없으면 매도 안내도 없다');
+});
+
+test('상태표 6 다 삼: 신호 줄은 그대로, 더 사지 않는다', () => {
+  for (const [o, sig] of [[{}, /평균 위/], [{ price: 99000000 }, /이탈 주의/], [{ on: true, price: 97000000 }, /⚠ 이탈 신호/]]) {
+    const v = card({ rounds: 40, ...o });
+    assert.deepEqual([v.round, v.splits, v.left, v.next], [40, 40, 0, '익절 대기 · 더 사지 않아요']);
+    assert.match(v.sig, sig);
+  }
+});
+
+test('상태표 7 익절 직후: 0회로 돌아가고 사이클 번호가 늘어난다', () => {
+  const v = card({ no: 4 });
+  assert.deepEqual([v.round, v.splits, v.cycle, v.next], [0, 40, '4번째 사이클', '다음 매수 14:15 · 약 6,250원']);
+  assert.match(v.sig, /20일 평균 위/);
+  assert.deepEqual([v.spent, v.left, v.avgPrice, v.takeLine], [0, 250000, null, null]);
+});
+
+test('상태표 8 손실 한도 닿음: 신호 줄 위에 알리고 회차는 그대로', () => {
+  const v = card({ rounds: 12, halted: true });
+  assert.deepEqual(v.notes, [{ cls: 'bad', text: '손실 한도 도달 · 새 매수 멈춤' }]);
+  assert.deepEqual([v.round, v.next], [12, '쉬는 중(손실 한도)']);
+});
+
+test('상태표 9 정지, 보유: 신호는 계속 보인다', () => {
+  const v = card({ on: true, rounds: 12, price: 97000000, running: false });
+  assert.deepEqual([v.alarm, v.next], [true, '정지 중 · 익절도 하지 않아요']);
+  assert.match(v.sig, /⚠ 이탈 신호/);
+  assert.equal(card({ rounds: 40, running: false }).next, '정지 중 · 익절도 하지 않아요', '다 산 뒤 정지해도 익절 대기라고 하지 않는다');
+  assert.equal(card({ running: false }).next, '정지 중 · ▶를 누르면 시작해요');
+});
+
+test('상태표 10 자료 없음: 확인 중. 확정된 신호는 새 봉을 기다리는 동안에도 남는다', () => {
+  for (const o of [{ ready: false, signal: null }, { ready: false }]) {
+    const v = card({ rounds: 12, ...o });
+    assert.deepEqual([v.tone, v.sig, v.next, v.sub], ['wait', '20일 평균을 확인하는 중', '확인될 때까지 사지 않아요', []]);
+  }
+  assert.match(card({ on: true, ready: false, rounds: 12 }).sig, /⚠ 이탈 신호/);
+  assert.equal(card({ ready: false, signal: null, empty: true }).sig, '봉이 모자라 20일 평균을 낼 수 없어요');
+  assert.match(card({ price: null, rounds: 12 }).sig, /^✓ 20일 평균 위$/, '현재가가 아직 없으면 차이를 적지 않는다');
+});
+
+test('카드: 돈 부족·하루 한도·기록 확인·오류는 신호 줄 위에 한 줄로', () => {
+  const poor = card({ params: { ...P, budgetKrw: 200000 } });
+  assert.deepEqual([poor.notes[0].text, poor.next], ['돈이 모자라요 · 10회로 바꾸거나 쓸 돈을 늘리세요', '쉬는 중(돈 부족)']);
+  assert.equal(card({ rounds: 3, exitOnly: true }).next, '쉬는 중(하루 한도)');
+  assert.equal(card({ rounds: 3, buyBlock: '장부가 다릅니다' }).notes[0].text, '새 매수 멈춤 · 장부가 다릅니다');
+  assert.equal(card({ rounds: 3, running: false, error: '주문 실패' }).notes[0].text, '오류 · 주문 실패');
+});
+
+test('카드: 체결 직후 판단이 옛 회차를 갖고 있어도 지금 보유분으로 다시 세면 맞는다', async () => {
+  const b = bench();
+  await b.m.start('s1');
+  await b.bar();
+  const e = b.e();
+  assert.equal(e.lastResult.indicators.round, 0, '판단은 매수 전 값');
+  const v = cycleView({ signal: e.lastResult.signal, ready: true, price: 100000, now: b.now, position: e.state.position, cycle: e.state.cycle, params: e.params });
+  assert.deepEqual([v.round, Math.round(v.spent), v.cycleNo], [1, 10000, 1]);
+  await b.tick(106000);
+  assert.equal(b.pos(), null);
+  const after = cycleView({ signal: e.lastResult.signal, ready: true, price: 106000, now: b.now, position: e.state.position, cycle: e.state.cycle, params: e.params });
+  assert.deepEqual([after.round, after.cycleNo, after.spent, after.takeLine], [0, 2, 0, null]);
+});
+
+test('kstWhen: 오전·오후·분', () => {
+  assert.equal(kstWhen(Date.UTC(2026, 11, 24)), '12/24 오전 9시');
+  assert.equal(kstWhen(Date.UTC(2026, 11, 24, 3, 15)), '12/24 오후 12:15');
+  assert.equal(kstWhen(Date.UTC(2026, 11, 24, 15)), '12/25 오전 12시');
+});
+
+test('설정 창: 수익 보장 없음과 손실을 막는 장치가 없다는 경고가 접히지 않은 채 보인다', () => {
+  const dlg = html.slice(html.indexOf('<dialog id="slot-dialog"'));
+  const at = dlg.indexOf('id="no-stop-note"');
+  assert.ok(at > 0 && at < dlg.indexOf('<details'));
+  const text = dlg.slice(at, dlg.indexOf('</p>', at));
+  assert.match(text, /수익 보장 없음/);
+  assert.match(text, /직접 팔지 않으면 손실을 막는 장치가 없어요/);
 });

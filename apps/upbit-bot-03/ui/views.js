@@ -204,17 +204,18 @@ export function renderAccount(container, a) {
 }
 
 // 백테스트 결과
-export function renderBacktest(container, r, unitLabel) {
+export function renderBacktest(container, r) {
   clear(container);
   if (!r) return;
   const stat = (label, value, cls) => el('div', { class: 'stat' }, [el('dt', { text: label }), el('dd', { class: cls || '', text: value })]);
   container.append(
-    el('p', { class: 'muted small', text: `${formatKst(r.from, 'datetime')} ~ ${formatKst(r.to, 'datetime')} · ${unitLabel} 봉 ${r.equity.length}개 · 처음 돈 ${fmtKrw(r.initialKrw)}` }),
+    el('p', { class: 'muted small', text: `${formatKst(r.from, 'datetime')} ~ ${formatKst(r.to, 'datetime')} · 15분봉 ${r.equity.length.toLocaleString('ko-KR')}개 · 처음 돈 ${fmtKrw(r.initialKrw)}` }),
     el('dl', { class: 'stats' }, [
       stat('총 수익률', fmtPct(r.totalReturn), trendClass(r.totalReturn)),
       stat('단순 보유', fmtPct(r.buyHoldReturn), trendClass(r.buyHoldReturn)),
-      stat('거래 횟수', `${r.tradeCount}회`),
-      stat('승률', r.winRate == null ? '-' : `${(r.winRate * 100).toFixed(0)}%`),
+      stat('끝난 사이클', `${r.cycles}번`),
+      stat('이탈 신호', `${r.signals}번`),
+      stat('가장 오래 든 기간', r.longestMs ? `${(r.longestMs / 86400000).toFixed(1)}일` : '-'),
       stat('최대 낙폭(MDD)', r.mdd ? `-${(r.mdd * 100).toFixed(2)}%` : '0%'),
       stat('마지막 돈', fmtKrw(r.finalEquity)),
       stat('코인에 묶인 비율', `${(r.exposure * 100).toFixed(0)}%`)
@@ -224,7 +225,7 @@ export function renderBacktest(container, r, unitLabel) {
     container.append(el('p', { class: 'muted small', text: '체결 가정' }), el('ul', { class: 'muted small bt-assumptions' }, r.assumptions.map((t) => el('li', { text: t }))));
   }
   if (!r.trades.length) {
-    container.append(el('p', { class: 'muted', text: '이 기간에는 거래가 없었습니다.' }));
+    container.append(el('p', { class: 'muted', text: '이 기간에는 산 적이 없어요(20일 평균 아래에서는 사지 않음).' }));
     return;
   }
   const tbody = el('tbody');
