@@ -388,7 +388,12 @@ export function createEngineHost({
       getCaps: () => (mode === 'live' ? { maxOrderKrw: serverInfo.maxOrderKrw, maxMarketKrw: serverInfo.maxMarketKrw } : {}),
       commit: () => { if (g === gen) storage.flush(); }
     });
-    manager.addEventListener('log', (ev) => { if (g === gen) addLog(ev.detail); });
+    manager.addEventListener('log', (ev) => {
+      if (g !== gen) return;
+      // 시험 모드(DRY_RUN)의 신호 알림은 보유가 없어도 실제 돈과 헷갈리지 않게 표시한다
+      const dry = mode === 'live' && serverInfo.dryRun && ev.detail.notice;
+      addLog(dry ? { ...ev.detail, dryRun: true } : ev.detail);
+    });
     manager.addEventListener('fill', () => { if (g === gen) refreshLiveBalance(true); });
     manager.addEventListener('halt', (ev) => {
       if (g !== gen) return;

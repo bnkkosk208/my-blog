@@ -161,6 +161,13 @@ export class BotEngine extends EventTarget {
       reinvest: cfg.reinvest === true,
       safety: { ...DEFAULT_SAFETY, ...(cfg.safety || {}) }
     };
+    // 마켓을 바꿨으면 옛 마켓의 평균·신호·봉으로 판단하지 않는다(같은 하루 봉이면 앞 신호를 그대로 쓰기 때문)
+    if (this.state.signal && this.state.signal.market !== cfg.market) {
+      this.state.signal = null;
+      this.lastResult = null;
+      this.days = [];
+      this.bars = [];
+    }
   }
 
   get running() {
@@ -454,6 +461,7 @@ export class BotEngine extends EventTarget {
    */
   applySignal({ signal, indicators: i }) {
     if (!signal || signal === this.state.signal) return;
+    signal = { ...signal, market: this.config.market };
     this.state.signal = signal;
     if (signal.on === signal.notifiedOn || signal.day === signal.notifiedDay) return;
     this.state.signal = { ...signal, notifiedOn: signal.on, notifiedDay: signal.day };

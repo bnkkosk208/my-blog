@@ -42,6 +42,7 @@ export function createStore({ storage, prefix = PREFIX } = {}) {
       if (!backend) return false;
       try {
         backend.setItem(prefix + key, raw);
+        api.available = true; // 자리가 다시 생기면 풀린다
         return true;
       } catch (e) {
         api.available = false;

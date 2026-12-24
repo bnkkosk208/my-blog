@@ -10,8 +10,9 @@ import {
 import { BrokerError, LiveBroker } from '../lib/brokers.js';
 import { canChangeStrategy, defaultSlot, defaultSettings2, normalizeSlot, startLimitError } from '../lib/slots.js';
 import { mergeBuy, TOO_SMALL_MSG } from '../lib/bot.js';
+import { createStore } from '../lib/store.js';
 import { createLedger } from '../server/ledger.js';
-import { raisesLimits } from '../server/engine-host.js';
+import { raisesLimits, createEngineHost } from '../server/engine-host.js';
 import { buildReport } from '../server/report.js';
 import { bench, makeDays, makeBars, settle, HOUR, DAY, BAR, T0 } from './helpers.js';
 
@@ -752,4 +753,54 @@ test('화면·알림이 쓰는 값: 판단 결과의 indicators에 모두 있다
   near(i.takeLine, 99950 * 1.05);
   near(i.maGap, 100000 / i.ma - 1);
   assert.equal(unitKrw(P), 6250);
+});
+
+test('마켓을 바꾸면 같은 날에도 옛 마켓의 평균과 이탈 신호를 쓰지 않는다(다시 켠 뒤 바꿔도)', async () => {
+  const b = bench();
+  b.up = false; // BTC는 이탈 신호
+  await b.m.start('s1');
+  assert.deepEqual([b.e().state.signal.on, b.e().state.signal.market], [true, 'KRW-BTC']);
+  b.m.stop('s1');
+  b.make();
+  b.up = true; // ETH는 평균 위
+  b.prices['KRW-ETH'] = 100000;
+  b.settings.slots[0].market = 'KRW-ETH';
+  b.m.sync(b.settings.slots);
+  assert.equal(b.e().state.signal, null);
+  await b.m.start('s1');
+  await b.bar();
+  assert.deepEqual([b.e().state.signal.on, b.pos()?.market], [false, 'KRW-ETH']);
+  b.m.stop('s1');
+  const kept = b.e().state.signal;
+  b.m.sync(b.settings.slots);
+  assert.equal(b.e().state.signal, kept, '마켓이 그대로면 확정된 신호와 알린 기록을 지우지 않는다');
+});
+
+test('브라우저 실행: 저장소가 꽉 차면 매수 전에 알 수 있고, 다시 저장되면 풀린다', () => {
+  let full = false;
+  const m = new Map();
+  const store = createStore({ storage: { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => { if (full) throw new Error('quota'); m.set(k, v); }, removeItem: (k) => m.delete(k) } });
+  full = true;
+  assert.deepEqual([store.set('bot2:paper', 1), store.available], [false, false]);
+  full = false;
+  assert.deepEqual([store.set('bot2:paper', 2), store.available], [true, true]);
+  const main = fs.readFileSync(new URL('../main.js', import.meta.url), 'utf8');
+  assert.match(main, /new BotManager\(\{[\s\S]{0,900}commit: \(\) => \{/, '브라우저 매니저도 저장 확인을 넘긴다');
+});
+
+test('실거래 시험 모드(DRY_RUN)의 신호 알림은 보유가 없어도 DRY-RUN으로 표시한다', async () => {
+  const sent = [];
+  const host = createEngineHost({
+    file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'upbit-bot-dry-')), 'engine.json'), tickMs: 0, log: () => {},
+    fetchImpl: async () => { throw new Error('시험: 네트워크 없음'); }, ordersFetch: async () => { throw new Error('시험'); },
+    WebSocketImpl: class { constructor() { throw new Error('시험'); } },
+    kakao: { configured: true, send: async (p) => { sent.push(p.text); return { ok: true }; } },
+    serverInfo: { keyConfigured: true, allowedMarkets: ['KRW-BTC', 'KRW-ETH'], dryRun: true }
+  });
+  const settings2 = { ...defaultSettings2(), notify: { on: true } };
+  assert.equal((await host.handle('POST', '/api/engine/import', { mode: 'live', settings2 })).status, 200);
+  host.manager.emit('log', { at: T0, mode: 'live', kind: 'warn', market: 'KRW-BTC', msg: '이탈 신호', notice: 'signal-on', day: T0, close: 1, ma: 2, maDays: 20, held: false, round: 0, splits: 40, dryRun: false });
+  await new Promise((r) => setTimeout(r, 20));
+  host.shutdown();
+  assert.match(sent.find((t) => t.includes('이탈 신호')) || '', /DRY-RUN/);
 });

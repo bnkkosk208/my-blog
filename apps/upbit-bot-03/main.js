@@ -54,6 +54,7 @@ const STATUS_TEXT = { stopped: '정지', waiting: '실행 중 · 대기(미보�
 
 const $ = (id) => document.getElementById(id);
 const store = createStore();
+const storeAtOpen = store.available;
 
 // ---------- 설정(v2: 슬롯 + 계좌) ----------
 // v1 저장값(settings·bot:*)이 있으면 처음 한 번 v2로 옮긴다(옛 키는 남겨 둠)
@@ -1299,6 +1300,11 @@ function makeManager(mode) {
     getPrice: (mk) => app.prices[mk],
     load: () => store.get(botKey(mode)),
     save: (d) => { if (canWrite()) store.set(botKey(mode), d); },
+    // 저장이 안 되면 사지 않는다(다시 열었을 때 두 번 살 수 있음). 저장소를 처음부터 못 쓰는 브라우저의 모의투자만 메모리로 돈다
+    commit: () => {
+      $('storage-chip').hidden = store.available;
+      if (!canWrite() || (!store.available && (mode === 'live' || storeAtOpen))) throw new Error('브라우저 저장소에 쓸 수 없음');
+    },
     getAccountSettings: () => settings.account,
     allowPartial: false, // 결정 M2: 잔고가 설정 금액보다 적으면 사지 않음
     getCaps: () => (mode === 'live' ? serverCaps() : {})
