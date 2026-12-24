@@ -500,7 +500,7 @@ test('CSRF: 원격 POST에 Origin 없음/다른 Origin/전용 헤더 없음/로�
   }
 });
 
-test('원격 차단: 실행 위치 옮기기·직접 주문·주문 취소·주문 가능·미체결·카카오 연결·알림 전송·등록 시작·모두 해제', async () => {
+test('원격 차단: 실행 위치 옮기기·직접 주문·주문 취소·주문 가능·미체결·알림 전송·등록 시작·모두 해제', async () => {
   const t = await boot();
   try {
     await t.importEngine();
@@ -513,8 +513,6 @@ test('원격 차단: 실행 위치 옮기기·직접 주문·주문 취소·주�
       ['GET', '/api/order?uuid=00000000-0000-0000-0000-000000000001'],
       ['GET', '/api/chance?market=KRW-BTC'],
       ['GET', '/api/orders/open?market=KRW-BTC'],
-      ['POST', '/api/notify/kakao/login'],
-      ['POST', '/api/notify/kakao/disconnect'],
       ['POST', '/api/notify/send', { id: 'abc', text: 'hi' }],
       ['POST', '/api/remote/pair/start'],
       ['POST', '/api/remote/devices/revoke-all'],
@@ -525,8 +523,9 @@ test('원격 차단: 실행 위치 옮기기·직접 주문·주문 취소·주�
       assert.equal(r.status, 403, `${m} ${u}: ${r.text}`);
       assert.equal(r.body.code, 'remote_forbidden', `${m} ${u}`);
     }
+    // v0.6 카카오 콜백은 원격에서도 열리지만 1회용 state가 없으면 거절
     const cb = await t.remote('GET', '/kakao/callback?code=a&state=b', undefined, { cookie: p.cookie });
-    assert.equal(cb.status, 403);
+    assert.equal(cb.status, 400);
     assert.equal(t.server.engine.owner, 'server', '옮기기 차단 후에도 서버 실행 유지');
     // 허용(조회): 장부·잔고·알림 상태·알림 테스트
     assert.equal((await t.remote('GET', '/api/positions', undefined, { cookie: p.cookie })).status, 200);

@@ -26,8 +26,9 @@ import { RemoteManager, createEngineApi, REMOTE_HEADERS } from './ui/remote.js';
 import { detectRemote, createRemotePanel, openPairDialog, openAuthDialog, remoteChipText, remoteFetch } from './ui/remote-access.js';
 import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
+import { createKakaoSetup } from './ui/kakao-setup.js';
 
-export const APP_VERSION = '0.5.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '0.6.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -2296,6 +2297,7 @@ function initModeSwitch() {
 }
 
 // ---------- v2.4 카카오톡 매매 알림 ----------
+let kakaoSetup = null;
 const notifyView = { status: null, error: '', msg: '', lastReachable: null, pollTimer: null, pollUntil: 0, busy: false };
 
 function serverHasNotify() {
@@ -2313,7 +2315,7 @@ function notifyStatusLine() {
   if (notifyView.error) return [`⚠ ${notifyView.error}`, 'warn'];
   const st = notifyView.status;
   if (!st) return ['○ 상태 확인 중', 'off'];
-  if (!st.configured) return ['○ .env에 카카오 키가 없어요(server/README ⑪)', 'off'];
+  if (!st.configured) return [st.setup ? '○ 카카오 키 없음 — 아래에 넣어 주세요' : '○ .env에 카카오 키가 없어요(server/README ⑪)', 'off'];
   if (st.needsReconnect) return ['⚠ 카카오 재연결 필요 — [카카오 계정 연결]을 다시 눌러 주세요', 'warn'];
   if (!st.connected) return ['○ 카카오 계정 연결 안 됨', 'off'];
   const last = st.lastSentAt ? ` · 마지막 ${formatKst(Date.parse(st.lastSentAt), 'hm')} 성공` : '';
@@ -2322,7 +2324,7 @@ function notifyStatusLine() {
 }
 
 function renderNotify() {
-  if (!notifier) return;
+  if (!notifier || !kakaoSetup) return;
   const n = settings.notify;
   const avail = notifier.available();
   $('notify-box').dataset.unavailable = String(!avail);
@@ -2330,7 +2332,7 @@ function renderNotify() {
   const st = $('notify-status');
   st.textContent = text;
   st.className = `notify-status ${cls}`;
-  $('notify-hint').textContent = avail ? (app.remoteAccess ? '휴대폰에서는 알림 켜기·테스트만 돼요. 카카오 연결·해제는 PC에서 해 주세요.' : '') : '카톡 알림은 내 PC에서 로컬 서버를 실행하고 http://localhost:8787/ 로 이 앱을 열어야 쓸 수 있어요(설치: server 폴더 README).';
+  $('notify-hint').textContent = avail ? '' : '카톡 알림은 내 PC에서 로컬 서버를 실행하고 http://localhost:8787/ 로 이 앱을 열어야 쓸 수 있어요(설치: server 폴더 README).';
   const ready = avail && serverHasNotify() && !!app.liveToken;
   const connected = ready && !!notifyView.status?.connected;
   const configured = ready && !!notifyView.status?.configured;
@@ -2339,12 +2341,14 @@ function renderNotify() {
   $('notify-on').disabled = !n.on && !connected;
   $('notify-paper').checked = n.paper;
   $('notify-alerts').checked = n.alerts;
+  $('notify-daily').checked = n.daily;
   $('notify-token-row').hidden = !(avail && serverHasNotify() && !app.liveToken) && !notifier.paused;
-  // v2.8 카카오 연결·해제는 PC에서만(휴대폰 원격 화면은 비활성 + 안내)
-  $('notify-connect-btn').disabled = !configured || notifyView.busy || !!app.remoteAccess;
+  kakaoSetup.render({ status: notifyView.status, ready, busy: notifyView.busy });
+  // 원격에서 다른 계정으로 바꾸려면 먼저 연결 해제(PIN)
+  $('notify-connect-btn').disabled = !configured || notifyView.busy || (!!app.remoteAccess && connected);
   $('notify-connect-btn').textContent = notifyView.status?.needsReconnect ? '카카오 다시 연결' : '카카오 계정 연결';
   $('notify-test-btn').disabled = !connected || notifyView.busy;
-  $('notify-disconnect-btn').disabled = !ready || !(notifyView.status?.connected || notifyView.status?.needsReconnect) || notifyView.busy || !!app.remoteAccess;
+  $('notify-disconnect-btn').disabled = !ready || !(notifyView.status?.connected || notifyView.status?.needsReconnect) || notifyView.busy;
   $('notify-msg').textContent = notifyView.msg;
   $('notify-recent').textContent = notifier.recent.length
     ? `최근: ${notifier.recent.slice(0, 3).map((r) => `${formatKst(r.at, 'hm')} ${r.ok ? r.text : `실패(${r.text}${r.retries ? `, 재시도 ${r.retries}회` : ''})`}`).join(' · ')}`
@@ -2432,6 +2436,16 @@ function initNotify() {
   bindCheck('notify-on', 'on');
   bindCheck('notify-paper', 'paper');
   bindCheck('notify-alerts', 'alerts');
+  bindCheck('notify-daily', 'daily');
+  kakaoSetup = createKakaoSetup({
+    $,
+    notifier,
+    confirm: confirmDialog,
+    askPin: ({ title, lines, message }) => openAuthDialog($('auth-dialog'), { title, lines, message, need: { pin: true, phrase: null }, okLabel: '확인', danger: true }),
+    setMsg: (text) => { notifyView.msg = text; renderNotify(); },
+    run: notifyAction,
+    onChanged: refreshNotifyStatus
+  });
   $('notify-token-btn').addEventListener('click', () => notifyAction(async () => {
     const t = $('notify-token').value.trim();
     if (!t) { notifyView.msg = '토큰을 입력하세요'; return; }
@@ -2471,9 +2485,10 @@ function initNotify() {
     await refreshNotifyStatus();
   }));
   $('notify-disconnect-btn').addEventListener('click', () => notifyAction(async () => {
-    const ok = await confirmDialog('카카오 연결 해제', ['이 PC에 저장된 카카오 토큰을 지웁니다. 카카오 쪽 앱 연결까지 끊으려면 카카오톡 설정 > 카카오계정 > 연결된 서비스 관리에서 해제하세요.'], { okLabel: '해제' });
+    const ok = await confirmDialog('카카오 연결 해제', ['서버에 저장된 카카오 토큰을 지웁니다. 카카오 쪽 앱 연결까지 끊으려면 카카오톡 설정 > 카카오계정 > 연결된 서비스 관리에서 해제하세요.'], { okLabel: '해제' });
     if (!ok) return;
-    const r = await notifier.disconnect();
+    const r = app.remoteAccess ? await kakaoSetup.withPin('카카오 연결 해제', (auth) => notifier.disconnect(auth)) : await notifier.disconnect();
+    if (!r) return;
     if (r.ok) {
       settings.notify.on = false;
       saveSettings();

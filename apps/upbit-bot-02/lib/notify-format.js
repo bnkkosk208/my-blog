@@ -146,3 +146,43 @@ export function notifyId(entry) {
   const id = parts.join(':').replace(/[^A-Za-z0-9_.:-]/g, '_');
   return id.length > 100 ? id.slice(0, 100) : id;
 }
+
+/** 하루 요약을 보낼 시각(KST). 하루 봉 판단(9시)이 끝난 뒤, 정오를 넘기면 그날은 보내지 않는다 */
+export const DAILY_FROM_MIN = 9 * 60 + 10;
+export const DAILY_UNTIL_MIN = 12 * 60;
+
+export function dailyWindow(ms) {
+  const d = new Date(ms + 9 * 3600 * 1000);
+  const m = d.getUTCHours() * 60 + d.getUTCMinutes();
+  return m >= DAILY_FROM_MIN && m < DAILY_UNTIL_MIN;
+}
+
+/**
+ * v0.6 아침 요약 문구. report는 server/report.js buildReport 결과
+ * 오늘 9시 뒤의 매매가 있으면 "오늘 매도·매수", 없으면 보유·대기를 적는다. 길면 뒤쪽 종목부터 "외 n종목"으로 줄인다
+ */
+export function formatDailyText(report, { korean = {}, now = Date.now(), max = 190 } = {}) {
+  const day = 86400000;
+  const nineAm = Math.floor(now / day) * day; // KST 09:00 = UTC 00:00
+  const label = modeLabelOf({ mode: report.mode, dryRun: report.dryRun });
+  const rows = report.markets || [];
+  const stopped = rows.filter((r) => !r.running).length;
+  const warn = report.total?.stoppedByMaxLoss
+    ? '⛔ 손실 한도에 닿아 멈췄어요'
+    : !rows.length ? '⚠ 등록한 종목이 없어요' : stopped === rows.length ? '⚠ 봇이 모두 멈춰 있어요' : stopped ? `⚠ ${stopped}종목이 멈춰 있어요` : '';
+  const body = rows.map((r) => {
+    const today = (report.trades || []).filter((t) => t.market === r.market && Date.parse(t.at) >= nineAm);
+    const did = today.some((t) => t.side === 'sell') ? '오늘 매도' : today.some((t) => t.side === 'buy') ? '오늘 매수' : '';
+    const h = r.holding;
+    const state = [r.running ? '' : '⏸정지', did, h ? '보유' : did ? '' : '대기(현금)'].filter(Boolean).join('·');
+    const gain = h ? (r.unrealized == null ? ' 시세 없음' : ` ${pct(h.cost > 0 ? r.unrealized / h.cost : null)}(${signedKrw(r.unrealized)})`) : '';
+    return `${[...(korean[r.market] || coinOf(r.market))].slice(0, 10).join('')} ${state}${gain}`;
+  });
+  const tail = [`실현 손익 ${signedKrw(report.total?.realized || 0)}`, kstStamp(now)];
+  for (let n = body.length; n >= 0; n -= 1) {
+    const more = n < body.length ? [`외 ${body.length - n}종목`] : [];
+    const text = [`${label} ☀ 아침 요약`, ...(warn ? [warn] : []), ...body.slice(0, n), ...more, ...tail].join('\n');
+    if ([...text].length <= max) return text;
+  }
+  return clampText(`${label} ☀ 아침 요약 ${warn}`, max);
+}

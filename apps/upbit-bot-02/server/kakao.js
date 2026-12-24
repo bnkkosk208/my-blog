@@ -64,9 +64,9 @@ export function createKakao({
   timeoutMs = 10000,
   log = () => {}
 }) {
-  const configured = !!(restKey && clientSecret);
+  const configured = () => !!(restKey && clientSecret);
   let token = readToken();
-  let pendingState = null; // { value, exp }
+  let pendingState = null; // { value, exp, redirectUri, linkUrl, channel, deviceId }
   const sent = new Map(); // id → 보낸 시각(중복 방지)
   const daily = { date: kstDateKey(now()), count: 0 };
   let lastSentAt = null;
@@ -124,6 +124,7 @@ export function createKakao({
       refreshToken: prev?.refreshToken || null,
       refreshExpiresAt: prev?.refreshExpiresAt || null,
       scope: d.scope || prev?.scope || '',
+      linkUrl: prev?.linkUrl || null,
       savedAt: t
     };
     if (d.refresh_token) {
@@ -133,35 +134,41 @@ export function createKakao({
     return out;
   }
 
-  function createAuthUrl() {
+  /** v0.6 휴대폰·원격 화면에서 연결하면 그 화면의 주소로 돌아온다(target). 비우면 .env의 PC 주소 */
+  function createAuthUrl(target = {}) {
     const value = crypto.randomBytes(16).toString('base64url');
-    pendingState = { value, exp: now() + STATE_TTL_MS };
-    const q = new URLSearchParams({ client_id: restKey, redirect_uri: redirectUri, response_type: 'code', scope: 'talk_message', state: value });
+    const channel = target.channel || 'local';
+    // PC에서 연결하면 "앱 열기" 주소를 토큰에 적지 않는다: 나중에 .env의 KAKAO_LINK_URL을 바꿔도 따라가게(Review)
+    pendingState = { value, exp: now() + STATE_TTL_MS, redirectUri: target.redirectUri || redirectUri, linkUrl: channel === 'remote' ? target.linkUrl || null : null, channel, deviceId: target.deviceId || '' };
+    const q = new URLSearchParams({ client_id: restKey, redirect_uri: pendingState.redirectUri, response_type: 'code', scope: 'talk_message', state: value });
     return `${KAUTH}/oauth/authorize?${q.toString()}`;
   }
 
-  function takeState(given) {
+  /** 맞으면 1회용 상태를 꺼내 준다. 만료·불일치·다른 채널이면 null */
+  function takeState(given, channel) {
     const p = pendingState;
-    if (!p || typeof given !== 'string' || !given) return false;
+    if (!p || p.channel !== channel || typeof given !== 'string' || !given) return null;
     const a = Buffer.from(given);
     const b = Buffer.from(p.value);
     const same = a.length === b.length && crypto.timingSafeEqual(a, b);
-    if (!same) return false;
+    if (!same) return null;
     pendingState = null; // 1회용
-    return now() <= p.exp;
+    return now() <= p.exp ? p : null;
   }
 
   /** /kakao/callback 처리. 반환 { ok, status, message } — message는 화면에 그대로 보여 줄 짧은 문구(토큰·코드 없음) */
-  async function handleCallback({ code, state, error }) {
-    if (!configured) return { ok: false, status: 400, message: '.env에 카카오 키가 없습니다. server/README의 카카오 알림 안내를 보세요.' };
-    if (!takeState(state)) return { ok: false, status: 400, message: '연결 요청이 만료되었어요. 앱에서 다시 눌러 주세요.' };
+  async function handleCallback({ code, state, error, channel = 'local', deviceOk = () => true }) {
+    if (!configured()) return { ok: false, status: 400, message: '카카오 키가 없어요. 봇 화면의 설정 › 카카오톡 매매 알림에서 먼저 넣어 주세요.' };
+    const pending = takeState(state, channel);
+    // 원격: 그 사이 등록이 해제된 기기가 만든 요청은 받지 않는다(Review)
+    if (!pending || (channel === 'remote' && !deviceOk(pending.deviceId))) return { ok: false, status: 400, message: '연결 요청이 만료되었어요. 앱에서 다시 눌러 주세요.' };
     if (error) {
       return { ok: false, status: 400, message: error === 'access_denied' ? '카카오 동의를 취소했습니다. 알림을 쓰려면 앱에서 다시 연결하세요.' : '카카오 로그인에 실패했습니다. 앱에서 다시 시도하세요.' };
     }
     if (typeof code !== 'string' || !code || code.length > 512) return { ok: false, status: 400, message: '인가 코드가 없습니다. 앱에서 다시 시도하세요.' };
     const g = gen;
     const r = await post(`${KAUTH}/oauth/token`, {
-      grant_type: 'authorization_code', client_id: restKey, client_secret: clientSecret, redirect_uri: redirectUri, code
+      grant_type: 'authorization_code', client_id: restKey, client_secret: clientSecret, redirect_uri: pending.redirectUri, code
     });
     if (g !== gen) return { ok: false, status: 409, message: '연결하는 동안 카카오 연결이 초기화됐어요. 앱에서 다시 연결하세요.' };
     if (r.net) return { ok: false, status: 502, message: '카카오 서버에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.' };
@@ -170,7 +177,7 @@ export function createKakao({
       log(`카카오 토큰 받기 실패: HTTP ${r.status}${kc}`);
       return { ok: false, status: 400, message: `카카오 토큰을 받지 못했습니다${kc}. 리다이렉트 URI·클라이언트 시크릿을 확인하세요.` };
     }
-    writeToken(fromTokenResponse(r.data));
+    writeToken({ ...fromTokenResponse(r.data), linkUrl: pending.linkUrl });
     lastError = null;
     log('카카오 계정 연결 완료');
     return { ok: true, status: 200, message: '카카오 연결 완료. 이 창을 닫고 앱으로 돌아가세요.' };
@@ -201,7 +208,7 @@ export function createKakao({
     const template = {
       object_type: 'text',
       text,
-      link: { web_url: linkUrl, mobile_web_url: linkUrl },
+      link: { web_url: token.linkUrl || linkUrl, mobile_web_url: token.linkUrl || linkUrl },
       button_title: '앱 열기'
     };
     return post(`${KAPI}${MEMO_PATH}`, { template_object: JSON.stringify(template) }, { Authorization: `Bearer ${token.accessToken}` });
@@ -222,7 +229,7 @@ export function createKakao({
   }
 
   async function deliver(text) {
-    if (!configured) return err('not_configured', '.env에 카카오 키가 없습니다');
+    if (!configured()) return err('not_configured', '카카오 키가 없습니다');
     if (!token) return err('not_connected', '카카오 계정이 연결되지 않았습니다');
     if (token.needsReconnect) return err('reconnect', '카카오 재연결이 필요합니다');
     if (!(token.accessExpiresAt - REFRESH_MARGIN_MS > now())) {
@@ -293,7 +300,7 @@ export function createKakao({
     const refreshExpiresAt = token?.refreshExpiresAt || null;
     const days = refreshExpiresAt ? Math.floor((refreshExpiresAt - now()) / 86400000) : null;
     return {
-      configured,
+      configured: configured(),
       connected,
       needsReconnect: !!token?.needsReconnect,
       refreshExpiresAt: refreshExpiresAt ? new Date(refreshExpiresAt).toISOString() : null,
@@ -316,12 +323,20 @@ export function createKakao({
     lastSentAt = null;
   }
 
+  /** v0.6 화면에서 키를 바꾸거나 지울 때(빈 값). 옛 앱의 토큰은 새 키로 쓸 수 없어 연결을 끊는다 */
+  function setKeys(nextRest, nextSecret) {
+    disconnect();
+    restKey = nextRest;
+    clientSecret = nextSecret;
+  }
+
   function disconnect() {
     gen += 1;
+    pendingState = null;
     try { fs.rmSync(tokenFile, { force: true }); } catch (e) { /* 무시 */ }
     token = null;
     lastError = null;
   }
 
-  return { configured, createAuthUrl, handleCallback, send, sendTest, status, disconnect, reset, get tokenFile() { return tokenFile; } };
+  return { get configured() { return configured(); }, setKeys, createAuthUrl, handleCallback, send, sendTest, status, disconnect, reset, get tokenFile() { return tokenFile; } };
 }

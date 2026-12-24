@@ -15,7 +15,8 @@ import {
   SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser, slotsForMode, canChangeStrategy,
   startLimitError
 } from '../lib/slots.js';
-import { kstStamp, clampText } from '../lib/notify-format.js';
+import { kstStamp, clampText, formatDailyText, dailyWindow } from '../lib/notify-format.js';
+import { kstDateKey } from '../lib/candles.js';
 import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
 import { createFileStorage } from './file-storage.js';
 import { writeFreshEngine } from './account-switch.js';
@@ -27,6 +28,7 @@ export const CONFIRM_PHRASE = '실거래 시작';
 export const LIQUIDATE_PHRASE = '전량 매도';
 export const RESET_PHRASE = '모의 계좌 초기화';
 export const META_KEY = 'engine';
+export const DAILY_KEY = 'notify-daily'; // 마지막으로 아침 요약을 보낸 날(서버를 다시 켜도 하루 한 번)
 export const MAX_LOGS = 500;
 export const PAPER_INITIAL = PAPER_INITIAL_KRW; // v2.7: 10억 원
 const MARKET_RE = /^KRW-[A-Z0-9]{1,15}$/;
@@ -174,6 +176,8 @@ export function createEngineHost({
   // v2.17 계정 바꾸기: locked면 조작을 받지 않고, gen이 바뀌면 그 전에 시작한 작업은 저장·로그·알림을 하지 못한다
   let locked = false;
   let gen = 0;
+  let dailyBusy = false;
+  let dailyNextAt = 0;
   let reportTriedAt = 0;
 
   function loadSettings() {
@@ -311,6 +315,29 @@ export function createEngineHost({
     }
   }
 
+  /** v0.6 아침 요약 카톡: 하루 봉 판단 뒤 하루 한 번. 못 보내면 10분 뒤 다시(정오까지) */
+  function dailyNotifyIfDue() {
+    const t = now();
+    const s = notifySettings();
+    if (locked || dailyBusy || t < dailyNextAt || !s.on || !s.daily || !dailyWindow(t)) return;
+    if (meta.mode === 'paper' && !s.paper) return;
+    if (!kakao?.configured || (kakao.status && !kakao.status().connected)) return;
+    const day = kstDateKey(t);
+    if (store.get(DAILY_KEY) === day) return;
+    const g = gen;
+    dailyBusy = true;
+    dailyNextAt = t + 10 * 60 * 1000;
+    Promise.resolve()
+      .then(() => kakao.send({ id: `daily:${meta.mode}:${day}`, text: formatDailyText(currentReport(), { korean, now: t }) }))
+      .then((out) => {
+        if (g !== gen) return;
+        if (out?.ok) store.set(DAILY_KEY, day);
+        else warnOnce(out || { code: 'fail' });
+      })
+      .catch(() => {})
+      .finally(() => { dailyBusy = false; });
+  }
+
   function currentReport() {
     return buildReport({
       mode: manager.mode, version, dryRun: serverInfo.dryRun, now: now(), slots: settings.slots, states: manager.states(), prices,
@@ -325,6 +352,7 @@ export function createEngineHost({
       reportIfDue();
       loadMarkets();
       refreshLiveBalance();
+      dailyNotifyIfDue(); // 맨 끝: 여기서 예외가 나도 위의 일은 이미 끝났다(Review)
     } catch (e) {
       // 다음 주기에
     }
@@ -672,6 +700,8 @@ export function createEngineHost({
     for (const n of next.slots) {
       if (raw.slots.find((s) => s?.id === n.id)?.reinvest === undefined) n.reinvest = settings.slots.find((s) => s.id === n.id)?.reinvest === true;
     }
+    // v0.6: 아침 요약을 모르는 예전 화면이 저장해도 꺼 둔 값이 다시 켜지지 않게 한다(Review)
+    if (isObj(next.notify) && next.notify.daily === undefined) next.notify.daily = notifySettings().daily;
     // v2.12 모드별 목록: 화면이 옛 모드 목록을 보내면 거부하고, 다른 모드 목록(parked)은 서버 값을 그대로 둔다
     if (raw.slotsMode && settings.slotsMode && raw.slotsMode !== settings.slotsMode) return bad(409, 'mode_changed', '모드가 바뀌어 종목 목록이 달라졌어요. 화면을 새로고침한 뒤 다시 해 주세요');
     if (settings.slotsMode) next.slotsMode = settings.slotsMode;
