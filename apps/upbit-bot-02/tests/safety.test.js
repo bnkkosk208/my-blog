@@ -94,7 +94,7 @@ async function rig({ strategy = 'hybrid', ...o } = {}) {
   let b = null;
   const s = await serve({ env: { MAX_ORDER_KRW: '100000' }, ...o, now: () => b?.now ?? Date.now() });
   const broker = new LiveBroker({ baseUrl: s.base, getToken: () => TOKEN, pollMs: 1, pollMax: 5, botId: 'upbitbot02' });
-  b = bench({ strategy, mode: 'live', broker, saved: o.saved || null, params: { budgetKrw: 100000 }, account: { dailyMaxOrders: 1000 }, slots: [{ ...defaultSlot('s1'), safety: { maxOrderPaper: 0, maxOrderLive: 100000 } }] });
+  b = bench({ strategy, mode: 'live', broker, saved: o.saved || null, params: { budgetKrw: 100000, ...(o.params || {}) }, reinvest: !!o.reinvest, getCaps: () => ({ maxOrderKrw: Number(o.env?.MAX_ORDER_KRW || 100000), maxMarketKrw: Number(o.env?.MAX_MARKET_KRW || 100000) }), account: { dailyMaxOrders: 1000 }, slots: [{ ...defaultSlot('s1'), safety: { maxOrderPaper: 0, maxOrderLive: 100000 } }] });
   const idle = async () => {
     for (let i = 0, calm = 0; i < 400 && calm < 4; i++) {
       await sleep(2);
@@ -266,6 +266,46 @@ for (const strategy of ['hybrid', 'trend', 'pullback']) {
         assert.ok((r.b.pos()?.cost || 0) <= 100000 + 1);
       }
       assert.ok(r.up.orders.length > (strategy === 'trend' ? 8 : 25), `주문 ${r.up.orders.length}건`);
+    } finally { await r.s.close(); }
+  });
+}
+
+for (const strategy of ['hybrid', 'trend', 'pullback']) {
+  test(`${strategy} · 번 돈 다시 투자: 고장과 다시 켜기가 섞여도 센 손익 = 업비트에서 실제로 늘고 준 돈, 서버 한도에 걸리는 주문은 보내지 않는다`, async () => {
+    const env = { MAX_ORDER_KRW: strategy === 'hybrid' ? '43000' : '61000', MAX_MARKET_KRW: '62000' };
+    const r = await rig({ strategy, reinvest: true, params: { budgetKrw: 50000, splits: 1 }, env });
+    let seed = 11;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    let flat = 0;
+    let most = 0;
+    let least = Infinity;
+    try {
+      await r.start();
+      let price = 1e5;
+      for (let i = 0; i < 150; i++) {
+        price = Math.round(price * (1 + (rnd() - (i < 60 ? 0.6 : 0.4)) * 0.05));
+        const x = rnd();
+        r.up.plans = x < 0.12 ? [{ part: 0.5 }] : x < 0.18 ? [{ status: 400 }] : x < 0.24 ? [{ lost: true }] : x < 0.3 ? [{ gone: true }] : [];
+        if (rnd() < (r.b.up ? 0.1 : 0.5)) r.b.up = !r.b.up;
+        await r.step(price, rnd() < 0.2 ? DAY : HOUR);
+        r.up.plans = [];
+        if (rnd() < 0.1) { r.b.m.flush(); r.b.make(); r.b.now += 31000; await r.start(); }
+        if (!r.b.e().running) { r.b.now += 31000; await r.start(); }
+        if (r.b.e().state.pendingOrder) { await r.step(price); await r.step(price); }
+        await r.same(`${i}번째`);
+        const st = r.b.e().state;
+        assert.ok(Math.abs(st.reinvest.gain - st.realizedPnl) < 1e-3, `${i}번째 ${st.reinvest.gain} = ${st.realizedPnl}`);
+        most = Math.max(most, r.b.e().params.budgetKrw);
+        least = Math.min(least, r.b.e().params.budgetKrw);
+        assert.ok((r.b.pos()?.cost || 0) <= 62001);
+        if (!r.b.pos()) {
+          flat += 1;
+          assert.ok(Math.abs(r.up.krw - 1e6 - st.reinvest.gain) < 20, `${i}번째 업비트 ${r.up.krw - 1e6} = 기록 ${st.reinvest.gain}`);
+        }
+      }
+      assert.ok(flat > 5);
+      assert.ok(most > 50000 && least < 50000, `쓸 돈 ${least}~${most}`);
+      assert.deepEqual(r.b.logs.filter((l) => /초과|한도 .*넘/.test(l.msg)).map((l) => l.msg), []);
     } finally { await r.s.close(); }
   });
 }

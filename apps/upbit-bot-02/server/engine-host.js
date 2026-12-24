@@ -68,6 +68,7 @@ export function raisesLimits(prev, next) {
     const p = (prev.slots || []).find((s) => s.id === n.id);
     if (!p) continue;
     if (cap(n.safety?.maxOrderLive) > cap(p.safety?.maxOrderLive)) return true;
+    if (n.reinvest && !p.reinvest) return true; // 쓸 돈이 저절로 늘 수 있다
     const pp = p.params?.[p.strategyId] || {};
     const np = n.params?.[n.strategyId] || {};
     if (Number(np.budgetKrw) > Number(pp.budgetKrw)) return true;
@@ -101,7 +102,7 @@ export function remoteGate(ctx, body, { pin = false, phrase = null } = {}) {
 }
 
 /** 실행 중 슬롯 비교용(이 값이 바뀌면 실행 중 설정 변경) */
-const slotSig = (s) => JSON.stringify({ market: s.market, strategyId: s.strategyId, params: s.params, safety: s.safety });
+const slotSig = (s) => JSON.stringify({ market: s.market, strategyId: s.strategyId, params: s.params, safety: s.safety, reinvest: !!s.reinvest });
 
 /**
  * @param {object} o
@@ -356,6 +357,7 @@ export function createEngineHost({
       save: (d) => { if (g === gen) store.set(botKey(mode), d); },
       getAccountSettings: () => settings.account,
       allowPartial: false,
+      getCaps: () => (mode === 'live' ? { maxOrderKrw: serverInfo.maxOrderKrw, maxMarketKrw: serverInfo.maxMarketKrw } : {}),
       commit: () => { if (g === gen) storage.flush(); }
     });
     manager.addEventListener('log', (ev) => { if (g === gen) addLog(ev.detail); });
@@ -666,6 +668,10 @@ export function createEngineHost({
     if (se) return se;
     const next = normalizeSettings2(raw);
     if (!next || !next.slots.length) return bad(400, 'validation_error', '설정 형식 오류');
+    // v0.5: 예전 화면(번 돈 다시 투자를 모르는 탭)이 저장해도 켜 둔 값이 꺼지지 않게 한다
+    for (const n of next.slots) {
+      if (raw.slots.find((s) => s?.id === n.id)?.reinvest === undefined) n.reinvest = settings.slots.find((s) => s.id === n.id)?.reinvest === true;
+    }
     // v2.12 모드별 목록: 화면이 옛 모드 목록을 보내면 거부하고, 다른 모드 목록(parked)은 서버 값을 그대로 둔다
     if (raw.slotsMode && settings.slotsMode && raw.slotsMode !== settings.slotsMode) return bad(409, 'mode_changed', '모드가 바뀌어 종목 목록이 달라졌어요. 화면을 새로고침한 뒤 다시 해 주세요');
     if (settings.slotsMode) next.slotsMode = settings.slotsMode;

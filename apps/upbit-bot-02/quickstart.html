@@ -121,8 +121,8 @@
 <pre>UPBIT_ACCESS_KEY=발급받은 액세스키
 UPBIT_SECRET_KEY=발급받은 시크릿키
 DRY_RUN=true          ← 처음엔 시험 모드
-MAX_ORDER_KRW=40000   ← 1회 최대 4만 원
-MAX_MARKET_KRW=50000  ← 종목당 총 5만 원
+MAX_ORDER_KRW=70000   ← 1회 최대 7만 원
+MAX_MARKET_KRW=100000 ← 종목당 총 10만 원
 DAILY_MAX_ORDERS=10   ← 하루 매수 10회
 ALLOWED_MARKETS=KRW-BTC,KRW-ETH</pre>
         <p>업비트 키 두 줄은 <code>.env</code>에 직접 넣어도 되고, 서버를 켠 뒤 화면의 <strong>설정 › 업비트 키</strong>에 붙여 넣어도 돼요(업비트 확인 후 저장, 서버 재시작 불필요). 나중에 다른 업비트 계정으로 바꾸려면 같은 곳의 <strong>[다른 계정으로 새로 시작]</strong>을 쓰세요. 지금까지의 기록을 모두 지우고 새 계정으로 시작해요.</p>
@@ -144,6 +144,7 @@ ALLOWED_MARKETS=KRW-BTC,KRW-ETH</pre>
         <ol>
           <li>검은 창을 닫아요. <code>.env</code>에서 <code>DRY_RUN=false</code>로 바꾸고 다시 실행해요. 위쪽 띠가 <strong>빨간색</strong>이 되면 실주문 모드예요.</li>
           <li>종목 설정에서 <strong>이 종목에 쓸 돈</strong>을 정해요. 기본 전략(추세 + 단타)은 이 돈의 70%를 한 번에 사고, 나머지 30%로 단타를 해요(기본 1번에 사요). 기본 50,000원이면 한 번에 약 35,000원을 사므로 <code>.env</code>의 <code>MAX_ORDER_KRW</code>와 종목 설정의 1회 최대 주문금액(실거래)이 35,000원 이상이어야 해요. 더 작으면 시작이 막히고 고칠 값을 알려 줘요.</li>
+          <li><strong>번 돈도 다시 투자</strong>를 켜면(새 종목은 켜져 있어요) 번 만큼 쓸 돈이 늘고, 잃은 만큼 줄어요. 늘어나도 위의 1회 최대와 종목당 한도까지만 써요.</li>
           <li>종목 보드에서 카드를 눌러 종목을 고른 뒤 <strong>▶ 이 종목 시작</strong>이나 카드의 ▶(여러 종목이면 <strong>전체 시작</strong>)을 눌러요. 체결은 로그 탭과 업비트 앱에서 확인해요.</li>
           <li>바로 정리하려면 <strong>“보유분 시장가 매도”</strong>를 눌러요.</li>
         </ol>
@@ -195,7 +196,7 @@ ALLOWED_MARKETS=KRW-BTC,KRW-ETH</pre>
     <footer>
       탭을 닫아도 계속 돌리려면 앱의 설정 &gt; 실행 위치에서 "서버에서 실행으로 옮기기"를 누르세요. 자동 실행·절전 끄기 방법은 <code>server/README.md</code>의 ⑫에 있어요.<br>
       카톡 매매 알림(선택, "나와의 채팅"으로 옴·푸시 알림 없음) 설정은 <code>server/README.md</code>의 ⑪을 보세요.<br>
-      자세한 설치 안내는 <code>server/README.md</code>, 면책 고지 전문은 <code>DISCLAIMER.md</code>에 있어요. 앱 버전 v0.4.0 기준.
+      자세한 설치 안내는 <code>server/README.md</code>, 면책 고지 전문은 <code>DISCLAIMER.md</code>에 있어요. 앱 버전 v0.5.0 기준.
     </footer>
   </div>
 </body>

@@ -39,12 +39,13 @@ export function makeHours(now, { n = 60, range = 500, price = 100000 } = {}) {
  * ctx.dayAt을 주면 일봉이 그때까지만 온다(새 일봉이 늦는 상황)
  * ctx.up·ctx.range·ctx.now·ctx.prices를 바꾸고 tick()으로 한 번 판단시킨다
  */
-export function bench({ strategy = 'pullback', slots, params = {}, account = {}, saved = null, broker = null, krw = 1000000, mode = 'paper', commit, now = T0 } = {}) {
+export function bench({ strategy = 'pullback', slots, params = {}, account = {}, saved = null, broker = null, krw = 1000000, mode = 'paper', commit, now = T0, reinvest = false, getCaps } = {}) {
   const ctx = { now, up: true, range: 500, prices: {}, logs: [], halts: [], saved, fail: null, requests: 0, units: new Set() };
   ctx.settings = defaultSettings2();
   ctx.settings.slots = slots || [defaultSlot('s1', 'KRW-BTC')];
   for (const s of ctx.settings.slots) {
     s.strategyId = strategy;
+    s.reinvest = reinvest; // 다른 시험은 쓸 돈이 고정이라고 본다
     Object.assign(s.params[strategy], strategy !== 'trend' ? { gapMult: 2 } : {}, strategy === 'hybrid' ? { splits: 3, budgetKrw: 100000 } : {}, params);
     // 시험은 추세 몫 70,000원 기준(기본값이 바뀌어도 그대로)
     if (strategy === 'hybrid') s.safety.maxOrderLive = Math.max(s.safety.maxOrderLive, 70000);
@@ -54,7 +55,7 @@ export function bench({ strategy = 'pullback', slots, params = {}, account = {},
   ctx.broker = broker || new PaperBroker({ getPrice: (m) => ctx.prices[m], initialKrw: krw, now: () => ctx.now, load: () => ctx.paper || null, save: (a) => { ctx.paper = structuredClone(a); } });
   ctx.make = () => {
     const m = new BotManager({
-      mode, broker: ctx.broker, now: () => ctx.now, saveDebounceMs: 0, commit,
+      mode, broker: ctx.broker, now: () => ctx.now, saveDebounceMs: 0, commit, getCaps,
       getCandles: async (unit) => {
         ctx.requests += 1;
         ctx.units.add(unit);
