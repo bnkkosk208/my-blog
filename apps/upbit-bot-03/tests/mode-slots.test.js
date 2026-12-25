@@ -25,14 +25,14 @@ test('예전 공용 목록: 처음 부르면 지금 모드 목록으로 표시�
   assert.deepEqual(slotsForMode(s, 'paper'), { changed: false });
 });
 
-test('실거래로 처음 가면 기본 종목 ETH(새 ID), 모의로 돌아오면 원래 목록 그대로', () => {
+test('실거래로 처음 가면 기본 종목 BTC·ETH(새 ID), 모의로 돌아오면 원래 목록 그대로', () => {
   const s = paperList();
   slotsForMode(s, 'paper');
   const ids = s.slots.map((x) => x.id);
   s.selectedSlotId = ids[1];
   slotsForMode(s, 'live');
   assert.equal(s.slotsMode, 'live');
-  assert.deepEqual(s.slots.map((x) => [x.market, x.strategyId]), [['KRW-ETH', 'infinite']]);
+  assert.deepEqual(s.slots.map((x) => [x.market, x.strategyId]), [['KRW-BTC', 'infinite'], ['KRW-ETH', 'infinite']]);
   assert.ok(s.slots.every((x) => !ids.includes(x.id)));
   assert.equal(s.selectedSlotId, s.slots[0].id);
   addSlot(s, { market: 'KRW-SOL', max: 10 });

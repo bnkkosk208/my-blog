@@ -22,7 +22,7 @@ const D = 24 * H;
 const T0 = Date.UTC(2026, 10, 9); // KST 09:00
 
 // 한도 넉넉히(금액 계산만 보는 시험이라)
-const INF = { budgetKrw: 1000000, splits: 10, takePct: 5, maDays: 20 };
+const INF = { budgetKrw: 1000000, splits: 10, takePct: 5, maDays: 20, trailPct: 5 };
 
 // 모의 매니저 픽스처(multi.test.js와 같은 구성). broker.buys로 실제 매수 주문 수를 센다
 function fixture({ krw = 1000000, coins = {}, account = {}, prevClose = 100000000, load = null, mode = 'paper', broker } = {}) {
@@ -42,7 +42,7 @@ function fixture({ krw = 1000000, coins = {}, account = {}, prevClose = 10000000
   let saved = load;
   const logs = [];
   const manager = new BotManager({
-    mode, broker: b, getCandles: async (unit) => (unit === 'days' ? makeDays(now, { price: prevClose }) : makeBars(now, { price: prices[market] })), getPrice: (m) => prices[m], now: () => now,
+    mode, broker: b, getCandles: async (unit) => (unit === 'days' ? makeDays(now, { price: prevClose }) : makeBars(now, { price: prices[market], rise: true })), getPrice: (m) => prices[m], now: () => now,
     load: () => saved, save: (d) => { saved = d; }, getAccountSettings: () => settings.account, saveDebounceMs: 0
   });
   manager.addEventListener('log', (e) => logs.push(e.detail));
@@ -213,7 +213,10 @@ test('6.1-7 잔고 부족·1회 최대 초과·최소 금액 미달은 주문 0�
   assert.match(b.error, /1회 최대 주문금액 50,000원 초과/);
   const c = await g.manager.manualBuy('s1', { krw: 4999 });
   assert.equal(c.ok, false);
-  assert.match(c.error, /최소 주문금액/);
+  assert.match(c.error, /6,000원 이상/, '처음 살 때는 팔 때의 최소 주문까지 본다');
+  assert.equal((await g.manager.manualBuy('s1', { krw: 5990 })).ok, false);
+  g.e().state.position = { ...POS0 };
+  assert.match((await g.manager.manualBuy('s1', { krw: 4999, expectAdd: true })).error, /최소 주문금액/);
   assert.equal(f.orders.buy + g.orders.buy, 0);
   assert.ok(!g.manager.limits.halted);
 });
@@ -231,21 +234,24 @@ test('6.1-7 checkManualBuy·defaultBuyKrw·buyPreview(대화상자 순수 함수
   const params = { budgetKrw: 60000, splits: 3, takePct: 5 };
   assert.match(checkManualBuy({ ...o, krw: 19991, params, position: { cost: 40000 } })[0], /종목 한도 60,000원 초과\(남은 금액 19,990원\)/);
   assert.deepEqual(checkManualBuy({ ...o, krw: 19990, params, position: { cost: 40000 } }), []);
-  // 기본 금액 = 1회분(수수료 포함 20,000원). 1회 최대·남은 한도로 자른다
-  assert.equal(defaultBuyKrw({ params }), 19990);
+  // 기본 금액 = 쓸 돈 전부(수수료 포함). 1회 최대·남은 한도로 자른다
+  assert.equal(defaultBuyKrw({ params }), 59970, '쓸 돈 전부');
   assert.equal(defaultBuyKrw({ params, maxOrderKrw: 15000 }), 15000);
-  assert.equal(defaultBuyKrw({ params, position: { cost: 50000 } }), 9995);
+  assert.equal(defaultBuyKrw({ params, position: { cost: 50000 }, rule: 'double' }), 9995);
   assert.equal(defaultBuyKrw({ params: { budgetKrw: NaN, splits: 3 } }), 0);
   assert.equal(minPositive(0, 50000, 30000), 30000);
   assert.equal(minPositive(0, 0), 0);
   assert.equal(parseKrw('100,000'), 100000);
-  const pv = buyPreview({ krw: 100000, price: 80000000, feeRate: 0.0005, position: POS0, params: INF });
+  const pv = buyPreview({ krw: 100000, price: 80000000, feeRate: 0.0005, position: POS0, rule: '', params: INF });
   assert.equal(pv.qty, 0.00125);
   assert.equal(pv.fee, 50);
   assert.equal(pv.total, 100050);
   assert.equal(pv.after.qty, 0.00225);
   assert.equal(pv.after.buys, 2);
   assert.deepEqual(pv.lines.map((l) => [l.label, Math.round(l.price)]), [['익절가', Math.round((190000 / 0.00225) * 1.05)]]);
+  // 새 규칙 보유분은 고점에서 5% 아래. 고점보다 싸게 더 사도 고점은 내려가지 않는다
+  const nw = (high) => buyPreview({ krw: 100000, price: 80000000, feeRate: 0.0005, position: POS0, cycle: { rule: 'breakout', high, boughtAt: 1 }, rule: 'breakout', params: INF }).lines.map((l) => [l.label, Math.round(l.price)]);
+  assert.deepEqual(nw(120000000), [['매도선', 114000000]]);
 });
 
 // ---------- 8. 추가 매수 대기 중 매도 ----------

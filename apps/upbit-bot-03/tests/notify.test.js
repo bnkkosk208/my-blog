@@ -373,7 +373,7 @@ test('서버: /health features, /api/notify/* 로컬 토큰 없으면 401, 업�
   try {
     const h = await s.call('GET', '/health', undefined, null);
     assert.deepEqual(h.body.features, ['notify', 'engine', 'remote', 'keys', 'account-switch', 'kakao-setup']);
-    assert.equal(h.body.version, '0.5.1');
+    assert.equal(h.body.version, '0.6.0');
     assert.equal(h.body.keyConfigured, false);
     assert.equal((await s.call('GET', '/api/notify/status', undefined, null)).status, 401);
     assert.equal((await s.call('POST', '/api/notify/send', { id: 'x', text: 'y' }, 'bad')).status, 401);
@@ -647,8 +647,8 @@ test('알림 문구: 이탈 매도·실패, 신호 해제, 익절, 시간 손절
   assert.notEqual(id({}), id({ day: DAY24 + 86400000 }));
 });
 
-test('알림 흐름: 매수에는 카톡 0건, 쓸 돈 소진·이탈 매도·해제·익절 각 1건. 신호 중 다시 켜도 겹치지 않는다', async () => {
-  const b = bench({ params: { budgetKrw: 250000, splits: 40 } });
+test('알림 흐름(옛 물타기 보유분): 매수에는 카톡 0건, 쓸 돈 소진·이탈 매도·해제·익절 각 1건. 신호 중 다시 켜도 겹치지 않는다', async () => {
+  const b = bench({ old: true, params: { budgetKrw: 250000, splits: 40 } });
   const sent = () => b.logs.map((l) => notifyPlan(l, ON)).filter(Boolean).map((p) => p.id.split(':')[3]);
   await b.m.start('s1');
   await b.buy(4);
@@ -664,11 +664,36 @@ test('알림 흐름: 매수에는 카톡 0건, 쓸 돈 소진·이탈 매도·�
   }
   assert.deepEqual(sent(), ['splits-done', 'exit']);
   await b.nextDay(true);
+  await b.buy();
   assert.ok(b.pos(), '풀리면 새 사이클');
   await b.tick(106000);
   assert.deepEqual(sent(), ['splits-done', 'exit', 'signal-off', 'take-profit']);
   assert.equal((await b.e().sellPosition()).ok, false);
-  await b.bar();
+  await b.buy();
   await b.e().sellPosition();
   assert.equal(sent().at(-1), 'sell', '직접 판 것은 체결 내역을 보낸다');
+});
+
+test('알림 흐름(신고가 돌파): 산 것·고점 대비 매도·신호 해제 각 1건. 이탈 신호가 떠도 매도 알림이 없다', async () => {
+  const b = bench();
+  const sent = () => b.logs.map((l) => notifyPlan(l, ON)).filter(Boolean).map((p) => p.id.split(':')[3]);
+  await b.m.start('s1');
+  await b.bar(3);
+  assert.deepEqual(sent(), ['buy']);
+  await b.nextDay(false);
+  await b.bar(2);
+  assert.deepEqual([sent(), !!b.pos()], [['buy'], true]);
+  await b.tick(95000);
+  assert.deepEqual([sent(), b.pos()], [['buy', 'trail'], null]);
+  b.prices['KRW-BTC'] = 100000;
+  await b.nextDay(true);
+  assert.deepEqual(sent(), ['buy', 'trail', 'signal-off', 'buy']);
+});
+
+test('알림 문구(신고가 돌파): 고점 대비 매도·실패, 신호 해제', () => {
+  const nw = { rule: 'breakout', trailPct: 5, high: 65000000 };
+  assert.equal(textOf({ ...nw, notice: 'trail', pnl: -8120.4, pnlPct: -0.0541 }), '[모의] 고점 대비 매도 · 비트코인(BTC)\n−8,120원(−5.4%) · 3번째 사이클 끝\n고점 65,000,000원에서 5% 내려와 모두 팔았어요\n24시간 최고가를 넘으면 다시 사요\n12/24 09:00:06 KST');
+  assert.match(textOf({ ...nw, notice: 'trail-fail' }), /⚠ 고점 대비 매도 실패[\s\S]*다시 시도하고 있어요/);
+  assert.match(textOf({ ...nw, notice: 'signal-off' }), /보유 중 · 손익 −3\.1%\n고점에서 5% 내려오면 팔아요/);
+  assert.equal(notifyPlan(noticeEntry({ ...nw, kind: 'sell', notice: undefined, trail: true, part: false }), ON), null, '다 판 체결은 고점 대비 매도 알림 하나로');
 });

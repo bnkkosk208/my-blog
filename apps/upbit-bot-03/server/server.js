@@ -14,7 +14,7 @@ import { SWITCH_PHRASE, PENDING_RECENT_MS, hashAccessKey, newEpoch, dataFiles, c
 import { marketAllowed, allowedMarketsLabel, ALL_MARKETS } from '../lib/slots.js';
 import { createRemoteAuth, hashPin, weakPin, PIN_RE, deviceCookie, clearDeviceCookie, cleanDeviceName } from './devices.js';
 
-export const VERSION = '0.5.1';
+export const VERSION = '0.6.0';
 // /health로 01호와 구분한다
 export const APP_ID = 'upbit-bot-03';
 // v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속) · v2.8 remote: 휴대폰·외부에서 접속(Tailscale serve)

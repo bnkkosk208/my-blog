@@ -1,5 +1,5 @@
 // 종목 슬롯: 기본값·검증·추가/삭제/복사. DOM 없는 순수 모듈
-import { STRATEGIES, DEFAULT_STRATEGY, validateParams, orderCapError, reinvestedParams, reinvestGain, freshCycle, totalPlan, totalParams, MIN_MAX_ORDER_KRW, CYCLE_RULE, BUDGET_MODES } from './strategies.js';
+import { STRATEGIES, DEFAULT_STRATEGY, validateParams, orderCapError, reinvestedParams, reinvestGain, freshCycle, totalPlan, totalParams, minBudgetKrw, ruleOf, CYCLE_RULE, DOUBLE_RULE, OLD_PARAM_RANGE, BUDGET_MODES } from './strategies.js';
 import { MIN_ORDER_KRW } from './market-rules.js';
 import { coinOf } from './brokers.js';
 
@@ -32,10 +32,10 @@ export const DEFAULT_MARKETS = ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW
 export const NEW_USER_DAILY_MAX = 400;
 export const DAILY_MAX_LIMIT = 500;
 // 처음 켰을 때(모드마다) 있는 종목
-export const START_MARKETS = ['KRW-ETH'];
+export const START_MARKETS = ['KRW-BTC', 'KRW-ETH'];
 // 모의·백테스트의 체결 차이(%)
 export const DEFAULT_SLIPPAGE_PCT = 0.05;
-// 전체 손실 한도: 실현+평가 손실이 전체 투자 한도의 이 비율에 닿으면 새 매수만 멈춘다(익절·이탈 매도·시간 손절은 계속)
+// 전체 손실 한도: 실현+평가 손실이 전체 투자 한도의 이 비율에 닿으면 새 매수만 멈춘다(매도는 계속)
 export const DEFAULT_MAX_LOSS_PCT = 20;
 export const MAX_LOSS_RANGE = { min: 1, max: 50 };
 const MARKET_RE = /^KRW-[A-Z0-9]{1,15}$/;
@@ -56,21 +56,21 @@ export function defaultParams() {
   return Object.fromEntries(Object.values(STRATEGIES).map((s) => [s.id, { ...s.defaults }]));
 }
 
-/** 새 종목의 1회 최대: 기본 쓸 돈 50만 원에서 가장 큰 매수(45%, 225,000원) */
+/** 새 종목의 1회 최대: 기본 쓸 돈 50만 원을 한 번에 살 수 있게 */
 export function defaultSafety() {
-  return { maxOrderPaper: 0, maxOrderLive: 225000 };
+  return { maxOrderPaper: 0, maxOrderLive: 500000 };
 }
-/** v0.4.1까지의 기본값. 그때 저장된 설정을 이어받을 때만 쓴다 */
-const OLD_TAKE_PCT = 5;
+/** 저장된 설정에 1회 최대가 없을 때 쓰는 그 버전의 기본값(v0.4.1까지, v0.5). 새 기본값으로 몰래 올리지 않는다 */
 const OLD_MAX_ORDER_LIVE = 70000;
+const DOUBLE_MAX_ORDER_LIVE = 225000;
 
-/** 추가 매수 간격을 모르는 v0.4.1까지의 설정인지 */
-export const isOldParams = (params) => !!params && params.dropPct === undefined;
-/** 옛 설정이면 간격 2%를 넣고 옛 기본 익절 5%를 1.5%로 바꾼다. 다른 값은 그대로 둔다(한 번 저장되면 다시 바꾸지 않는다) */
-function upgradeParams(sid, params) {
-  const d = STRATEGIES[sid].defaults;
-  if (!isOldParams(params)) return params || {};
-  return { ...params, dropPct: d.dropPct, ...(params.takePct === OLD_TAKE_PCT ? { takePct: d.takePct } : {}) };
+/** 고점 대비 매도(%)를 모르는 v0.5까지의 설정인지 */
+export const isOldParams = (params) => !!params && params.trailPct === undefined;
+/** 옛 규칙 보유분이 쓰는 값: 화면에 없어 고칠 수 없으므로 잘못된 값이면 기본값으로 바꾼다(그대로 두면 팔지 못한다) */
+function keepOldParams(params, defaults) {
+  const out = {};
+  for (const [k, [min, max]] of Object.entries(OLD_PARAM_RANGE)) out[k] = typeof params[k] === 'number' && params[k] >= min && params[k] <= max ? params[k] : defaults[k];
+  return out;
 }
 
 /** 쓸 돈 방식. 정하지 않았으면 실거래는 총자산으로 자동, 모의는 정한 돈 */
@@ -103,13 +103,17 @@ export function defaultSettings2({ dailyMaxOrders = NEW_USER_DAILY_MAX } = {}) {
 export function normalizeSlot(raw = {}, mode = null) {
   const d = defaultSlot(raw.id || 's1', raw.market || 'KRW-BTC');
   const pick = (from, keys) => Object.fromEntries(keys.filter((k) => from?.[k] !== undefined).map((k) => [k, from[k]]));
-  const old = isOldParams(raw.params?.[DEFAULT_STRATEGY]);
+  const saved = raw.params?.[DEFAULT_STRATEGY];
+  const oldMax = !isOldParams(saved) ? null : saved.dropPct === undefined ? OLD_MAX_ORDER_LIVE : DOUBLE_MAX_ORDER_LIVE;
   return {
     id: String(raw.id || d.id),
     market: typeof raw.market === 'string' ? raw.market : d.market,
     strategyId: raw.strategyId == null ? DEFAULT_STRATEGY : String(raw.strategyId),
-    params: Object.fromEntries(Object.entries(d.params).map(([sid, p]) => [sid, { ...p, ...pick(upgradeParams(sid, raw.params?.[sid]), Object.keys(p)) }])),
-    safety: { ...d.safety, ...(old ? { maxOrderLive: OLD_MAX_ORDER_LIVE } : {}), ...pick(raw.safety, Object.keys(d.safety)) },
+    params: Object.fromEntries(Object.entries(d.params).map(([sid, p]) => {
+      const merged = { ...p, ...pick(raw.params?.[sid], Object.keys(p)) };
+      return [sid, { ...merged, ...keepOldParams(merged, p) }];
+    })),
+    safety: { ...d.safety, ...(oldMax ? { maxOrderLive: oldMax } : {}), ...pick(raw.safety, Object.keys(d.safety)) },
     // v0.5 번 돈 다시 투자: 값이 없는 예전 설정은 끈 채로 둔다
     reinvest: raw.reinvest === true,
     ...(mode || BUDGET_MODES.includes(raw.budgetMode) ? { budgetMode: budgetModeOf(raw, mode) } : {})
@@ -228,7 +232,7 @@ export function validateSlot(slot, allSlots = [], mode = 'paper') {
 /**
  * 시작하기 전에 막아야 하는 한도 문제. 없으면 ''
  * 실거래는 서버(.env) 한도보다 크면 그대로 두었을 때 매수마다 거부되므로 먼저 알린다
- * 보유 중이면 막지 않는다: 시작하지 못하면 익절도 손절도 못 한다. 다음 매수가 한도보다 크면 봇이 사지 않고 카드에 알린다
+ * 보유 중이면 막지 않는다: 시작하지 못하면 팔지도 못한다
  * @param {{mode:'paper'|'live', maxOrderKrw?:number, maxMarketKrw?:number, held?:boolean}} o maxOrderKrw·maxMarketKrw: 서버 한도
  */
 export function startLimitError(slot, { mode, maxOrderKrw = 0, maxMarketKrw = 0, held = false }) {
@@ -238,9 +242,10 @@ export function startLimitError(slot, { mode, maxOrderKrw = 0, maxMarketKrw = 0,
   const w = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
   const own = live ? slot.safety.maxOrderLive : slot.safety.maxOrderPaper;
   if (budgetModeOf(slot, mode) === 'total') {
-    // 한도에 걸리면 쓸 돈을 줄이므로 막지 않는다. 가장 작게 나눠도 넘는 한도만 막는다
-    const small = [own, live ? maxOrderKrw : 0].find((x) => x > 0 && x < MIN_MAX_ORDER_KRW);
-    return small ? `1회 최대 주문금액 ${w(small)}이 너무 작습니다. 업비트 최소 주문 때문에 ${w(MIN_MAX_ORDER_KRW)} 이상이어야 합니다` : '';
+    // 한도에 걸리면 쓸 돈을 줄이므로 막지 않는다. 최소 금액도 못 사는 한도만 막는다
+    const min = minBudgetKrw(p);
+    const small = [own, live ? maxOrderKrw : 0].find((x) => x > 0 && x < min);
+    return small ? `1회 최대 주문금액 ${w(small)}이 너무 작습니다. 업비트 최소 주문 때문에 ${w(min)} 이상이어야 합니다` : '';
   }
   const err = orderCapError(p, own, `1회 최대 주문금액(${live ? '실거래' : '모의'})`);
   if (err || !live) return err;
@@ -352,10 +357,12 @@ export function canChangeStrategy(slot, strategyId, states = {}) {
   return { ok: true };
 }
 
-/** 다른 슬롯 설정 복사: 전략·파라미터·안전장치(마켓 제외) */
+/** 다른 슬롯 설정 복사: 전략·파라미터·안전장치(마켓 제외). 옛 규칙 보유분이 쓰는 값은 산 때 그대로 둔다 */
 export function copySlotSettings(from, to) {
+  const keep = Object.fromEntries(Object.keys(OLD_PARAM_RANGE).map((k) => [k, to.params?.[from.strategyId]?.[k]]).filter(([, v]) => v !== undefined));
   to.strategyId = from.strategyId;
   to.params = structuredClone(from.params);
+  Object.assign(to.params[from.strategyId], keep);
   to.safety = structuredClone(from.safety);
   to.reinvest = from.reinvest === true;
   if (from.budgetMode) to.budgetMode = from.budgetMode;
@@ -404,7 +411,7 @@ export function slotPlan(slot, { mode, slots = [slot], states = {}, balance = nu
   const others = slots.filter((s) => s.id !== slot.id);
   const fixed = others.filter((s) => budgetModeOf(s, mode) !== 'total');
   const fixedKrw = fixed.reduce((a, s) => a + Math.max(0, Number(activeParams(s, states[s.id], { mode, maxOrderKrw, maxMarketKrw }).budgetKrw) || 0), 0);
-  return totalPlan({ total, count: others.length - fixed.length + 1, fixedKrw, freeKrw: freeKrw(slot, { mode, others, states, balance, maxOrderKrw, maxMarketKrw }), splits: slot.params[slot.strategyId].splits, ...slotCaps(slot, { mode, maxOrderKrw, maxMarketKrw }), feeRate });
+  return totalPlan({ total, count: others.length - fixed.length + 1, fixedKrw, freeKrw: freeKrw(slot, { mode, others, states, balance, maxOrderKrw, maxMarketKrw }), trailPct: slot.params[slot.strategyId].trailPct, ...slotCaps(slot, { mode, maxOrderKrw, maxMarketKrw }), feeRate });
 }
 
 /**
@@ -420,7 +427,7 @@ function freeKrw(slot, { mode, others, states, balance, ...caps }) {
     const c = st?.cycle;
     const total = budgetModeOf(s, mode) === 'total';
     if (pos) {
-      const more = c?.rule === CYCLE_RULE && !(c.fullAt > 0) ? Math.max(0, c.budget - pos.cost) : 0; // 옛 규칙이거나 다 샀으면 더 사지 않는다
+      const more = c?.rule === DOUBLE_RULE && !(c.fullAt > 0) ? Math.max(0, c.budget - pos.cost) : 0; // 2배 물타기로 산 보유분만 더 산다
       free -= more + (pos.dryRun ? pos.cost : 0);
     } else if (total) idle += 1;
     else free -= Math.max(0, Number(activeParams(s, st, { mode, ...caps }).budgetKrw) || 0);
@@ -429,14 +436,14 @@ function freeKrw(slot, { mode, others, states, balance, ...caps }) {
 }
 
 /**
- * 지금 실제로 쓰는 매개변수(화면·요약용, 엔진과 같은 계산): 보유 중이면 사이클에 고정된 돈과 첫 매수 크기,
+ * 지금 실제로 쓰는 매개변수(화면·요약용, 엔진과 같은 계산): 보유 중이면 사이클에 고정된 돈,
  * 비어 있으면 다음 사이클에 쓸 돈(총자산으로 자동이면 예상, 직접 정하기에 번 돈 다시 투자를 켰으면 그동안의 손익을 더함)
  * @param {{mode:'paper'|'live', maxOrderKrw?:number, maxMarketKrw?:number, feeRate?:number}} o 총자산으로 자동이면 slotPlan의 slots·states·balance·prices도 준다
  */
 export function activeParams(slot, state, o = {}) {
   const p = slot.params[slot.strategyId];
   const total = budgetModeOf(slot, o.mode) === 'total';
-  if (state?.position && state.cycle?.unit > 0) return { ...p, budgetKrw: state.cycle.budget, splits: state.cycle.splits, ...(total ? { budgetMode: 'total' } : {}) };
+  if (state?.position && state.cycle?.unit > 0) return { ...p, budgetKrw: state.cycle.budget, ...(ruleOf(state.position, state.cycle) === CYCLE_RULE ? {} : { splits: state.cycle.splits }), ...(total ? { budgetMode: 'total' } : {}) };
   if (total) return state?.position ? { ...p, budgetMode: 'total' } : totalParams(p, slotPlan(slot, o));
   if (!slot.reinvest) return p;
   return reinvestedParams(p, reinvestGain(state?.reinvest, slot.market, p), slotCaps(slot, o), o.feeRate);

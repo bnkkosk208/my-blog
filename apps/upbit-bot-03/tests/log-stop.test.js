@@ -22,12 +22,12 @@ function fixture({ broker } = {}) {
   const acc = { krw: 1000000, coins: { BTC: { qty: 0.001, avgPrice: 100000000 }, ETH: { qty: 0.001, avgPrice: 100000000 } }, initialKrw: 1000000, createdAt: T0 };
   const b = broker ? broker(acc, prices, () => now) : new PaperBroker({ load: () => acc, getPrice: (m) => prices[m], now: () => now });
   const settings = defaultSettings2();
-  settings.slots = markets.map((m, i) => ({ ...defaultSlot(`s${i + 1}`, m), params: { infinite: { budgetKrw: 1000500, splits: 10, takePct: 5, maDays: 20 } } }));
+  settings.slots = markets.map((m, i) => ({ ...defaultSlot(`s${i + 1}`, m), params: { infinite: { budgetKrw: 1000500, splits: 10, takePct: 5, maDays: 20, trailPct: 5 } } }));
   let saved = null;
   const days = { up: true };
   const logs = [];
   const manager = new BotManager({
-    mode: 'paper', broker: b, getCandles: async (unit) => (unit === 'days' ? makeDays(now, { price: prevClose, up: days.up }) : makeBars(now, { price: prevClose })), getPrice: (m) => prices[m], now: () => now,
+    mode: 'paper', broker: b, getCandles: async (unit) => (unit === 'days' ? makeDays(now, { price: prevClose, up: days.up }) : makeBars(now, { price: prevClose, rise: true })), getPrice: (m) => prices[m], now: () => now,
     load: () => saved, save: (d) => { saved = d; }, getAccountSettings: () => settings.account, saveDebounceMs: 0
   });
   manager.addEventListener('log', (e) => logs.push(e.detail));
@@ -50,10 +50,11 @@ async function holdingBoth(fx) {
 
 const stopLogs = (fx, id) => fx.logs.filter((l) => l.msg === STOP_MSG && (!id || l.slotId === id));
 
-test('익절 뒤 계속 대기: 전량 매도 → 실행 유지·정지 로그 없음·wasRunning 유지, 다음 15분봉에 새 사이클, 다른 종목은 그대로', async () => {
+test('고점 대비 매도 뒤 계속 대기: 전량 매도 → 실행 유지·정지 로그 없음·wasRunning 유지, 다음 15분봉에 새 사이클, 다른 종목은 그대로', async () => {
   const fx = fixture();
   await holdingBoth(fx);
-  fx.prices['KRW-BTC'] = 105000000; // 평균 매입가 +5%
+  Object.assign(fx.e('s1').state.cycle, { rule: 'breakout', high: 100000000 });
+  fx.prices['KRW-BTC'] = 95000000; // 고점 −5%
   await fx.e('s1').evaluate('price');
   assert.equal(fx.e('s1').state.position, null);
   assert.equal(fx.e('s1').running, true);
@@ -145,11 +146,11 @@ test('전 종목 청산 → 전 슬롯 정지·wasRunning 비움', async () => {
   assert.deepEqual(fx.saved.wasRunning, []);
 });
 
-test('시작 로그는 문장: 봇 시작 · 2배 물타기 · 한도 · 첫 매수 · 간격 · 익절 · 평균', async () => {
+test('시작 로그는 문장: 봇 시작 · 신고가 돌파 · 한도 · 고점 대비', async () => {
   const fx = fixture();
   await fx.manager.startAll(['s1']);
   const start = fx.logs.find((l) => l.msg.startsWith('봇 시작'));
-  assert.equal(start.msg, '봇 시작 · 2배 물타기 · 한도 1,000,500원 · 첫 매수 1/10 · 간격 2% · 익절 5% · 평균 20일');
+  assert.equal(start.msg, '봇 시작 · 신고가 돌파 · 한도 1,000,500원 · 고점 대비 5%');
   assert.equal(paramsText({ budgetKrw: 60000, takePct: 6.5 }), '한도 60,000원 · 익절 6.5%');
   assert.equal(paramsText({}), '');
 });

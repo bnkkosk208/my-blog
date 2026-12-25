@@ -632,7 +632,7 @@ export class BotManager extends EventTarget {
     return true;
   }
 
-  /** 실현+평가 손실이 전체 투자 한도의 maxLossPct에 닿으면 새 매수만 멈추고 알린다. 익절·이탈 매도·시간 손절은 계속한다 */
+  /** 실현+평가 손실이 전체 투자 한도의 maxLossPct에 닿으면 새 매수만 멈추고 알린다. 매도는 계속한다 */
   checkGuard() {
     const v = this.lossView();
     const perf = this.data.account.perf;
@@ -642,7 +642,7 @@ export class BotManager extends EventTarget {
     if (this.guard.tripped || !this.runningCount || !v.known || !(v.limit > 0) || v.pnl > -v.limit) return;
     const reason = `전체 손실 한도 −${v.pct}%(${Math.round(v.pnl).toLocaleString('ko-KR')}원)`;
     this.guard.tripped = { at: this.now(), reason };
-    this.log('warn', `${reason} 도달 — 새 매수를 멈췄습니다. 익절·이탈 매도·시간 손절은 계속합니다. 다시 사려면 직접 해제하세요`);
+    this.log('warn', `${reason} 도달 — 새 매수를 멈췄습니다. 매도는 계속합니다. 다시 사려면 직접 해제하세요`);
     this.flush();
     try {
       this.commitFn(); // 바로 꺼져도 한도에 닿았다는 기록이 남게

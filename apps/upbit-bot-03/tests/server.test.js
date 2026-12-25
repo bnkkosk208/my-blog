@@ -228,7 +228,7 @@ test('Review v0.3.0: 허용 마켓 기본값은 KRW-ETH, 허용에서 뺀 마켓
   }
 });
 
-test('v0.5.1 허용 마켓 *: 원화 마켓은 모두 받고 다른 마켓과 형식이 틀린 값은 막는다. 한도는 그대로 지킨다', async () => {
+test('v0.6.0 허용 마켓 *: 원화 마켓은 모두 받고 다른 마켓과 형식이 틀린 값은 막는다. 한도는 그대로 지킨다', async () => {
   for (const v of ['*', ' all ', 'KRW-ETH,*']) assert.deepEqual(loadConfig({ ALLOWED_MARKETS: v }).allowedMarkets, ['*']);
   assert.deepEqual(loadConfig({ ALLOWED_MARKETS: '' }).allowedMarkets, ['KRW-ETH'], '비어 있으면 넓히지 않는다');
   assert.equal(marketAllowed(['*'], 'KRW-SOL'), true);

@@ -25,8 +25,8 @@ test('보유 없으면 전부 지우고 기본 종목 하나를 새로 만든다
   assert.deepEqual(r.removed, before);
   assert.deepEqual(r.kept, []);
   assert.ok(r.fresh);
-  assert.deepEqual(s.slots.map((x) => x.market), ['KRW-ETH']);
-  assert.ok(!before.includes(s.slots[0].id), '새 ID');
+  assert.deepEqual(s.slots.map((x) => x.market), ['KRW-BTC']);
+  assert.ok(s.slots.every((x) => !before.includes(x.id)), '새 ID');
   assert.equal(s.selectedSlotId, s.slots[0].id);
 });
 

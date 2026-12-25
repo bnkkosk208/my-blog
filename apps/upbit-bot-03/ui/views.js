@@ -213,10 +213,11 @@ export function renderBacktest(container, r) {
     el('dl', { class: 'stats' }, [
       stat('총 수익률', fmtPct(r.totalReturn), trendClass(r.totalReturn)),
       stat('단순 보유', fmtPct(r.buyHoldReturn), trendClass(r.buyHoldReturn)),
-      stat('끝난 사이클', `${r.cycles}번`),
-      stat('익절', `${r.cycles - r.cuts - r.exits}번`),
-      stat('시간 손절', `${r.cuts}번`),
-      stat('이탈 매도', `${r.exits}번`),
+      stat('끝난 매매', `${r.cycles}번`),
+      stat('승률', r.winRate == null ? '-' : `${(r.winRate * 100).toFixed(0)}%`),
+      stat('평균 이익', r.avgWin == null ? '-' : fmtPct(r.avgWin), 'up'),
+      stat('평균 손실', r.avgLoss == null ? '-' : fmtPct(r.avgLoss), 'down'),
+      stat('손익비', r.payoff == null ? '-' : `${r.payoff.toFixed(2)}`),
       stat('가장 오래 든 기간', r.longestMs ? `${(r.longestMs / 86400000).toFixed(1)}일` : '-'),
       stat('최대 낙폭(MDD)', r.mdd ? `-${(r.mdd * 100).toFixed(2)}%` : '0%'),
       stat('마지막 돈', fmtKrw(r.finalEquity)),
@@ -227,19 +228,19 @@ export function renderBacktest(container, r) {
     container.append(el('p', { class: 'muted small', text: '체결 가정' }), el('ul', { class: 'muted small bt-assumptions' }, r.assumptions.map((t) => el('li', { text: t }))));
   }
   if (!r.trades.length) {
-    container.append(el('p', { class: 'muted', text: '이 기간에는 산 적이 없어요(20일 평균 아래에서는 사지 않음).' }));
+    container.append(el('p', { class: 'muted', text: '이 기간에는 산 적이 없어요(20일 평균 위에서 24시간 최고가를 넘을 때만 삼).' }));
     return;
   }
   const tbody = el('tbody');
   for (const t of r.trades) {
     tbody.append(el('tr', {}, [
-      el('td', { 'data-label': '첫 매수', text: `${formatKst(t.entryT, 'datetime')} · ${fmtPrice(t.entryPrice)}${t.buys > 1 ? ` · ${t.buys}번 삼` : ''}` }),
-      el('td', { 'data-label': '마지막 매도', text: t.open ? `보유 중 · 종가 ${fmtPrice(t.exitPrice)}` : `${formatKst(t.exitT, 'datetime')} · ${fmtPrice(t.exitPrice)}` }),
-      el('td', { 'data-label': '손익', class: `num ${trendClass(t.pnl)}`, text: `${fmtSignedKrw(t.pnl)} (${fmtPct(t.pnlPct)})${t.kind === 'cut' ? ' · 시간 손절' : t.kind === 'exit' ? ' · 이탈 매도' : ''}` })
+      el('td', { 'data-label': '매수', text: `${formatKst(t.entryT, 'datetime')} · ${fmtPrice(t.entryPrice)}` }),
+      el('td', { 'data-label': '매도', text: t.open ? `보유 중 · 종가 ${fmtPrice(t.exitPrice)}` : `${formatKst(t.exitT, 'datetime')} · ${fmtPrice(t.exitPrice)}` }),
+      el('td', { 'data-label': '손익', class: `num ${trendClass(t.pnl)}`, text: `${fmtSignedKrw(t.pnl)} (${fmtPct(t.pnlPct)})` })
     ]));
   }
   container.append(el('div', { class: 'table-wrap' }, el('table', { class: 'table cards' }, [
-    el('thead', {}, el('tr', {}, [el('th', { text: '첫 매수' }), el('th', { text: '마지막 매도' }), el('th', { text: '손익' })])),
+    el('thead', {}, el('tr', {}, [el('th', { text: '매수' }), el('th', { text: '매도' }), el('th', { text: '손익' })])),
     tbody
   ])));
 }
