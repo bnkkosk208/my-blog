@@ -1,7 +1,7 @@
 // 엔트리(v2 · 여러 종목): 상태 초기화, 슬롯·매니저 연결, 이벤트 바인딩
 import { createStore, tokenStore } from './lib/store.js';
 import { createPublicClient, createPriceFeed, normalizeMarkets, ORIGIN_INTERVAL_MS, candleKey } from './lib/upbit-public.js';
-import { STRATEGIES, PARAM_SPECS, TREND_UNIT, BAR_UNIT, STRATEGY_UNITS, strategyUnits, unitOrderKrw, evaluate, cycleView, validateParams, reinvestGain, SIGNAL_BUY_MSG } from './lib/strategies.js';
+import { STRATEGIES, PARAM_SPECS, TREND_UNIT, BAR_UNIT, STRATEGY_UNITS, strategyUnits, unitOrderKrw, evaluate, cycleView, validateParams, reinvestGain, SIGNAL_BUY_MSG, TOTAL_UNKNOWN_MSG, TOTAL_POOR_MSG } from './lib/strategies.js';
 import { runBacktest } from './lib/backtest.js';
 import { CANDLE_UNITS, confirmedOnly, formatKst } from './lib/candles.js';
 import { liveRsi } from './lib/indicators.js';
@@ -12,10 +12,10 @@ import { createCandleCache } from './lib/candle-cache.js';
 import {
   MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, maxSlotsFor, canReturnToBrowser, startLimitError, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
   addSlot, removeSlot, removeAllSlots, slotsForMode, canChangeMarket, canChangeStrategy, copySlotSettings, freshAccountState, normalizeSettings2, defaultSettings2,
-  activeParams
+  activeParams, slotPlan, totalAssets, budgetModeOf
 } from './lib/slots.js';
 import * as V from './ui/views.js';
-import { tradePoints, nearestPoint, prevDayClose, signalText, cardView, rsiView, startSellWarning, pctCommaError } from './ui/points.js';
+import { totalText, tradePoints, nearestPoint, prevDayClose, signalText, cardView, rsiView, startSellWarning, pctCommaError } from './ui/points.js';
 import { openBuyDialog, refreshBuyDialog, isBuyDialogOpen, defaultBuyKrw, budgetLeft, minPositive } from './ui/manual-buy.js';
 import { renderBoard, renderAccountSummary, holdingView, cardActionsView, acctDiffView, barRunView } from './ui/slots.js';
 import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote, initSheetKeyboard, alignMarketSearch } from './ui/slot-dialog.js';
@@ -28,7 +28,7 @@ import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 import { createKakaoSetup } from './ui/kakao-setup.js';
 
-export const APP_VERSION = '0.3.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '0.4.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -180,10 +180,15 @@ function serverCaps() {
 /** 지금 쓰는 매개변수(번 돈 다시 투자 포함) */
 function slotParams(slot, mode = app.mode) {
   const e = mode === app.mode ? engineOf(slot.id) : null;
-  return activeParams(slot, e?.state, { mode, ...serverCaps(), feeRate: e?.feeRate });
+  return activeParams(slot, e?.state, { ...moneyInput(slot), mode });
 }
+/** 총자산 계산에 넣는 값(엔진과 같은 함수를 쓴다). 잔고는 마지막에 받은 것이라 화면의 금액은 예상이다 */
+function moneyInput(slot) {
+  return { mode: app.mode, slots: settings.slots, states: manager?.states() || {}, balance: manager?.balance || null, prices: app.prices, ...serverCaps(), feeRate: engineOf(slot.id)?.feeRate };
+}
+const isTotal = (slot) => budgetModeOf(slot, app.mode) === 'total';
 function slotValid(slot) {
-  return validateSlot(slot, settings.slots).length === 0;
+  return validateSlot(slot, settings.slots, app.mode).length === 0;
 }
 
 // ---------- 공통 UI ----------
@@ -485,7 +490,7 @@ function previewResult(slot) {
   const sid = slot.strategyId;
   const p = slotParams(slot);
   const bars = slotBars(slot);
-  if (!validateParams(sid, slot.params[sid]).ok || !bars.loaded) return null;
+  if (!validateParams(sid, slot.params[sid], budgetModeOf(slot, app.mode)).ok || !bars.loaded) return null;
   const st = engineOf(slot.id)?.state;
   return evaluate(sid, { days: bars.days, bars: bars.bars, price: app.prices[slot.market], now: Date.now(), position: st?.position || null, cycle: st?.cycle || null, signal: st?.signal || null, params: p });
 }
@@ -501,7 +506,7 @@ function slotView(slot) {
   const e = engineOf(slot.id);
   const st = e?.state;
   const r = slotResult(slot);
-  const valid = validateParams(slot.strategyId, slot.params[slot.strategyId]).ok;
+  const valid = validateParams(slot.strategyId, slot.params[slot.strategyId], budgetModeOf(slot, app.mode)).ok;
   return cycleView({
     // 실행 중이면 엔진 상태가 가장 새 값이다(판 뒤·매도 실패 표시 포함)
     signal: (e?.running && st?.signal) || r?.signal || st?.signal || null,
@@ -569,7 +574,7 @@ function renderIndicators() {
   const pos = e?.state.position || null;
   const parts = [];
   if (i.ma > 0) parts.push(`${signalText(i, { maDays: slot.params[slot.strategyId].maDays, held: !!pos, running: !!e?.running })} (평균 ${V.fmtPrice(i.ma)} · 어제 종가 ${V.fmtPrice(i.dayClose)})`);
-  parts.push(`${i.cycleNo}번째 사이클 ${i.round}/${i.splits}회 · 쓴 돈 ${V.fmtKrw(i.spent)} · 남은 돈 ${V.fmtKrw(i.left)}`);
+  parts.push(`${i.cycleNo}번째 사이클 ${i.round}/${i.splits}회 · 쓴 돈 ${V.fmtKrw(i.spent)} · 남은 돈 ${i.unknown ? '확인 중' : `${i.auto ? '예상 ' : ''}${V.fmtKrw(Math.round(i.left))}`}`);
   if (pos) parts.push(`평균 매입가 ${V.fmtPrice(i.avgPrice)} · 익절가 ${V.fmtPrice(i.takeLine)}`);
   parts.push(e?.state.buyBlock || (e?.running ? r.reason : '정지 중'));
   line.textContent = parts.join(' · ');
@@ -878,7 +883,21 @@ function renderParamWarn() {
   const slot = selected();
   const p = slotParams(slot);
   const lines = [];
+  const total = isTotal(slot);
+  for (const [id, on] of [['budget-total', total], ['budget-fixed', !total]]) $(id).setAttribute('aria-pressed', String(on));
+  $('budget-auto').hidden = !total;
+  $('reinvest-row').hidden = $('reinvest-note').hidden = total;
+  if (total) {
+    const t = totalText({ plan: slotPlan(slot, moneyInput(slot)), count: settings.slots.length, held: !!engineOf(slot.id)?.state.position, live: app.mode === 'live' });
+    V.setText($('budget-plan'), t.main);
+    V.setText($('budget-notes'), t.notes.join(' '));
+    const cap = startLimitError(slot, { mode: 'live' });
+    V.setText($('param-warn'), cap ? `⚠ 실거래로 시작할 수 없어요: ${cap}` : '');
+    return;
+  }
   renderReinvest(slot, p);
+  const assets = totalAssets(moneyInput(slot));
+  if (assets != null && slot.params[slot.strategyId].budgetKrw > assets) lines.push(`⚠ ${app.mode === 'live' ? '업비트' : '모의 계좌'} 원화보다 커요(지금 총자산 ${V.fmtKrw(Math.floor(assets))}). 돈이 떨어지면 더 사지 못해요.`);
   if (validateParams(slot.strategyId, slot.params[slot.strategyId]).ok) {
     const unit = unitOrderKrw(p);
     lines.push(`한 번에 약 ${V.fmtKrw(unit)}씩 최대 ${p.splits}번 사요. 도는 사이클의 금액은 그대로 두고, 바꾼 값은 다음 사이클부터 써요.`);
@@ -950,6 +969,7 @@ function renderStrategy() {
   V.clear(box);
   const p = slot.params[sid];
   for (const spec of PARAM_SPECS[sid]) {
+    if (spec.key === 'budgetKrw' && isTotal(slot)) continue; // 총자산으로 자동이면 금액 칸이 없다(정한 돈은 지우지 않는다)
     const id = `param-${spec.key}`;
     const input = V.el('input', { class: 'input', id, inputmode: 'decimal', enterkeyhint: 'done', autocomplete: 'off', value: String(p[spec.key]) });
     input.addEventListener('input', () => {
@@ -994,7 +1014,7 @@ function setErrors(el, errors) {
 
 function validateForm() {
   const slot = selected();
-  const d = validateSlotDetailed(slot, settings.slots);
+  const d = validateSlotDetailed(slot, settings.slots, app.mode);
   // 쉼표를 넣은 % 칸은 '값을 입력하세요' 대신 쉼표 안내
   const comma = pctCommaError(',');
   for (const spec of PARAM_SPECS[slot.strategyId]) {
@@ -1026,6 +1046,15 @@ function initForms() {
   const bindSlotNum = (id, set) => $(id).addEventListener('input', (e) => { set(selected().safety, parseNum(e.target.value)); onSlotEdited(); renderIndicators(); });
   bindSlotNum('max-order-paper', (s, v) => { s.maxOrderPaper = v; });
   bindSlotNum('max-order-live', (s, v) => { s.maxOrderLive = v; });
+  for (const [id, mode] of [['budget-total', 'total'], ['budget-fixed', 'fixed']]) {
+    $(id).addEventListener('click', () => {
+      if (budgetModeOf(selected(), app.mode) === mode) return;
+      selected().budgetMode = mode;
+      renderStrategy();
+      onSlotEdited();
+      renderIndicators();
+    });
+  }
   $('reinvest-on').addEventListener('change', (e) => { selected().reinvest = e.target.checked; onSlotEdited(); });
 
   // 계좌 설정(설정 탭)
@@ -1187,7 +1216,7 @@ function renderServerNotes() {
     : '';
   warn.textContent = s.reachable && s.maxOrderKrw > 0 && slot.safety.maxOrderLive > s.maxOrderKrw
     ? `실거래 1회 최대 주문금액이 서버 한도(${V.fmtKrw(s.maxOrderKrw)})보다 큽니다 — 서버가 주문을 거부합니다`
-    : s.reachable && s.maxMarketKrw > 0 && slot.params[slot.strategyId].budgetKrw > s.maxMarketKrw
+    : !isTotal(slot) && s.reachable && s.maxMarketKrw > 0 && slot.params[slot.strategyId].budgetKrw > s.maxMarketKrw
       ? `이 종목에 쓸 돈이 서버의 종목당 한도(${V.fmtKrw(s.maxMarketKrw)})보다 큽니다 — 실거래로 시작할 수 없어요(.env의 MAX_MARKET_KRW)`
       : '';
   $('server-daily-note').textContent = s.reachable && s.dailyMaxOrders
@@ -1214,6 +1243,8 @@ async function refreshAccount(fetchLive = false) {
     balance = app.liveBalance;
   }
   app.lastBalance = balance;
+  manager.noteBalance?.(balance); // 서버 실행이면 서버가 준 잔고를 쓴다
+  renderParamWarn();
   const sum = manager.summary(app.prices, balance);
   if (!note) {
     if (app.mode === 'live') note = '서버 잔고 기준(총자산은 KRW + 슬롯 종목만 합산). 총매입·총평가는 봇이 산 수량만(매입은 수수료 포함). 봇은 각 슬롯이 산 수량만 매도합니다.';
@@ -1394,6 +1425,11 @@ function renderRestoreBanner() {
 
 function slotSummaryLine(slot) {
   const p = slotParams(slot);
+  if (p.budgetMode === 'total' && !engineOf(slot.id)?.state.position) {
+    const { main, notes } = totalText({ plan: p.plan, count: settings.slots.length, live: app.mode === 'live' });
+    const extra = p.plan ? notes.slice(0, -1) : ['첫 매수를 낼 때 총자산을 다시 확인해요.'];
+    return `${slotName(slot)} ${slot.market} · ${main} · 익절 ${p.takePct}% · ${p.maDays}일 평균. ${extra.join(' ')}`;
+  }
   return `${slotName(slot)} ${slot.market} · 최대 ${V.fmtKrw(p.budgetKrw)}을 ${p.splits}번에 나눠(한 번에 약 ${V.fmtKrw(unitOrderKrw(p))}) · 익절 ${p.takePct}% · ${p.maDays}일 평균`;
 }
 
@@ -1422,7 +1458,7 @@ async function startSlot(id, { onConfirmed = null } = {}) {
   if (!slot || app.starting) return;
   if (!validateForm() && id === selected().id) return;
   if (!slotValid(slot)) {
-    await confirmDialog('종목 시작', ['설정 오류를 먼저 고치세요: ' + validateSlot(slot, settings.slots).join(', ')], { cancel: false });
+    await confirmDialog('종목 시작', ['설정 오류를 먼저 고치세요: ' + validateSlot(slot, settings.slots, app.mode).join(', ')], { cancel: false });
     return;
   }
   if (app.errors.account.length) {
@@ -1651,11 +1687,11 @@ function buyModel(slot, openedWithPos) {
   const price = app.prices[slot.market] || 0;
   const add = !!pos;
   const modeText = live ? (s.dryRun ? '(실거래 · 서버 DRY-RUN)' : '(실거래)') : '(모의)';
-  const limitCheck = e?.running && e.state.exitOnly ? { ok: false, reason: '오늘은 계좌 한도로 새 매수 안 함' } : manager.limits.canBuy({ addTo: add });
+  const limitCheck = view.unknown ? { ok: false, reason: TOTAL_UNKNOWN_MSG } : view.wait === 'poor' && view.auto ? { ok: false, reason: TOTAL_POOR_MSG } : e?.running && e.state.exitOnly ? { ok: false, reason: '오늘은 계좌 한도로 새 매수 안 함' } : manager.limits.canBuy({ addTo: add });
   const daily = `오늘 주문 ${manager.limits.count}/${settings.account.dailyMaxOrders}회(전 종목 합산)`;
-  const limitsText = `이 종목 남은 한도 ${V.fmtKrw(budgetLeft({ params, position: pos, feeRate }))} · 가능 KRW ${Number.isFinite(availableKrw) ? V.fmtKrw(Math.floor(availableKrw)) : '-'} · 1회 최대 ${maxOrderKrw > 0 ? V.fmtKrw(maxOrderKrw) : '제한 없음'} · ${daily}${live && s.reachable && s.dailyMaxOrders ? ` · 서버 하루 매수 최대 ${s.dailyMaxOrders}회` : ''}`;
+  const limitsText = `이 종목 남은 한도 ${view.auto ? '예상 ' : ''}${V.fmtKrw(budgetLeft({ params, position: pos, feeRate }))} · 가능 KRW ${Number.isFinite(availableKrw) ? V.fmtKrw(Math.floor(availableKrw)) : '-'} · 1회 최대 ${maxOrderKrw > 0 ? V.fmtKrw(maxOrderKrw) : '제한 없음'} · ${daily}${live && s.reachable && s.dailyMaxOrders ? ` · 서버 하루 매수 최대 ${s.dailyMaxOrders}회` : ''}`;
   let startAfterBlocked = '';
-  if (!slotValid(slot)) startAfterBlocked = `설정 오류로 봇을 시작할 수 없습니다: ${validateSlot(slot, settings.slots).join(', ')}`;
+  if (!slotValid(slot)) startAfterBlocked = `설정 오류로 봇을 시작할 수 없습니다: ${validateSlot(slot, settings.slots, app.mode).join(', ')}`;
   else if (app.errors.account.length) startAfterBlocked = '설정 탭의 계좌 한도 값 오류로 봇을 시작할 수 없습니다';
   else if (!serverAllows(slot)) startAfterBlocked = '서버 허용 마켓이 아니라 봇을 시작할 수 없습니다';
   const running = !!e?.running;
@@ -1903,7 +1939,10 @@ async function runBt() {
   const slot = selected();
   const p = slot.params[slot.strategyId];
   const err = $('backtest-error');
-  const v = validateParams(slot.strategyId, p);
+  const auto = isTotal(slot);
+  const plan = auto ? slotPlan(slot, moneyInput(slot)) : null;
+  const v = validateParams(slot.strategyId, p, budgetModeOf(slot, app.mode));
+  if (auto && !plan?.ok) { err.textContent = plan ? TOTAL_POOR_MSG : TOTAL_UNKNOWN_MSG; return; }
   if (!slot.market) { err.textContent = '마켓을 먼저 고르세요'; return; }
   if (!v.ok) { err.textContent = v.errors.join(' · '); return; }
   if (!(settings.slippage >= 0 && settings.slippage <= 0.5)) { err.textContent = '체결 차이 설정을 확인하세요'; return; }
@@ -1930,7 +1969,10 @@ async function runBt() {
       bars = [...add, ...bars];
       got += 1;
     }
-    const r = runBacktest(bars, p, { days, reinvest: !!slot.reinvest, feeRate: FEE_RATE, slippage: settings.slippage / 100 });
+    // 총자산으로 자동: 지금 총자산(한도에 걸리면 그 금액)으로 시작해 사이클마다 다시 계산한다
+    const start = auto ? { ...p, budgetKrw: plan.capped ? plan.budget : plan.share } : p;
+    const caps = auto && plan.capped ? { maxMarketKrw: plan.budget } : {};
+    const r = runBacktest(bars, start, { days, total: auto, caps, reinvest: !!slot.reinvest, feeRate: FEE_RATE, slippage: settings.slippage / 100 });
     if (!r.equity.length) throw new Error('봉이 모자란 종목이에요');
     if (selected().id === slot.id) {
       app.backtest = { ...r, market: slot.market };

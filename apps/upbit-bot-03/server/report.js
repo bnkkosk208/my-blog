@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { reinvestGain, cycleProgress } from '../lib/strategies.js';
+import { activeParams, budgetModeOf } from '../lib/slots.js';
 import { kstDateKey, KST_OFFSET_MS } from '../lib/candles.js';
 
 export const REPORT_HOUR_KST = 6;
@@ -15,12 +16,14 @@ const iso = (ms) => (Number.isFinite(ms) ? new Date(ms + KST_OFFSET_MS).toISOStr
 const reasonOf = (msg) => (String(msg || '').match(/\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*$/) || [])[1] || '';
 
 /** @returns 요약 객체(순수 함수) */
-export function buildReport({ mode, version = '', dryRun = false, now, slots = [], states = {}, prices = {}, account = {}, maxLossPct = null, logs = [] }) {
+export function buildReport({ mode, version = '', dryRun = false, now, slots = [], states = {}, prices = {}, account = {}, maxLossPct = null, logs = [], balance = null, caps = {} }) {
   const rows = slots.map((s) => {
     const st = states[s.id] || {};
     const pos = st.position || null;
     const price = prices[s.market] > 0 ? prices[s.market] : null;
-    const p = s.params?.[s.strategyId] || {};
+    const total = budgetModeOf(s, mode) === 'total';
+    // 총자산으로 자동: 도는 사이클에 고정된 돈, 비어 있으면 지금 총자산으로 계산한 예상(모르면 null)
+    const p = total ? activeParams(s, st, { mode, slots, states, balance, prices, ...caps }) : s.params?.[s.strategyId] || {};
     const c = st.cycle || null;
     const g = pos && p.budgetKrw ? cycleProgress({ position: pos, cycle: c, params: p }) : null;
     return {
@@ -29,10 +32,11 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
       buys_blocked: !!st.buyBlock,
       stopped_by_error: !st.running && !!st.error,
       strategy: s.strategyId,
-      params: { budgetKrw: p.budgetKrw, splits: p.splits, takePct: p.takePct, maDays: p.maDays },
+      budgetMode: total ? 'total' : 'fixed',
+      params: { budgetKrw: p.known === false ? null : total ? num(p.budgetKrw) : p.budgetKrw, splits: p.splits, takePct: p.takePct, maDays: p.maDays },
       cycle: { no: c?.no || 1, round: g?.round || 0, splits: g?.splits || p.splits, spent: num(g?.spent || 0), left: g ? num(g.left) : null },
       signal: st.signal ? { on: !!st.signal.on, since: iso(st.signal.since) } : null, // 이탈 신호(하루 봉 기준)
-      reinvested: s.reinvest ? num(reinvestGain(st.reinvest, s.market, p)) : null, // 번 돈 다시 투자: 쓸 돈에 더한 손익(껐으면 null)
+      reinvested: s.reinvest && !total ? num(reinvestGain(st.reinvest, s.market, p)) : null, // 번 돈 다시 투자: 쓸 돈에 더한 손익(껐으면 null)
       price,
       holding: pos ? {
         qty: num(pos.qty, 8), cost: num(pos.cost), buys: pos.buys || 1, since: iso(pos.enteredAt), dryRun: !!pos.dryRun

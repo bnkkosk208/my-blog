@@ -372,7 +372,7 @@ test('9.1-9 주문 직렬화: 두 슬롯 동시 매수 → in_flight 없이 순�
   };
   const broker = new LiveBroker({ baseUrl: 'http://127.0.0.1:8787', getToken: () => 't', fetchImpl, sleep: async () => {}, botId: 'upbitbot03' });
   const fx = managerFixture({ broker, mode: 'live' });
-  for (const s of fx.settings.slots) s.safety.maxOrderLive = 100000;
+  for (const s of fx.settings.slots) Object.assign(s, { budgetMode: 'fixed' }).safety.maxOrderLive = 100000;
   fx.manager.sync(fx.settings.slots);
   for (const id of ['s1', 's2']) {
     fx.e(id).state.running = true;

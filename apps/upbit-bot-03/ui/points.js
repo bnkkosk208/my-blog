@@ -1,7 +1,7 @@
 // 종목 카드의 글자(이탈 신호·회차·다음 매수)와 익절가. 전략 함수가 준 값만 보여 준다
 // DOM·전역 상태·네트워크 없음
 import { dayStartUtc, formatKst } from '../lib/candles.js';
-import { POOR_MSG, TOO_SMALL_MSG } from '../lib/strategies.js';
+import { POOR_MSG, TOTAL_POOR_MSG, TOO_SMALL_MSG, unitOrderKrw } from '../lib/strategies.js';
 import { fmtPrice } from './views.js';
 
 // 상태 줄용 등락률(예: −3.2%)
@@ -63,7 +63,28 @@ function nextText(i, { held, running, halted, exitOnly, buyBlock }) {
   if (i.wait === 'poor') return '쉬는 중(돈 부족)';
   if (exitOnly) return '쉬는 중(하루 한도)';
   if (i.wait === 'caution') return '평균 위로 올라오면 다시 사요';
-  return `다음 매수 ${formatKst(i.nextBuyAt, 'hm')} · 약 ${won(i.nextBuyKrw)}`;
+  const at = `다음 매수 ${formatKst(i.nextBuyAt, 'hm')}`;
+  if (i.unknown) return `${at} · 총자산을 확인하는 중`;
+  // 총자산으로 자동이면 매매설정에 보이는 주문 금액과 같은 값을 쓴다. 첫 매수 전에는 예상이다
+  return `${at} · ${i.auto ? '예상' : '약'} ${won(i.total ? i.order : i.nextBuyKrw)}`;
+}
+
+/**
+ * 매매설정의 '총자산으로 자동' 안내(순수 함수)
+ * @param {{plan:object|null, count?:number, held?:boolean, live?:boolean}} o plan: strategies.js totalPlan 결과, count: 이 모드의 종목 수, held: 사이클이 도는 중
+ * @returns {{main:string, notes:string[]}}
+ */
+export function totalText({ plan, count = 1, held = false, live = true }) {
+  const place = live ? '업비트' : '모의 계좌';
+  const what = `총자산은 ${place} 원화와 이 봇이 산 코인의 지금 값을 더한 돈이에요. 직접 샀거나 다른 봇이 산 코인은 세지 않아요.`;
+  const when = held ? '지금 도는 사이클의 금액은 그대로예요. 다음 사이클부터 바뀌어요.' : '예상 금액이에요. 첫 매수를 낼 때의 총자산으로 정하고, 그 사이클 동안은 바꾸지 않아요.';
+  if (!plan) return { main: '총자산을 확인하는 중이에요', notes: [what] };
+  const total = `지금 총자산 ${won(Math.floor(plan.total))}${count > 1 ? `(이 종목 몫 ${won(plan.share)})` : ''}`;
+  const caps = { market: `서버의 종목당 한도(.env MAX_MARKET_KRW)에 걸려 ${won(plan.budget)}까지만 써요.`, order: `1회 최대 주문금액에 걸려 ${won(plan.budget)}까지만 써요.` };
+  const notes = plan.capped ? [`⚠ ${caps[plan.capped]}`] : [];
+  if (!plan.ok) return { main: total, notes: [...notes, `⚠ ${TOTAL_POOR_MSG}. 그때까지 새 사이클을 시작하지 않아요.`, what] };
+  if (plan.splits < plan.want) notes.push(`${plan.capped ? '한도가' : count > 1 ? '이 종목 몫이' : '총자산이'} 작아 ${plan.want}회 대신 ${plan.splits}회로 나눠요.`);
+  return { main: `${total} → 한 번에 약 ${won(unitOrderKrw({ budgetKrw: plan.budget, splits: plan.splits }))}씩 ${plan.splits}회`, notes: [...notes, when, what] };
 }
 
 /**
@@ -89,7 +110,7 @@ export function cardView({ view: i, maDays = 20, held = false, running = false, 
   if (error && !running) notes.push({ cls: 'bad', text: `오류 · ${error}` });
   if (buyBlock && (running || held)) notes.push({ cls: 'warn', text: `새 매수 멈춤 · ${buyBlock}` });
   if (running && exitOnly) notes.push({ cls: 'warn', text: '오늘 계좌 한도에 닿아 새로 사지 않아요' });
-  if (running && i.wait === 'poor') notes.push({ cls: 'warn', text: POOR_MSG });
+  if (running && i.wait === 'poor') notes.push({ cls: 'warn', text: i.total ? TOTAL_POOR_MSG : POOR_MSG });
   const next = nextText(i, { held, running, halted, exitOnly, buyBlock });
   const cycle = `${i.cycleNo}번째 사이클`;
   return {
@@ -104,6 +125,8 @@ export function cardView({ view: i, maDays = 20, held = false, running = false, 
     next,
     spent: i.spent,
     left: i.left,
+    expected: !!i.auto,
+    unknown: !!i.unknown,
     avgPrice: held ? i.avgPrice : null,
     takeLine: held ? i.takeLine : null,
     takeGapText: held && Number.isFinite(i.takeGap) ? (i.takeGap <= 0 ? '도달' : fmtGapPct(i.takeGap)) : '',

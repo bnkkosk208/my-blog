@@ -938,7 +938,7 @@ test('시작 전 한도: 기본값은 .env 기본 한도 안이고, 1회분이�
   const val = (k) => Number(new RegExp(`^${k}=(\\d+)`, 'm').exec(env)[1]);
   assert.deepEqual([val('MAX_ORDER_KRW'), val('MAX_MARKET_KRW'), val('DAILY_MAX_ORDERS')], [70000, 500000, 200]);
   const lim = { mode: 'live', maxOrderKrw: 70000, maxMarketKrw: 500000 };
-  const s = defaultSlot('s1');
+  const s = { ...defaultSlot('s1'), budgetMode: 'fixed' };
   assert.equal(startLimitError(s, lim), '');
   s.params.infinite.budgetKrw = 600000;
   assert.match(startLimitError(s, lim), /MAX_MARKET_KRW/);

@@ -1,5 +1,5 @@
 // 15분봉 백테스트(순수 함수): 봇과 같은 판단 함수(evaluate)와 같은 장부 계산(mergeBuy)으로 지난 봉을 다시 돌린다
-import { evaluate, reinvestedParams, cyclePlan, freshCycle, lastBarStart, takeLine, STRATEGIES, BAR_MS } from './strategies.js';
+import { evaluate, reinvestedParams, totalPlan, totalParams, cyclePlan, freshCycle, lastBarStart, takeLine, STRATEGIES, BAR_MS } from './strategies.js';
 import { mergeBuy } from './bot.js';
 import { DAY_MS, dayStartUtc } from './candles.js';
 import { FEE_RATE, floor8 } from './market-rules.js';
@@ -41,10 +41,12 @@ export function daysFromBars(bars) {
  * @param {object} [opts]
  * @param {number} [opts.feeRate] @param {number} [opts.slippage]
  * @param {boolean} [opts.reinvest] 번 돈 다시 투자(새 사이클의 쓸 돈에 손익을 더한다)
+ * @param {boolean} [opts.total] 총자산으로 자동: budgetKrw를 처음 총자산으로 보고 사이클마다 쓸 돈과 횟수를 다시 정한다
+ * @param {{maxOrderKrw?:number, maxMarketKrw?:number}} [opts.caps] total일 때의 한도
  * @param {Array} [opts.days] 마감된 하루 봉. 없으면 15분봉으로 만든다
  * @param {number} [opts.from] 이 시각의 봉부터 시험. 없으면 평균을 낼 수 있는 첫 봉부터
  */
-export function runBacktest(bars, params = {}, { feeRate = FEE_RATE, slippage = DEFAULT_SLIPPAGE, reinvest = true, days = null, from = 0 } = {}) {
+export function runBacktest(bars, params = {}, { feeRate = FEE_RATE, slippage = DEFAULT_SLIPPAGE, reinvest = true, total = false, caps = {}, days = null, from = 0 } = {}) {
   const p0 = { ...STRATEGIES.infinite.defaults, ...params };
   const allDays = days || daysFromBars(bars);
   const known = []; // 지금까지 마감된 하루 봉만
@@ -71,14 +73,15 @@ export function runBacktest(bars, params = {}, { feeRate = FEE_RATE, slippage = 
   let longest = 0;
   const equity = [];
   const trades = [];
-  const live = () => (reinvest ? reinvestedParams(p0, gain, {}, feeRate) : p0);
+  const live = () => (total ? totalParams(p0, totalPlan({ total: Math.max(0, p0.budgetKrw + gain), splits: p0.splits, ...caps, feeRate })) : reinvest ? reinvestedParams(p0, gain, {}, feeRate) : p0);
 
   /** 그 시각·그 값에서 봇이 하는 판단. bars는 봇이 보는 것과 같은 마지막 봉 하나만 넘긴다 */
   const decide = (now, price, lastBar) => {
     const r = evaluate('infinite', { days: known, bars: lastBar ? [lastBar] : [], price, now, position, cycle, signal, params: live(), feeRate });
     if (r.signal?.on && !signal?.on) signals += 1;
     signal = r.signal;
-    return r;
+    // 돈이 모자라면 봇도 첫 매수에서 그만둔다(bot.js planCycle)
+    return r.action === 'buy' && r.indicators.wait === 'poor' ? { ...r, action: 'hold' } : r;
   };
   const buy = (r, at, open) => {
     const price = open * (1 + slippage);
