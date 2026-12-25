@@ -17,7 +17,10 @@ export const TICK_TABLE = [
   [10, 0.01],
   [1, 0.001],
   [0.1, 0.0001],
-  [0, 0.00001]
+  [0.01, 0.00001],
+  [0.001, 0.000001],
+  [0.0001, 0.0000001],
+  [0, 0.00000001]
 ];
 
 export function tickSize(price) {
@@ -42,10 +45,23 @@ export function roundToTick(price, mode = 'round') {
   return Number((fn(price / tick) * tick).toFixed(decimalsOf(tick)));
 }
 
+// 0.05원보다 싼 코인처럼 수량이 1천만 개를 넘으면 소수 8자리까지 정확히 셀 수 없다(2^53). 이때는 유효숫자 13~14자리로 조금 적게 버려
+// 실제 산 수량이나 서버 장부보다 1e-8개라도 많이 팔려다 거부되는 일을 막는다
+const EXACT_UNITS = 1e15;
 // 수량 소수 8자리 버림 (부동소수 오차 보정 포함)
 export function floor8(x) {
   if (!Number.isFinite(x) || x <= 0) return 0;
+  if (x * 1e8 >= EXACT_UNITS) {
+    let f = 1e8;
+    while (x * f >= 1e14) f /= 10;
+    return Math.floor(x * f - 1) / f;
+  }
   return Number((Math.floor(x * 1e8 + 1e-6) / 1e8).toFixed(QTY_DECIMALS));
+}
+
+/** 두 수량을 같다고 볼 차이. 수량이 아주 크면 10억분의 1까지(값으로 0.001원 안팎) */
+export function qtyTolerance(qty, min = 5e-8) {
+  return Math.max(min, Math.abs(qty) * 1e-9);
 }
 
 // 금액 부동소수 잡음 제거(소수 6자리)

@@ -6,7 +6,7 @@ import {
   totalParams, unitOrderKrw, freshCycle, cyclePlan, cycleProgress, cutTime, capMsg, unitOk, dailyTrend, nextSignal, poorMsg, CYCLE_RULE, CUT_MS, TOTAL_UNKNOWN_MSG, TOO_SMALL_MSG, SIGNAL_BUY_MSG
 } from './strategies.js';
 import { kstDateKey, dayStartUtc, formatKst, confirmedOnly, settledDays, nextCloseTime } from './candles.js';
-import { calcOrderKrw, canSell, realizedPnl, floor8, money, FEE_RATE } from './market-rules.js';
+import { calcOrderKrw, canSell, realizedPnl, floor8, qtyTolerance, money, FEE_RATE } from './market-rules.js';
 import { coinOf } from './brokers.js';
 
 export const DEFAULT_SAFETY = {
@@ -441,7 +441,7 @@ export class BotEngine extends EventTarget {
       return; // 다음 확인 때 다시 본다
     }
     if (qty == null || this.state.position !== pos || this.state.pendingOrder) return;
-    if (Math.abs(qty - pos.qty) > 5e-8) this.blockBuys(`서버 장부의 보유 수량(${qty})이 봇 기록(${pos.qty})과 다릅니다`);
+    if (Math.abs(qty - pos.qty) > qtyTolerance(pos.qty)) this.blockBuys(`서버 장부의 보유 수량(${qty})이 봇 기록(${pos.qty})과 다릅니다`);
   }
 
   async evaluate(trigger) {

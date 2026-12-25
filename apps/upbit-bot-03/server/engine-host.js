@@ -13,7 +13,7 @@ import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
 import {
   SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser, slotsForMode, canChangeStrategy,
-  startLimitError, budgetModeOf, isOldParams
+  startLimitError, budgetModeOf, isOldParams, marketAllowed
 } from '../lib/slots.js';
 import { kstStamp, clampText, formatDailyText, dailyWindow } from '../lib/notify-format.js';
 import { kstDateKey } from '../lib/candles.js';
@@ -624,7 +624,7 @@ export function createEngineHost({
       if (accErr.length) { results.push({ id, ok: false, error: accErr.join(', ') }); continue; }
       const errs = validateSlot(slot, settings.slots, manager.mode);
       if (errs.length) { results.push({ id, ok: false, error: errs.join(', ') }); continue; }
-      if (manager.mode === 'live' && !serverInfo.allowedMarkets.includes(slot.market)) { results.push({ id, ok: false, error: '서버 허용 마켓이 아닙니다' }); continue; }
+      if (manager.mode === 'live' && !marketAllowed(serverInfo.allowedMarkets, slot.market)) { results.push({ id, ok: false, error: '서버 허용 마켓이 아닙니다' }); continue; }
       const le = serverLimitError(slot);
       if (le) { results.push({ id, ok: false, error: le }); continue; }
       okIds.push(id);
@@ -797,7 +797,7 @@ export function createEngineHost({
     const arm = needArm(b.confirmPhrase);
     if (arm) return arm;
     let startAfter = !!b.startAfter;
-    if (startAfter && (validateSlot(slot, settings.slots, manager.mode).length || validateAccount(settings).length || (manager.mode === 'live' && (!serverInfo.allowedMarkets.includes(slot.market) || serverLimitError(slot))))) startAfter = false;
+    if (startAfter && (validateSlot(slot, settings.slots, manager.mode).length || validateAccount(settings).length || (manager.mode === 'live' && (!marketAllowed(serverInfo.allowedMarkets, slot.market) || serverLimitError(slot))))) startAfter = false;
     const r = await manager.manualBuy(slot.id, { krw: Number(b.krw), expectAdd: !!b.expectAdd, expectNew: !b.expectAdd, startAfter });
     restored = restored.filter((x) => !(r.started && x === slot.id));
     return ok({ result: r });

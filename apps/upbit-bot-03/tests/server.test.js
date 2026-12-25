@@ -80,6 +80,8 @@ async function boot({ dryRun = false, dailyMax = 10, ledgerFile, upbit = fakeUpb
   return { upbit, buy, sell, positions, settle, close, file, dir };
 }
 
+import { marketAllowed } from '../lib/slots.js';
+
 test('M3: 매수 체결 수량만큼 장부 증가, 장부보다 많은 매도 거부, 이내 매도 허용', async () => {
   const s = await boot();
   try {
@@ -223,5 +225,22 @@ test('Review v0.3.0: 허용 마켓 기본값은 KRW-ETH, 허용에서 뺀 마켓
       await s2.close();
       fs.rmSync(s.dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('v0.5.1 허용 마켓 *: 원화 마켓은 모두 받고 다른 마켓과 형식이 틀린 값은 막는다. 한도는 그대로 지킨다', async () => {
+  for (const v of ['*', ' all ', 'KRW-ETH,*']) assert.deepEqual(loadConfig({ ALLOWED_MARKETS: v }).allowedMarkets, ['*']);
+  assert.deepEqual(loadConfig({ ALLOWED_MARKETS: '' }).allowedMarkets, ['KRW-ETH'], '비어 있으면 넓히지 않는다');
+  assert.equal(marketAllowed(['*'], 'KRW-SOL'), true);
+  for (const m of ['BTC-ETH', 'USDT-BTC', '*', 'KRW-', '', null]) assert.equal(marketAllowed(['*'], m), false, String(m));
+  assert.equal(marketAllowed(['KRW-ETH'], 'KRW-SOL'), false);
+  assert.equal(marketAllowed(undefined, 'KRW-SOL'), false);
+  const s = await boot({ dryRun: true, markets: '*' });
+  try {
+    assert.equal((await s.buy(10000)).status, 200);
+    assert.equal((await s.buy(99999999)).body.code, 'over_max_order');
+  } finally {
+    await s.close();
+    fs.rmSync(s.dir, { recursive: true, force: true });
   }
 });
