@@ -46,7 +46,7 @@ test('PARAM_SPECS 경계값이 종목 검증에 그대로 쓰인다, 소수점 �
     return validateSlotDetailed(slot, [slot]).params.length;
   };
   assert.deepEqual(validateSlotDetailed(defaultSlot('s1'), []), { market: [], params: [], safety: [] });
-  assert.equal(PARAM_SPECS.infinite.length, 4);
+  assert.equal(PARAM_SPECS.infinite.length, 5);
   for (const spec of PARAM_SPECS.infinite) {
     const ten = spec.key === 'budgetKrw' ? { splits: 10 } : {}; // 쓸 돈의 최솟값은 10번으로 나눌 때
     assert.equal(errs(spec.key, spec.min, ten), 0, `${spec.key} 최솟값`);
@@ -311,9 +311,9 @@ test('서버 엔진(모의): import → 실행 → 15분봉 마감에 매수 →
     assert.equal(st.body.slots.s1.state.position.buys, 1);
     // 계좌 요약에 쓰는 값(브라우저와 같은 계산) — 매입금액 = 원가
     assert.ok(st.body.account.dailyCount.count >= 1);
-    // 다음 화면이 쓰는 값: 사이클·이탈 신호는 상태에, 회차·다음 매수·익절가는 마지막 판단에
+    // 다음 화면이 쓰는 값: 사이클·이탈 신호는 상태에, 단계·다음 매수·익절가는 마지막 판단에
     assert.deepEqual([st.body.slots.s1.state.cycle.no, st.body.slots.s1.state.cycle.unit, st.body.slots.s1.state.signal.on], [1, 12500, false]);
-    for (const k of ['signal', 'cycleNo', 'round', 'splits', 'spent', 'left', 'nextBuyAt', 'nextBuyKrw', 'takeLine']) assert.ok(k in st.body.slots.s1.lastResult.indicators, k);
+    for (const k of ['signal', 'cycleNo', 'round', 'splits', 'steps', 'spent', 'left', 'nextBuyAt', 'order', 'addLine', 'cutAt', 'takeLine']) assert.ok(k in st.body.slots.s1.lastResult.indicators, k);
 
     // 자동 매수는 카톡을 보내지 않는다
     await sleep(50);
@@ -609,8 +609,8 @@ test('손실 한도 해제·지운 전략(서버): 다시 켜도 한도 상태�
   const t = await bootServer({ keys: true });
   try {
     const settings2 = browserSettings();
-    const position = { market: 'KRW-BTC', qty: 0.0005, avgPrice: 100000000, cost: 50025, buys: 8, enteredAt: 1, dryRun: true };
-    const live = { version: 2, slots: { s1: { running: false, position, cycle: { no: 1, budget: 250000, unit: 6250, splits: 40, lastBar: 0 } } }, account: { guard: { realized: 0, base: 0, joined: ['s1'], tripped: { at: 1, reason: '전체 손실 한도 −20%' } } }, wasRunning: [] };
+    const position = { market: 'KRW-BTC', qty: 0.0002, avgPrice: 104000000, cost: 20810.4, buys: 8, enteredAt: 1, dryRun: true }; // 지금 값이 평균 매입가보다 3.8% 낮다
+    const live = { version: 2, slots: { s1: { running: false, position, cycle: { no: 1, budget: 250000, unit: 6250, splits: 40, rule: 'double', lastBar: 0 } } }, account: { guard: { realized: 0, base: 0, joined: ['s1'], tripped: { at: 1, reason: '전체 손실 한도 −20%' } } }, wasRunning: [] };
     const imp = await t.call('POST', '/api/engine/import', { mode: 'live', settings2, bot2: { paper: null, live }, confirmPhrase: '실거래 시작' });
     assert.equal(imp.status, 200, JSON.stringify(imp.body));
     let st = (await t.call('GET', '/api/engine/state')).body;

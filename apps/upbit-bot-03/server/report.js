@@ -2,7 +2,7 @@
 // 정한 항목만 골라 담는다. 키·토큰·계정·주소·IP와 오류 문장(그런 값이 섞일 수 있음)은 넣지 않는다
 import fs from 'node:fs';
 import path from 'node:path';
-import { reinvestGain, cycleProgress } from '../lib/strategies.js';
+import { reinvestGain, cycleProgress, cutTime } from '../lib/strategies.js';
 import { activeParams, budgetModeOf } from '../lib/slots.js';
 import { kstDateKey, KST_OFFSET_MS } from '../lib/candles.js';
 
@@ -33,8 +33,9 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
       stopped_by_error: !st.running && !!st.error,
       strategy: s.strategyId,
       budgetMode: total ? 'total' : 'fixed',
-      params: { budgetKrw: p.known === false ? null : total ? num(p.budgetKrw) : p.budgetKrw, splits: p.splits, takePct: p.takePct, maDays: p.maDays },
-      cycle: { no: c?.no || 1, round: g?.round || 0, splits: g?.splits || p.splits, spent: num(g?.spent || 0), left: g ? num(g.left) : null },
+      params: { budgetKrw: p.known === false ? null : total ? num(p.budgetKrw) : p.budgetKrw, splits: p.splits, takePct: p.takePct, dropPct: p.dropPct, maDays: p.maDays },
+      // round/steps: 몇 단계까지 샀는지, splits: 첫 매수가 쓸 돈의 몇 분의 1인지, legacy: 옛 규칙으로 산 보유분, cutAt: 시간 손절 시각
+      cycle: { no: c?.no || 1, round: g?.round || 0, steps: g?.steps || 0, splits: g?.splits || p.splits, legacy: !!g?.legacy, cutAt: iso(cutTime(pos, c)), spent: num(g?.spent || 0), left: g ? num(g.left) : null },
       signal: st.signal ? { on: !!st.signal.on, since: iso(st.signal.since) } : null, // 이탈 신호(하루 봉 기준)
       reinvested: s.reinvest && !total ? num(reinvestGain(st.reinvest, s.market, p)) : null, // 번 돈 다시 투자: 쓸 돈에 더한 손익(껐으면 null)
       price,
@@ -69,7 +70,7 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
       pnlPctOfBudget: budget > 0 ? num(((realized + unrealized) / budget) * 100, 2) : null,
       maxDrawdown: num(account.perf?.maxDrawdown || 0),
       maxLossPct,
-      stoppedByMaxLoss: !!account.guard?.tripped // 새 매수만 멈춤(익절·이탈 매도는 계속)
+      stoppedByMaxLoss: !!account.guard?.tripped // 새 매수만 멈춤(익절·이탈 매도·시간 손절은 계속)
     },
     markets: rows,
     tradeDays: TRADE_DAYS,

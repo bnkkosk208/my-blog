@@ -145,11 +145,11 @@ test('전 종목 청산 → 전 슬롯 정지·wasRunning 비움', async () => {
   assert.deepEqual(fx.saved.wasRunning, []);
 });
 
-test('시작 로그는 문장: 봇 시작 · 무한매수 · 한도 · 나누기 · 익절 · 평균', async () => {
+test('시작 로그는 문장: 봇 시작 · 2배 물타기 · 한도 · 첫 매수 · 간격 · 익절 · 평균', async () => {
   const fx = fixture();
   await fx.manager.startAll(['s1']);
   const start = fx.logs.find((l) => l.msg.startsWith('봇 시작'));
-  assert.equal(start.msg, '봇 시작 · 무한매수 · 한도 1,000,500원 · 10번 나눠 · 익절 5% · 평균 20일');
+  assert.equal(start.msg, '봇 시작 · 2배 물타기 · 한도 1,000,500원 · 첫 매수 1/10 · 간격 2% · 익절 5% · 평균 20일');
   assert.equal(paramsText({ budgetKrw: 60000, takePct: 6.5 }), '한도 60,000원 · 익절 6.5%');
   assert.equal(paramsText({}), '');
 });

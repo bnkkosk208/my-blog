@@ -2,7 +2,7 @@
 // 외부 데이터는 textContent로만 넣는다. 업비트 공개 API를 직접 부르지 않는다
 import { MIN_ORDER_KRW, FEE_RATE, floor8 } from '../lib/market-rules.js';
 import { mergeBuy } from '../lib/bot.js';
-import { takeLine, unitOrderKrw } from '../lib/strategies.js';
+import { takeLine, nextSpend, orderKrwOf } from '../lib/strategies.js';
 
 const won = (n) => (Number.isFinite(n) ? `${Math.round(n).toLocaleString('ko-KR')}원` : '-');
 
@@ -13,11 +13,13 @@ export function minPositive(...xs) {
 }
 
 /**
- * 기본 주문금액: 1회분. 종목 한도에 남은 돈과 1회 최대로 자른다
- * @param {{params:{budgetKrw, splits}, position?:object|null, maxOrderKrw?:number, feeRate?:number}} o
+ * 기본 주문금액: 봇이 다음에 살 금액(첫 매수 또는 산 돈의 2배). 1회 최대로 자른다. 옛 규칙 보유분은 1회분
+ * @param {{params:{budgetKrw, splits}, position?:object|null, legacy?:boolean, maxOrderKrw?:number, feeRate?:number}} o
  */
-export function defaultBuyKrw({ params = {}, position = null, maxOrderKrw = 0, feeRate = FEE_RATE }) {
-  let krw = Math.min(unitOrderKrw(params, feeRate), budgetLeft({ params, position, feeRate }));
+export function defaultBuyKrw({ params = {}, position = null, legacy = false, maxOrderKrw = 0, feeRate = FEE_RATE }) {
+  const unit = params.budgetKrw / params.splits;
+  const spent = position?.cost || 0;
+  let krw = Math.min(orderKrwOf(legacy ? unit : nextSpend({ budget: params.budgetKrw, unit, spent, feeRate }), feeRate), budgetLeft({ params, position, feeRate }));
   if (maxOrderKrw > 0) krw = Math.min(krw, maxOrderKrw);
   return Number.isFinite(krw) && krw > 0 ? krw : 0;
 }

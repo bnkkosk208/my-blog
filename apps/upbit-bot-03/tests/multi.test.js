@@ -239,7 +239,7 @@ test('9.1-7b 매수·매도 포인트: evaluate가 준 선만 보여 줌, 방향
   globalThis.fetch = async () => { fetches += 1; throw new Error('no'); };
   try {
     const now = T0 + D + 3 * H;
-    const run = (o) => evaluate('infinite', { days: makeDays(now, { price: 100000000 }), bars: makeBars(now, { price: 100000000 }), now, price: 100000000, ...o });
+    const run = (o) => evaluate('infinite', { days: makeDays(now, { price: 100000000 }), bars: makeBars(now, { price: 100000000 }), now, price: 100000000, params: { takePct: 5 }, ...o });
     assert.deepEqual(tradePoints({ result: run({}) }), [], '비어 있으면 가격선이 없다(15분봉마다 삼)');
     const position = { market: 'KRW-BTC', qty: 0.0002, avgPrice: 100000000, cost: 20010, buys: 3 };
     const held = tradePoints({ result: run({ position }), position });
@@ -473,7 +473,7 @@ test('AccountLimits: 기준 금액 = 그날 첫 매수 직전 KRW + 봇 포지�
 });
 
 // ---------- 12. 슬롯별 안전장치 ----------
-test('9.1-12 슬롯별 안전장치: A 1회 최대 50,000원, B는 제한 없음', async () => {
+test('9.1-12 슬롯별 안전장치: A는 1회 최대 50,000원이라 100,000원을 잘라 사지 않고 건너뜀, B는 제한 없음', async () => {
   const fx = managerFixture();
   fx.settings.slots[0].safety.maxOrderPaper = 50000;
   fx.manager.sync(fx.settings.slots);
@@ -481,13 +481,14 @@ test('9.1-12 슬롯별 안전장치: A 1회 최대 50,000원, B는 제한 없음
   await fx.buy('s1', 'A', 89000000);
   await fx.buy('s2', 'B', 89000000);
   const buys = fx.logs.filter((l) => l.kind === 'buy');
-  assert.deepEqual(buys.map((l) => [l.slotId, l.krw]), [['s1', 50000], ['s2', 100000]]);
+  assert.deepEqual(buys.map((l) => [l.slotId, l.krw]), [['s2', 100000]]);
+  assert.match(fx.logs.find((l) => l.slotId === 's1' && l.kind === 'warn').msg, /1회 최대 주문금액 50,000원보다 커서/);
 });
 
 // ---------- 13. 저장값 ----------
 const memStore = () => createStore({ storage: null });
 
-test('9.1-13 저장 데이터 없음 → 기본 종목 ETH 하나(무한매수·50만 원)·하루 400회 / 옛 이름(settings)의 저장값은 읽지 않음', () => {
+test('9.1-13 저장 데이터 없음 → 기본 종목 ETH 하나(2배 물타기·50만 원)·하루 400회 / 옛 이름(settings)의 저장값은 읽지 않음', () => {
   const st = memStore();
   st.set('settings', { market: 'KRW-ETH', strategyId: 'dip' });
   const s = loadSlotsSettings(st);

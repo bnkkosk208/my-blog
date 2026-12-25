@@ -373,7 +373,7 @@ test('서버: /health features, /api/notify/* 로컬 토큰 없으면 401, 업�
   try {
     const h = await s.call('GET', '/health', undefined, null);
     assert.deepEqual(h.body.features, ['notify', 'engine', 'remote', 'keys', 'account-switch', 'kakao-setup']);
-    assert.equal(h.body.version, '0.4.1');
+    assert.equal(h.body.version, '0.5.0');
     assert.equal(h.body.keyConfigured, false);
     assert.equal((await s.call('GET', '/api/notify/status', undefined, null)).status, 401);
     assert.equal((await s.call('POST', '/api/notify/send', { id: 'x', text: 'y' }, 'bad')).status, 401);
@@ -616,10 +616,10 @@ test('main.js: 알림은 새 로그(addLog)에서만 — 저장 로그 복원 �
 // ---------- 03호 알림(spec 4장) ----------
 const ON = { on: true, paper: true, alerts: false };
 const DAY24 = Date.UTC(2026, 11, 23);
-const noticeEntry = (extra) => ({ at: Date.UTC(2026, 11, 24, 0, 0, 6), mode: 'paper', kind: 'warn', slotId: 's1', market: 'KRW-BTC', msg: 'x', cycle: 3, round: 12, splits: 40, ma: 61900000, maDays: 20, close: 61000000, day: DAY24, held: true, pnlPct: -0.0312, ...extra });
+const noticeEntry = (extra) => ({ at: Date.UTC(2026, 11, 24, 0, 0, 6), mode: 'paper', kind: 'warn', slotId: 's1', market: 'KRW-BTC', msg: 'x', cycle: 3, round: 3, steps: 5, ma: 61900000, maDays: 20, close: 61000000, day: DAY24, held: true, pnlPct: -0.0312, ...extra });
 const textOf = (extra) => notifyPlan(noticeEntry(extra), ON, { korean: '비트코인' })?.text;
 
-test('알림 문구: 이탈 매도·실패, 신호 해제, 익절, 회차 소진', () => {
+test('알림 문구: 이탈 매도·실패, 신호 해제, 익절, 시간 손절·실패, 쓸 돈 소진', () => {
   for (const held of [true, false]) assert.equal(textOf({ notice: 'signal-on', held }), undefined, '신호가 뜬 것만으로는 보내지 않는다');
   assert.equal(textOf({ notice: 'exit', pnl: -8120.4, pnlPct: -0.0541 }), '[모의] 이탈 매도 · 비트코인(BTC)\n−8,120원(−5.4%) · 3번째 사이클 끝\n평균 위로 돌아오면 다시 사요\n12/24 09:00:06 KST');
   assert.match(textOf({ notice: 'exit', pnl: 1, pnlPct: 0, halted: true }), /손실 한도에 닿아 새 매수는 멈춰 있어요/);
@@ -627,10 +627,15 @@ test('알림 문구: 이탈 매도·실패, 신호 해제, 익절, 회차 소진
   assert.equal(notifyPlan(noticeEntry({ kind: 'sell', notice: undefined, exit: true, part: false }), ON), null, '다 판 체결은 이탈 매도 알림 하나로');
   assert.match(notifyPlan(noticeEntry({ kind: 'sell', notice: undefined, exit: true, part: true, msg: '매도 체결 (이탈 매도)' }), ON).text, /사유 이탈 매도/);
   assert.match(textOf({ notice: 'signal-off' }), /이탈 신호 해제 · 비트코인\(BTC\)[\s\S]*다시 사기 시작해요/);
-  assert.match(textOf({ notice: 'signal-off', round: 40 }), /다 산 상태라 익절을 기다려요/);
+  assert.match(textOf({ notice: 'signal-off' }), /3\/5단계 · 손익 −3\.1%/);
+  assert.match(textOf({ notice: 'signal-off', round: 5, done: true }), /5\/5단계[\s\S]*익절을 기다려요/);
+  assert.match(textOf({ notice: 'signal-off', legacy: true }), /옛 규칙 보유분[\s\S]*익절을 기다려요/);
   assert.match(textOf({ notice: 'signal-off', halted: true }), /새 매수는 아직 멈춰 있어요/);
   assert.match(textOf({ notice: 'take-profit', pnl: 12300.4, pnlPct: 0.0487 }), /익절 · 비트코인\(BTC\)\n\+12,300원\(\+4\.9%\) · 3번째 사이클 끝/);
-  assert.match(textOf({ notice: 'splits-done', round: 40 }), /40\/40회 다 샀어요 · 비트코인\(BTC\)\n익절 대기/);
+  assert.match(textOf({ notice: 'splits-done', round: 5, cutAt: Date.UTC(2026, 11, 24, 6, 15) }), /5\/5단계 쓸 돈을 다 썼어요 · 비트코인\(BTC\)\n오후 3:15까지 못 팔면 손해여도 모두 팔아요/);
+  assert.match(textOf({ notice: 'cut', pnl: -8120.4, pnlPct: -0.0541 }), /시간 손절 · 비트코인\(BTC\)\n−8,120원\(−5\.4%\) · 3번째 사이클 끝\n돈을 다 쓰고 60분 안에 익절하지 못해 모두 팔았어요/);
+  assert.match(textOf({ notice: 'cut-fail' }), /⚠ 시간 손절 실패 · 비트코인\(BTC\)\n손익 −3\.1%\n다시 시도하고 있어요/);
+  assert.equal(notifyPlan(noticeEntry({ kind: 'sell', notice: undefined, cut: true, part: false }), ON), null, '다 판 체결은 시간 손절 알림 하나로');
   assert.equal(textOf({ notice: '모르는 것' }), undefined);
   const long = notifyPlan(noticeEntry({ notice: 'signal-off' }), ON, { korean: '가'.repeat(60) });
   assert.ok(len(long.text) <= 193 && NOTIFY_ID_RE.test(long.id));
@@ -642,14 +647,15 @@ test('알림 문구: 이탈 매도·실패, 신호 해제, 익절, 회차 소진
   assert.notEqual(id({}), id({ day: DAY24 + 86400000 }));
 });
 
-test('알림 흐름: 매수 40번에 카톡 0건, 회차 소진·이탈 매도·해제·익절 각 1건. 신호 중 다시 켜도 겹치지 않는다', async () => {
+test('알림 흐름: 매수에는 카톡 0건, 쓸 돈 소진·이탈 매도·해제·익절 각 1건. 신호 중 다시 켜도 겹치지 않는다', async () => {
   const b = bench({ params: { budgetKrw: 250000, splits: 40 } });
   const sent = () => b.logs.map((l) => notifyPlan(l, ON)).filter(Boolean).map((p) => p.id.split(':')[3]);
   await b.m.start('s1');
-  await b.bar(39);
-  assert.deepEqual([b.count('buy'), sent()], [39, []]);
-  await b.bar(3);
-  assert.deepEqual([b.count('buy'), sent()], [40, ['splits-done']]);
+  await b.buy(4);
+  assert.deepEqual([b.count('buy'), sent()], [4, []]);
+  b.now = Date.UTC(2026, 11, 1, 23, 30, 30); // 오전 8:30: 시간 손절 전에 9시가 온다
+  await b.buy();
+  assert.deepEqual([b.count('buy'), sent()], [5, ['splits-done']]);
   await b.nextDay(false);
   for (let i = 0; i < 3; i += 1) {
     b.make();

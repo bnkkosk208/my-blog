@@ -261,7 +261,7 @@ function setLines(box, lines) {
   for (const l of lines) box.append(el('span', { class: l.cls || null, text: l.text }));
 }
 
-// 신호 줄, 회차와 막대, 쓴 돈·남은 돈, 평균 매입가·익절가(points.js cardView)
+// 신호 줄, 단계와 막대, 쓴 돈·남은 돈, 평균 매입가·익절가(points.js cardView)
 function updateCycle(li, v) {
   li.classList.toggle('alarm', v.alarm);
   setText(li.querySelector('.slot-cycle'), v.cycle);
@@ -271,13 +271,14 @@ function updateCycle(li, v) {
   const sig = li.querySelector('.card-sig');
   setClass(sig, `card-sig ${v.tone}`);
   setLines(sig, [{ cls: 'sig-main', text: v.sig }, ...v.sub.map((text) => ({ cls: 'sig-sub', text }))]);
-  setText(li.querySelector('.round-num strong'), String(v.round));
-  setText(li.querySelector('.round-num span'), `/${v.splits}회`);
+  setText(li.querySelector('.round-num strong'), v.legacy ? '옛 규칙' : String(v.round));
+  setText(li.querySelector('.round-num span'), v.legacy ? '' : `/${v.steps}단계`);
   setText(li.querySelector('.round-next'), v.next);
   const bar = li.querySelector('.round-bar');
-  if (bar.children.length !== v.splits) {
+  bar.hidden = v.legacy;
+  if (bar.children.length !== v.steps) {
     clear(bar);
-    for (let k = 0; k < v.splits; k += 1) bar.append(el('i'));
+    for (let k = 0; k < v.steps; k += 1) bar.append(el('i'));
   }
   [...bar.children].forEach((c, k) => setClass(c, k < v.round ? 'f' : ''));
   setText(li.querySelector('.spent'), fmtKrw(Math.round(v.spent)));

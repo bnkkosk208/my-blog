@@ -13,7 +13,7 @@ import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
 import {
   SETTINGS_KEY, MAX_SLOTS_SERVER, MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, botKey, normalizeSettings2, validateSlot, validateAccount, addSlot, removeSlot, freshAccountState, canReturnToBrowser, slotsForMode, canChangeStrategy,
-  startLimitError, budgetModeOf
+  startLimitError, budgetModeOf, isOldParams
 } from '../lib/slots.js';
 import { kstStamp, clampText, formatDailyText, dailyWindow } from '../lib/notify-format.js';
 import { kstDateKey } from '../lib/candles.js';
@@ -53,7 +53,8 @@ const bad = (status, code, message, extra = {}) => res(status, { ok: false, stat
 /**
  * v2.8 실거래에서 금액·한도를 늘리는 설정 변경인지(원격이면 PIN을 받는다)
  * - 계좌: 하루 최대 주문 횟수 증가, 하루 손실 한도 끄기·% 증가, 전체 손실 한도 % 증가
- * - 기존 종목: 1회 최대 주문금액(실거래, 0=제한 없음) 증가, 종목 한도 증가, 나눠 사는 횟수 감소(1회분이 커짐)
+ * - 기존 종목: 1회 최대 주문금액(실거래, 0=제한 없음) 증가, 종목 한도 증가, 첫 매수 비율 증가(1/40 → 1/10)
+ * - 추가 매수 간격 줄이기: 값이 조금만 떨어져도 돈을 다 쓰게 된다
  * - 쓸 돈 방식 바꾸기: 총자산으로 자동과 직접 정하기는 어느 쪽으로 바꿔도 쓸 돈이 늘 수 있다
  * - 새 종목은 여기서 묻지 않는다(실거래 시작 때 PIN)
  */
@@ -76,7 +77,8 @@ export function raisesLimits(prev, next) {
     const pp = p.params?.[p.strategyId] || {};
     const np = n.params?.[n.strategyId] || {};
     if (Number(np.budgetKrw) > Number(pp.budgetKrw)) return true;
-    if (unitKrw(np) > unitKrw(pp)) return true;
+    if (unitKrw(np) > unitKrw(pp) || Number(np.splits) < Number(pp.splits)) return true;
+    if (Number(np.dropPct) < Number(pp.dropPct)) return true;
   }
   return false;
 }
@@ -609,7 +611,7 @@ export function createEngineHost({
 
   /** 화면 설정이 1회 최대나 서버(.env) 한도와 맞지 않으면 시작 전에 알린다 */
   function serverLimitError(slot) {
-    return startLimitError(slot, { mode: manager.mode, maxOrderKrw: serverInfo.maxOrderKrw, maxMarketKrw: serverInfo.maxMarketKrw });
+    return startLimitError(slot, { mode: manager.mode, maxOrderKrw: serverInfo.maxOrderKrw, maxMarketKrw: serverInfo.maxMarketKrw, held: !!manager.get(slot.id)?.state.position });
   }
 
   async function startIds(ids) {
@@ -695,18 +697,23 @@ export function createEngineHost({
     }
   }
 
-  /** 쓸 돈 방식을 모르는 예전 화면이 저장해도 서버의 값이 바뀌지 않게 채운다 */
-  function keepBudgetMode(raw) {
+  /** 쓸 돈 방식이나 추가 매수 간격을 모르는 예전 화면이 저장해도 서버의 값이 바뀌지 않게 채운다(옛 기본 익절 5%도 새 값으로 본다) */
+  function keepUnknown(raw) {
     if (!isObj(raw) || !Array.isArray(raw.slots)) return raw;
     return { ...raw, slots: raw.slots.map((n) => {
-      const s = isObj(n) && n.budgetMode === undefined ? settings.slots.find((x) => x.id === n.id) : null;
-      return s ? { ...n, budgetMode: budgetModeOf(s, manager.mode) } : n;
+      const s = isObj(n) ? settings.slots.find((x) => x.id === n.id) : null;
+      if (!s) return n;
+      const out = n.budgetMode === undefined ? { ...n, budgetMode: budgetModeOf(s, manager.mode) } : { ...n };
+      const p = n.params?.[s.strategyId];
+      const mine = s.params[s.strategyId];
+      if (isObj(p) && isOldParams(p)) out.params = { ...n.params, [s.strategyId]: { ...p, dropPct: mine.dropPct, ...(p.takePct === 5 ? { takePct: mine.takePct } : {}) } };
+      return out;
     }) };
   }
 
   async function putSettings(b) {
     if (staleEpoch(b)) return bad(409, 'account_changed', '업비트 계정이 바뀌었어요. 화면을 새로고침한 뒤 다시 해 주세요');
-    const raw = keepBudgetMode(b?.settings2);
+    const raw = keepUnknown(b?.settings2);
     if (!isObj(raw) || !Array.isArray(raw.slots) || raw.slots.length < 1 || raw.slots.length > MAX_SLOTS_SERVER) return bad(400, 'validation_error', `종목은 1~${MAX_SLOTS_SERVER}개여야 합니다`);
     const se = strategyError(raw.slots);
     if (se) return se;
@@ -861,7 +868,7 @@ export function createEngineHost({
     if (meta.owner !== 'server' || !manager) return bad(409, 'engine_not_running', '서버에서 실행 중이 아닙니다');
     if (route === 'PUT /api/engine/settings') {
       return lock(() => {
-        if (remote && manager.mode === 'live' && raisesLimits(settings, normalizeSettings2(keepBudgetMode(body?.settings2)))) {
+        if (remote && manager.mode === 'live' && raisesLimits(settings, normalizeSettings2(keepUnknown(body?.settings2)))) {
           const g = remoteGate(ctx, body, { pin: true });
           if (g) return g;
         }
@@ -908,7 +915,7 @@ export function createEngineHost({
     }
     restored = was;
     restoredWhy = '서버가 다시 켜져서 실거래 종목은 자동으로 시작하지 않았어요(실거래 진입 확인 후 재개). ';
-    const msg = `서버 재시작 — 실거래 종목 ${was.length}개를 정지 상태로 두었습니다. 그동안 익절과 이탈 매도도 하지 않습니다. 앱에서 실거래 진입 확인 후 재개하세요`;
+    const msg = `서버 재시작 — 실거래 종목 ${was.length}개를 정지 상태로 두었습니다. 그동안 익절·이탈 매도·시간 손절도 하지 않습니다. 앱에서 실거래 진입 확인 후 재개하세요`;
     addLog({ at: now(), mode: 'live', kind: 'warn', market: '', msg });
     const s = notifySettings();
     if (s.on) sendKakao({ id: `live:restart:${bootId}`, text: clampText(`[실거래] ⏸ ${msg} · ${kstStamp(now())}`) });

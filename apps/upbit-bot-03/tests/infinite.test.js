@@ -1,4 +1,4 @@
-// 무한매수: 이탈 신호 경계, 15분봉 매수, 회차와 고정 금액, 익절, 재시작, 응답 없는 주문, 하루 횟수, 이탈 매도, 손실 한도(팔지 않음)
+// 2배 물타기: 이탈 신호 경계, 15분봉 매수, 단계와 고정 금액, 익절, 재시작, 응답 없는 주문, 하루 횟수, 이탈 매도, 손실 한도(팔지 않음)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,7 +16,9 @@ import { raisesLimits, createEngineHost } from '../server/engine-host.js';
 import { buildReport } from '../server/report.js';
 import { bench, pairSettings, withToday, makeDays, makeBars, settle, HOUR, DAY, BAR, T0 } from './helpers.js';
 
-const P = { ...STRATEGIES.infinite.defaults, budgetKrw: 250000 };
+const P = { ...STRATEGIES.infinite.defaults, budgetKrw: 250000, takePct: 5 };
+/** 새 규칙으로 산 250,000원짜리 사이클 */
+const CY = { ...freshCycle(), budget: 250000, unit: 6250, splits: 40, rule: 'double' };
 const run = (o = {}) => evaluate('infinite', { days: makeDays(T0), bars: makeBars(T0), now: T0, position: null, params: P, price: 100000, ...o });
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} ≠ ${b}`);
 const flat = (last, n = 40) => makeDays(T0, { n }).map((d, i) => ({ ...d, c: i === n - 1 ? last : 100 }));
@@ -52,7 +54,7 @@ test('신호 상태: 같은 하루 봉이면 그대로, 새 봉에서만 바뀐�
 // ---------- 이탈 신호 자동 매도(spec 10장) ----------
 const POS = { qty: 1, cost: 100050, avgPrice: 100000 };
 const down = (o = {}) => run({ days: makeDays(T0, { up: false }), position: POS, price: 90000, ...o });
-/** 주문을 세는 실험대. 1회분 10,000원씩 3번 산 뒤 */
+/** 주문을 세는 실험대. 3단계(1만 + 2만 + 6만 원)까지 산 뒤 */
 async function heldBench(o) {
   const b = bench(o);
   b.orders = 0;
@@ -60,7 +62,7 @@ async function heldBench(o) {
   b.sellPlan = null;
   b.broker.marketSell = async (...a) => { b.orders += 1; if (b.sellPlan) await b.sellPlan(sell, a); return sell(...a); };
   await b.m.start('s1');
-  await b.bar(3);
+  await b.buy(3);
   assert.equal(b.pos().buys, 3);
   return b;
 }
@@ -92,10 +94,10 @@ test('판단: 봉이 늦거나 자료가 잘못됐으면 팔지 않는다. 앞�
   assert.equal(down({ signal: nextSignal(null, days, 10) }).action, 'sell', '날수를 바꿨으면 새 날수로 다시 본다');
 });
 
-test('판단: 신호가 없으면 매도는 익절뿐이다(이탈 주의 포함, 가격·회차를 바꿔 가며 확인)', () => {
+test('판단: 신호가 없으면 매도는 익절뿐이다(이탈 주의 포함, 가격·산 돈을 바꿔 가며 확인)', () => {
   for (const cost of [10000, 125000, 250000]) {
     for (let price = 1000; price < 105000; price += 1000) {
-      const r = run({ position: { qty: cost / 100050, cost, avgPrice: 100000 }, price, cycle: { ...freshCycle(), budget: 250000, unit: 6250, splits: 40 } });
+      const r = run({ position: { qty: cost / 100050, cost, avgPrice: 100000 }, price, cycle: CY });
       assert.notEqual(r.action, 'sell', `${cost}/${price}`);
     }
   }
@@ -238,7 +240,7 @@ test('정지한 종목은 팔지 않는다. 주문 줄에서 기다리는 사이
 
 test('하루 횟수·손실 한도·새 매수 멈춤 중에도 이탈 매도는 한다', async () => {
   const b = await heldBench({ account: { dailyMaxOrders: 4 } });
-  await b.bar(2);
+  await b.buy(2);
   assert.equal(b.e().state.exitOnly, true, '하루 횟수에 닿음');
   // 마감 봉을 놓쳐 같은 날(KST) 안에 신호가 확정된 것과 같은 상태: 자료만 아래로 바꾼다
   b.e().state.signal = null;
@@ -326,7 +328,7 @@ test('15분봉: 막 마감된 봉이 평균 위일 때만, 봉마다 한 번, 5�
   assert.equal(run({ bars: [] }).action, 'hold');
 });
 
-test('값 검증: 1회분 5,002원은 거부하고 5,003원은 받는다. 횟수는 40 또는 10', () => {
+test('값 검증: 1회분 5,002원은 거부하고 5,003원은 받는다. 첫 매수는 1/40 또는 1/10', () => {
   const v = (o) => validateParams('infinite', { ...P, ...o });
   assert.deepEqual(v({}), { ok: true, errors: [] });
   assert.equal(MIN_UNIT_KRW, 5002.5);
@@ -337,61 +339,65 @@ test('값 검증: 1회분 5,002원은 거부하고 5,003원은 받는다. 횟수
   assert.ok(unitOrderKrw({ budgetKrw: 5003 * 40, splits: 40 }) >= 5000, '수수료를 빼고도 최소 주문 이상');
   assert.ok(unitOrderKrw({ budgetKrw: 5002 * 40, splits: 40 }) < 5000);
   assert.equal(v({ budgetKrw: 5003 * 10, splits: 10 }).ok, true);
-  for (const bad of [{ splits: 20 }, { takePct: 0 }, { takePct: 21 }, { takePct: 5.123 }, { maDays: 4 }, { maDays: 101 }, { maDays: 20.5 }, { budgetKrw: NaN }]) assert.equal(v(bad).ok, false, JSON.stringify(bad));
-  assert.deepEqual(PARAM_SPECS.infinite.map((s) => s.key), ['budgetKrw', 'splits', 'takePct', 'maDays']);
+  for (const bad of [{ splits: 20 }, { takePct: 0.49 }, { dropPct: 0.4 }, { dropPct: 10.1 }, { dropPct: 2.123 }, { dropPct: undefined }, { takePct: 0 }, { takePct: 21 }, { takePct: 5.123 }, { maDays: 4 }, { maDays: 101 }, { maDays: 20.5 }, { budgetKrw: NaN }]) assert.equal(v(bad).ok, false, JSON.stringify(bad));
+  assert.deepEqual(PARAM_SPECS.infinite.map((s) => s.key), ['budgetKrw', 'splits', 'takePct', 'dropPct', 'maDays']);
+  for (const ok of [{ takePct: 0.5 }, { dropPct: 0.5 }, { dropPct: 10 }, { takePct: 1.25 }]) assert.equal(v(ok).ok, true, JSON.stringify(ok));
   assert.equal(validateParams('trend', P).ok, false);
 });
 
-// ---------- 회차 ----------
-test('회차: 체결된 돈 ÷ 1회분. 40회에서 끝나고 41회는 없다', () => {
-  const cycle = { ...freshCycle(), budget: 250000, unit: 6250, splits: 40 };
-  const at = (cost) => cycleProgress({ position: { qty: 1, cost, avgPrice: 1 }, cycle, params: P });
-  assert.equal(cycleProgress({ params: P }).round, 0);
-  assert.deepEqual([at(6250).round, at(6250 * 12).round, at(6250 * 39).round, at(6250 * 39).done], [1, 12, 39, false]);
-  assert.deepEqual([at(6250 * 40).round, at(6250 * 40).done, at(6250 * 40).order], [40, true, 0]);
-  assert.equal(at(3000).round, 1, '적게 사졌어도 보유 중이면 1회');
-  assert.equal(at(6250 * 39 + 2000).done, true, '남은 돈으로 최소 주문을 못 내면 끝난 것');
-  const full = run({ position: { qty: 2.5, cost: 250000, avgPrice: 100000 }, cycle });
+// ---------- 단계 ----------
+test('단계: 산 돈으로 센다. 5단계에서 끝나고 6단계는 없다', () => {
+  const at = (cost) => cycleProgress({ position: { qty: 1, cost, avgPrice: 1 }, cycle: CY, params: P });
+  assert.deepEqual([cycleProgress({ params: P }).round, cycleProgress({ params: P }).steps], [0, 5]);
+  // 250,000원: 6,250 → 12,500 → 37,500 → 112,500 → 81,250
+  assert.deepEqual([6250, 18750, 56250, 168750, 250000].map((x) => at(x).round), [1, 2, 3, 4, 5]);
+  assert.deepEqual([at(168750).done, at(250000).done, at(250000).order], [false, true, 0]);
+  assert.deepEqual([6250, 18750, 56250, 168750].map((x) => at(x).order), [12493, 37481, 112443, 81209]);
+  assert.equal(at(3000).round, 1, '적게 사졌어도 보유 중이면 1단계');
+  assert.equal(at(246000).done, true, '남은 돈으로 최소 주문을 못 내면 끝난 것');
+  const full = run({ position: { qty: 2.5, cost: 250000, avgPrice: 100000 }, cycle: CY });
   assert.deepEqual([full.action, full.indicators.wait, full.indicators.nextBuyAt, full.indicators.done], ['hold', 'done', null, true]);
 });
 
-test('40회까지 15분마다 사고, 다 사면 한 번 알린 뒤 41번째는 사지 않고 익절을 기다린다', async () => {
+test('5단계까지 사고, 다 사면 한 번 알린 뒤 6번째는 사지 않고 익절을 기다린다. 15분봉이 2% 넘게 내려오지 않으면 더 사지 않는다', async () => {
   const b = bench({ params: { budgetKrw: 250000, splits: 40 } });
   await b.m.start('s1');
   assert.equal(b.pos(), null, '시작한 뒤 처음 마감되는 봉부터');
-  await b.bar(39);
-  assert.deepEqual([b.ind().round, b.ind().done, b.count('buy'), b.notices('splits-done').length], [38, false, 39, 0]); // ind는 매수 직전 판단
-  await b.bar();
-  assert.equal(b.count('buy'), 40);
-  await b.bar(5);
-  assert.deepEqual([b.count('buy'), b.ind().round, b.ind().done, b.notices('splits-done').length], [40, 40, true, 1]);
-  assert.ok(b.pos().cost <= 250000);
-  assert.deepEqual(b.logs.filter((l) => l.kind === 'buy').map((l) => l.round), Array.from({ length: 40 }, (_, i) => i + 1));
+  await b.bar(4);
+  assert.equal(b.count('buy'), 1, '값이 그대로면 첫 매수 한 번뿐');
+  await b.buy(3);
+  assert.deepEqual([b.ind().round, b.ind().done, b.count('buy'), b.notices('splits-done').length], [3, false, 4, 0]); // ind는 매수 직전 판단
+  await b.buy();
+  assert.equal(b.count('buy'), 5);
+  await b.buy(2);
+  assert.deepEqual([b.count('buy'), b.ind().round, b.ind().done, b.notices('splits-done').length], [5, 5, true, 1]);
+  assert.ok(b.pos().cost <= 250000 && b.pos().cost > 249995);
+  assert.deepEqual(b.logs.filter((l) => l.kind === 'buy').map((l) => [l.round, l.steps, l.krw]), [[1, 5, 6246], [2, 5, 12492], [3, 5, 37476], [4, 5, 112428], [5, 5, 81233]]);
   b.make();
   await b.m.start('s1');
-  await b.bar(2);
-  assert.deepEqual([b.count('buy'), b.notices('splits-done').length], [40, 1], '다시 켜도 또 알리지 않는다');
+  await b.buy();
+  assert.deepEqual([b.count('buy'), b.notices('splits-done').length, b.count('sell')], [5, 1, 0], '다시 켜도 또 알리지 않는다');
   await b.tick(105001);
   assert.equal(b.pos(), null);
   assert.equal(b.notices('take-profit').length, 1);
 });
 
-test('직접 추가 매수도 회차에 들어가고, 남은 돈을 넘기지 않는다', async () => {
+test('직접 추가 매수도 산 돈에 들어가고, 남은 돈을 넘기지 않는다', async () => {
   const b = bench();
   await b.m.start('s1');
-  await b.bar(2);
-  const r = await b.m.manualBuy('s1', { krw: 29985, expectAdd: true });
+  await b.buy();
+  assert.match((await b.m.manualBuy('s1', { krw: 95000, expectAdd: true })).error, /한도/);
+  const r = await b.m.manualBuy('s1', { krw: 19980, expectAdd: true });
   assert.equal(r.ok, true, r.error);
   await b.tick(100000);
-  assert.equal(b.ind().round, 5);
-  assert.match((await b.m.manualBuy('s1', { krw: 60000, expectAdd: true })).error, /한도/);
-  await b.bar(7);
+  assert.equal(b.ind().round, 2);
+  await b.buy(3);
   assert.equal(b.ind().done, true);
-  assert.equal(b.count('buy'), 2 + 1 + 5);
+  assert.deepEqual(b.logs.filter((l) => l.kind === 'buy').map((l) => l.round), [1, 2, 3, 4]);
   assert.ok(b.pos().cost <= 100000);
 });
 
-test('사이클 도중에는 1회 금액·횟수가 고정이고, 바꾼 설정과 번 돈은 다음 사이클의 1회분에 들어간다', async () => {
+test('사이클 도중에는 쓸 돈과 첫 매수 크기가 고정이고, 바꾼 설정과 번 돈은 다음 사이클의 쓸 돈에 들어간다', async () => {
   const b = bench({ reinvest: true, params: { budgetKrw: 250000, splits: 10 } });
   await b.m.start('s1');
   await b.bar();
@@ -402,9 +408,9 @@ test('사이클 도중에는 1회 금액·횟수가 고정이고, 바꾼 설정�
   b.settings.slots[0].params.infinite.takePct = 10;
   b.m.sync(b.settings.slots);
   await b.m.start('s1');
-  await b.bar();
+  await b.buy();
   assert.deepEqual([b.e().state.cycle.unit, b.e().state.cycle.splits, b.ind().splits], [unit, 10, 10]);
-  assert.ok(Math.abs(b.pos().cost - 50000) < 2);
+  near(b.pos().cost, 75000, 3);
   await b.tick(105100);
   assert.ok(b.pos(), '익절 기준은 바로 바뀐다');
   await b.tick(110100);
@@ -541,10 +547,11 @@ test('Review: 직접 사기는 아직 판단하지 않은 새 하루 봉의 신�
 });
 
 // ---------- 재시작·주문 실패 ----------
-test('같은 15분봉에서 다시 켜도 한 번만 산다. 회차와 사이클을 이어 간다', async () => {
+test('같은 15분봉에서 다시 켜도 한 번만 산다. 단계와 사이클을 이어 간다', async () => {
   const b = bench();
   await b.m.start('s1');
-  await b.bar(2);
+  await b.buy(2);
+  b.dip = true;
   for (let i = 0; i < 3; i++) {
     b.make();
     assert.deepEqual(b.m.restored, ['s1']);
@@ -560,7 +567,8 @@ test('같은 15분봉에서 다시 켜도 한 번만 산다. 회차와 사이클
 test('꺼졌다 켜진 봉이 이미 지나갔어도 놓친 봉을 몰아 사지 않는다(3시간)', async () => {
   const b = bench();
   await b.m.start('s1');
-  await b.bar(2);
+  await b.buy(2);
+  b.dip = true;
   b.now += 3 * HOUR + 7 * 60000; // 봉 마감 7분 뒤
   b.make();
   await b.m.start('s1');
@@ -575,7 +583,7 @@ test('꺼졌다 켜진 봉이 이미 지나갔어도 놓친 봉을 몰아 사지
   assert.ok(b.count('buy') <= 4, `한 번을 넘지 않는다: ${b.count('buy')}`);
 });
 
-test('주문 직후 꺼짐: 체결된 매수는 잔고로 찾아 회차에 넣고(다시 사지 않음), 체결 안 됐으면 그냥 이어 간다', async () => {
+test('주문 직후 꺼짐: 체결된 매수는 잔고로 찾아 단계에 넣고(다시 사지 않음), 체결 안 됐으면 그냥 이어 간다', async () => {
   for (const filled of [true, false]) {
     const b = bench();
     await b.m.start('s1');
@@ -588,6 +596,7 @@ test('주문 직후 꺼짐: 체결된 매수는 잔고로 찾아 회차에 넣�
       return new Promise(() => {});
     };
     b.now = (Math.floor(b.now / BAR) + 1) * BAR + 6000;
+    b.dip = true;
     b.m.heartbeat();
     for (let i = 0; i < 40 && !snap; i++) await new Promise((r) => setImmediate(r));
     assert.equal(snap.slots.s1.pendingOrder.side, 'buy');
@@ -595,6 +604,7 @@ test('주문 직후 꺼짐: 체결된 매수는 잔고로 찾아 회차에 넣�
     b.saved = snap;
     b.broker.marketBuy = real;
     b.make();
+    b.dip = true;
     await b.m.start('s1');
     await b.tick(100000);
     assert.equal(b.e().state.pendingOrder, null);
@@ -630,7 +640,7 @@ function liveWorld() {
   return w;
 }
 
-test('응답 없는 실거래 주문: 멈추지 않고 확인될 때까지 사지 않으며, 체결이면 회차에 정확히 한 번 들어간다', async () => {
+test('응답 없는 실거래 주문: 멈추지 않고 확인될 때까지 사지 않으며, 체결이면 단계에 정확히 한 번 들어간다', async () => {
   const w = liveWorld();
   const b = bench({ mode: 'live', broker: w.broker });
   await b.m.start('s1');
@@ -647,7 +657,7 @@ test('응답 없는 실거래 주문: 멈추지 않고 확인될 때까지 사�
   assert.equal(b.e().state.pendingOrder, null);
   await b.tick(100000);
   assert.deepEqual([b.ind().round, b.pos().buys, w.orders.length], [1, 1, 1]);
-  await b.bar();
+  await b.buy();
   assert.deepEqual([b.logs.filter((l) => l.kind === 'buy').at(-1).round, w.orders.length], [2, 2]);
 });
 
@@ -699,18 +709,18 @@ test('LiveBroker.ledgerQty: 체결을 기다리는 주문이 있거나 DRY-RUN�
   assert.equal(await lb.ledgerQty('KRW-BTC'), null);
 });
 
-test('주문이 거절되면 회차가 그대로다. 보유 중이면 매도가 여러 번 실패해도 멈추지 않고, 없으면 3번째에 멈춘다', async () => {
+test('주문이 거절되면 단계가 그대로다. 보유 중이면 매도가 여러 번 실패해도 멈추지 않고, 없으면 3번째에 멈춘다', async () => {
   const b = bench();
   await b.m.start('s1');
   await b.bar();
   const real = b.broker.marketBuy.bind(b.broker);
   let calls = 0;
   b.broker.marketBuy = async () => { calls += 1; throw new BrokerError('거절', 'x'); };
-  await b.bar();
+  await b.buy();
   await b.tick(100000);
   assert.deepEqual([calls, b.pos().buys, b.e().state.pendingOrder], [1, 1, null]);
   b.broker.marketBuy = real;
-  await b.bar();
+  await b.buy();
   assert.equal(b.pos().buys, 2);
   const errors = b.count('error');
   b.broker.marketSell = async () => { throw new BrokerError('거절', 'x'); };
@@ -730,7 +740,7 @@ test('주문이 거절되면 회차가 그대로다. 보유 중이면 매도가 
 test('잔고 부족·서버 한도 거부는 오류로 세지 않는다. 로그는 한 번, 봉마다 한 번만 다시 보고 멈추지 않는다', async () => {
   const b = bench({ krw: 15000 });
   await b.m.start('s1');
-  await b.bar(5);
+  await b.buy(5);
   assert.deepEqual([b.count('buy'), b.logs.filter((l) => /잔고 부족/.test(l.msg)).length, b.e().running, b.e().orderErrors], [1, 1, true, 0]);
   const c = bench();
   await c.m.start('s1');
@@ -740,7 +750,7 @@ test('잔고 부족·서버 한도 거부는 오류로 세지 않는다. 로그�
   assert.deepEqual([c.e().running, calls, c.logs.filter((l) => /매수하지 않음/.test(l.msg)).length], [true, 4, 1]);
 });
 
-test('부분 체결: 산 만큼만 회차에 넣고, 덜 팔린 익절의 나머지는 같은 사이클로 두었다 마저 판다', async () => {
+test('부분 체결: 산 만큼만 단계에 넣고, 덜 팔린 익절의 나머지는 같은 사이클로 두었다 마저 판다', async () => {
   const b = bench();
   await b.m.start('s1');
   const buy = b.broker.marketBuy.bind(b.broker);
@@ -748,7 +758,7 @@ test('부분 체결: 산 만큼만 회차에 넣고, 덜 팔린 익절의 나머
   await b.bar();
   near(b.pos().cost, 6000, 2);
   b.broker.marketBuy = buy;
-  await b.bar(3);
+  await b.buy(2);
   const sell = b.broker.marketSell.bind(b.broker);
   b.broker.marketSell = (m, q) => sell(m, q / 2);
   const { qty, cost } = b.pos();
@@ -836,18 +846,18 @@ test('오래된 하루 봉으로 시작하면 경고하고 사지 않는다', as
 });
 
 // ---------- 하루 횟수·손실 한도 ----------
-test('두 종목이 하루 192번 사도 하루 한도에 막히지 않는다(기본 설정)', async () => {
+test('두 종목이 하루 종일 15분마다 사도 하루 한도에 막히지 않는다(기본 설정)', async () => {
   const slots = [defaultSlot('s1', 'KRW-BTC'), defaultSlot('s2', 'KRW-ETH')];
   assert.equal(defaultSettings2().account.dailyMaxOrders, 400);
   const b = bench({ slots, krw: 1e9, now: Date.UTC(2026, 11, 1, 15, 0, 7), params: { budgetKrw: 250000, splits: 40 } }); // KST 0시 직후
   for (const id of ['s1', 's2']) b.e(id).state.cycle.no = 1;
   await b.m.startAll();
-  // 40회를 다 사면 익절시켜 새 사이클로 이어 간다: 하루 종일 봉마다 산다
+  // 5단계를 다 사면 익절시켜 새 사이클로 이어 간다: 하루 종일 봉마다 산다(가장 바쁜 날)
   for (let i = 0; i < 95; i++) {
-    await b.bar();
+    await b.buy();
     for (const m of ['KRW-BTC', 'KRW-ETH']) {
       const id = m === 'KRW-BTC' ? 's1' : 's2';
-      if (b.pos(id)?.buys >= 30) { await b.tick(106000, m, 1000); b.prices[m] = 100000; }
+      if (b.pos(id)?.buys >= 5) { await b.tick(106000, m, 1000); b.prices[m] = 100000; }
     }
   }
   const day = b.m.data.account.dailyCount;
@@ -861,7 +871,7 @@ test('두 종목이 하루 192번 사도 하루 한도에 막히지 않는다(�
 test('하루 한도에 닿으면 새 매수만 쉬고 익절은 하며, 날짜가 바뀌면 다시 산다', async () => {
   const b = bench({ account: { dailyMaxOrders: 4 } });
   await b.m.start('s1');
-  await b.bar(6);
+  await b.buy(6);
   assert.deepEqual([b.count('buy'), b.e().running, b.halts.length], [3, true, 1]);
   await b.tick(106000);
   assert.equal(b.pos(), null);
@@ -877,28 +887,28 @@ test('손실 한도: 닿아도 매도 0건, 새 매수만 멈추고 익절은 �
   const slots = [defaultSlot('s1', 'KRW-BTC'), defaultSlot('s2', 'KRW-ETH')];
   const b = bench({ slots, account: { maxLossPct: 2 } });
   await b.m.startAll();
-  await b.bar(5);
+  await b.buy(3);
   const buys = b.count('buy');
-  await b.tick(90000); // 50,000원의 −10% = 5,000원 ≥ 200,000원의 2%
+  await b.tick(90000); // 90,000원의 −10% = 9,000원 ≥ 200,000원의 2%
   assert.ok(b.m.guard.tripped);
   assert.deepEqual([b.halts.length, b.halts[0].all, sells(b), !!b.pos(), !!b.pos('s2'), b.m.runningCount], [1, true, 0, true, true, 2]);
   await b.tick(10000);
   b.prices['KRW-BTC'] = 100000;
-  await b.bar(3);
+  await b.buy(3);
   assert.deepEqual([b.count('buy'), sells(b), b.halts.length], [buys, 0, 1], '값이 돌아와도 스스로 풀리지 않는다');
   assert.match((await b.m.manualBuy('s1', { krw: 6000, expectAdd: true })).error, /손실 한도/);
   b.make();
   await b.m.startAll();
-  await b.bar();
+  await b.buy();
   assert.deepEqual([b.count('buy'), !!b.m.guard.tripped, b.m.runningCount], [buys, true, 2]);
   await b.tick(106000);
   assert.deepEqual([b.pos(), b.count('sell'), b.notices('take-profit').length], [null, 1, 1], '익절은 작동한다');
   b.prices['KRW-BTC'] = 100000;
-  await b.bar();
+  await b.buy();
   assert.equal(b.pos(), null);
   assert.equal(b.m.releaseGuard(), true);
   assert.equal(b.m.releaseGuard(), false);
-  await b.bar();
+  await b.buy();
   assert.equal(b.pos().buys, 1);
   assert.ok(b.count('buy') >= buys + 2);
 });
@@ -906,7 +916,7 @@ test('손실 한도: 닿아도 매도 0건, 새 매수만 멈추고 익절은 �
 test('손실 한도 해제: 물린 채 풀면 그때부터 0에서 다시 세어 곧바로 또 멈추지 않는다. 시세를 모르면 풀지 않는다', async () => {
   const b = bench({ account: { maxLossPct: 3 } });
   await b.m.start('s1');
-  await b.bar(5);
+  await b.buy(3);
   await b.tick(90000);
   assert.ok(b.m.guard.tripped);
   b.prices['KRW-BTC'] = 0;
@@ -933,23 +943,25 @@ test('전략은 하나뿐이고, 02호 전략으로 저장된 종목은 시작�
   assert.equal(canChangeStrategy(s, 'trend', {}).ok, false);
 });
 
-test('시작 전 한도: 기본값은 .env 기본 한도 안이고, 1회분이나 쓸 돈이 한도보다 크면 고칠 값을 알린다', () => {
+test('시작 전 한도: 기본값은 .env 기본 한도 안이고, 가장 큰 매수나 쓸 돈이 한도보다 크면 고칠 값을 알린다', () => {
   const env = fs.readFileSync(new URL('../server/.env.example', import.meta.url), 'utf8');
   const val = (k) => Number(new RegExp(`^${k}=(\\d+)`, 'm').exec(env)[1]);
-  assert.deepEqual([val('MAX_ORDER_KRW'), val('MAX_MARKET_KRW'), val('DAILY_MAX_ORDERS')], [70000, 500000, 200]);
-  const lim = { mode: 'live', maxOrderKrw: 70000, maxMarketKrw: 500000 };
+  assert.deepEqual([val('MAX_ORDER_KRW'), val('MAX_MARKET_KRW'), val('DAILY_MAX_ORDERS')], [225000, 500000, 200]);
+  const lim = { mode: 'live', maxOrderKrw: 225000, maxMarketKrw: 500000 };
   const s = { ...defaultSlot('s1'), budgetMode: 'fixed' };
   assert.equal(startLimitError(s, lim), '');
+  assert.match(startLimitError(s, { ...lim, maxOrderKrw: 224000 }), /MAX_ORDER_KRW.*224,874원 이상/);
   s.params.infinite.budgetKrw = 600000;
-  assert.match(startLimitError(s, lim), /MAX_MARKET_KRW/);
+  s.safety.maxOrderLive = 300000;
+  assert.match(startLimitError(s, { ...lim, maxOrderKrw: 300000 }), /MAX_MARKET_KRW/);
   Object.assign(s.params.infinite, { budgetKrw: 1000000, splits: 10 });
-  s.safety.maxOrderLive = 200000;
+  s.safety.maxOrderLive = 600000;
   assert.match(startLimitError(s, { ...lim, maxMarketKrw: 0 }), /MAX_ORDER_KRW/);
   s.safety.maxOrderLive = 50000;
-  assert.match(startLimitError(s, lim), /1회 최대 주문금액\(실거래\)/);
+  assert.match(startLimitError(s, { ...lim, maxMarketKrw: 0 }), /1회 최대 주문금액\(실거래\)/);
 });
 
-test('휴대폰: 쓸 돈을 늘리거나 횟수를 줄여 1회분이 커지면 한도 늘리기로 본다', () => {
+test('휴대폰: 쓸 돈을 늘리거나 첫 매수를 키우면 한도 늘리기로 본다', () => {
   const a = { slots: [defaultSlot('s1')] };
   a.slots[0].params.infinite.budgetKrw = 250000;
   const set = (o) => { const n = structuredClone(a); Object.assign(n.slots[0].params.infinite, o); return n; };
@@ -985,23 +997,24 @@ test('서버 장부: 여러 번 나눠 사고 한 번에 팔면 묶인 돈이 0�
   }
 });
 
-test('요약 파일: 사이클·회차·이탈 신호·새 매수 멈춤을 담는다', async () => {
+test('요약 파일: 사이클·단계·이탈 신호·새 매수 멈춤을 담는다', async () => {
   const b = bench();
   await b.m.start('s1');
-  await b.bar(3);
+  await b.buy(3);
   b.e().state.signal = { ...b.e().state.signal, on: true };
   const r = buildReport({ mode: 'paper', now: b.now, slots: b.settings.slots, states: { s1: { ...b.e().state, buyBlock: 'x' } }, prices: { 'KRW-BTC': 100000 } });
   const m = r.markets[0];
   assert.equal(r.app, 'upbit-bot-03');
-  assert.deepEqual([m.cycle.no, m.cycle.round, m.cycle.splits, m.signal.on, m.buys_blocked], [1, 3, 10, true, true]);
-  near(m.cycle.spent, 30000, 5);
-  assert.deepEqual(m.params, { budgetKrw: 100000, splits: 10, takePct: 5, maDays: 20 });
+  assert.deepEqual([m.cycle.no, m.cycle.round, m.cycle.steps, m.cycle.splits, m.cycle.legacy, m.cycle.cutAt, m.signal.on, m.buys_blocked], [1, 3, 4, 10, false, null, true, true]);
+  near(m.cycle.spent, 90000, 5);
+  assert.deepEqual(m.params, { budgetKrw: 100000, splits: 10, takePct: 5, dropPct: 2, maDays: 20 });
 });
 
 test('화면·알림이 쓰는 값: 판단 결과의 indicators에 모두 있다', () => {
-  const i = run({ position: { qty: 0.0625, cost: 6250, avgPrice: 99950 }, cycle: { ...freshCycle(), no: 3, budget: 250000, unit: 6250, splits: 40 } }).indicators;
-  assert.deepEqual([i.cycleNo, i.round, i.splits, i.spent, i.left, i.unit, i.nextBuyKrw, i.nextBuyAt, i.signal], [3, 1, 40, 6250, 243750, 6250, 6250, T0 + BAR, 'off']);
+  const i = run({ position: { qty: 0.0625, cost: 6250, avgPrice: 99950 }, cycle: { ...CY, no: 3 } }).indicators;
+  assert.deepEqual([i.cycleNo, i.round, i.steps, i.splits, i.spent, i.left, i.unit, i.order, i.nextBuyAt, i.signal, i.cutAt], [3, 1, 5, 40, 6250, 243750, 6250, 12493, T0 + BAR, 'off', null]);
   near(i.takeLine, 99950 * 1.05);
+  near(i.addLine, 99950 * 0.98);
   near(i.maGap, 100000 / i.ma - 1);
   assert.equal(unitKrw(P), 6250);
 });
