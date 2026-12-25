@@ -278,7 +278,8 @@ test('서버 엔진(모의): import → 실행 → 15분봉 마감에 매수 →
     const s0 = await t.call('GET', '/api/engine/state');
     assert.equal(s0.body.owner, 'none');
 
-    const settings2 = browserSettings();
+    // 아침 요약은 꺼 둔다: 오전 9:10~12:00에 시험을 돌리면 요약 카톡이 섞인다
+    const settings2 = browserSettings({ notify: { on: true, paper: true, alerts: false, daily: false } });
     const imp = await t.call('POST', '/api/engine/import', {
       mode: 'paper',
       settings2,
