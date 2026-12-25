@@ -76,6 +76,6 @@ test('simplify-9 candleRank는 슬롯 순서, 화면·문구에 옛 전략 문�
   assert.ok(html.includes('id="bot-rsi"'));
   for (const f of ['index.html', 'main.js', 'DISCLAIMER.md', 'ui/points.js', 'ui/slots.js', 'lib/strategies.js', 'lib/bot.js', 'lib/slots.js', 'lib/bot-manager.js', 'server/engine-host.js', 'quickstart.html', 'manifest.webmanifest']) {
     const src = read(f);
-    for (const word of ['조정 매수', '돌파', '이평', "'dip'", 'risePct', 'stopPct', 'dropBase', "'vb'", "'ma'", 'hybrid', 'pullback', '추세 몫', '단타', '눌림', 'corePct', 'gapMult', '무한매수', '나눠 살 횟수', '회차']) assert.ok(!src.includes(word), `${f}에 "${word}" 남음`);
+    for (const word of ['조정 매수', '이평', "'dip'", 'risePct', 'stopPct', 'dropBase', "'vb'", "'ma'", 'hybrid', 'pullback', '추세 몫', '눌림', 'corePct', 'gapMult', '무한매수', '나눠 살 횟수', '회차', '첫 매수 크기']) assert.ok(!src.includes(word), `${f}에 "${word}" 남음`);
   }
 });

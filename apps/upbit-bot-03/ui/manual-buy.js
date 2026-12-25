@@ -2,7 +2,7 @@
 // 외부 데이터는 textContent로만 넣는다. 업비트 공개 API를 직접 부르지 않는다
 import { MIN_ORDER_KRW, FEE_RATE, floor8 } from '../lib/market-rules.js';
 import { mergeBuy } from '../lib/bot.js';
-import { takeLine, nextSpend, orderKrwOf } from '../lib/strategies.js';
+import { takeLine, trailState, nextSpend, orderKrwOf, minBudgetKrw, CYCLE_RULE, DOUBLE_RULE } from '../lib/strategies.js';
 
 const won = (n) => (Number.isFinite(n) ? `${Math.round(n).toLocaleString('ko-KR')}원` : '-');
 
@@ -13,13 +13,13 @@ export function minPositive(...xs) {
 }
 
 /**
- * 기본 주문금액: 봇이 다음에 살 금액(첫 매수 또는 산 돈의 2배). 1회 최대로 자른다. 옛 규칙 보유분은 1회분
- * @param {{params:{budgetKrw, splits}, position?:object|null, legacy?:boolean, maxOrderKrw?:number, feeRate?:number}} o
+ * 기본 주문금액: 비어 있으면 쓸 돈 전부, 보유 중이면 남은 돈(2배 물타기 보유분은 다음에 살 금액). 1회 최대로 자른다
+ * @param {{params:{budgetKrw, splits}, position?:object|null, rule?:string, maxOrderKrw?:number, feeRate?:number}} o rule: 지금 따르는 규칙(strategies.js ruleOf)
  */
-export function defaultBuyKrw({ params = {}, position = null, legacy = false, maxOrderKrw = 0, feeRate = FEE_RATE }) {
-  const unit = params.budgetKrw / params.splits;
-  const spent = position?.cost || 0;
-  let krw = Math.min(orderKrwOf(legacy ? unit : nextSpend({ budget: params.budgetKrw, unit, spent, feeRate }), feeRate), budgetLeft({ params, position, feeRate }));
+export function defaultBuyKrw({ params = {}, position = null, rule = CYCLE_RULE, maxOrderKrw = 0, feeRate = FEE_RATE }) {
+  const next = rule === CYCLE_RULE ? params.budgetKrw
+    : rule === DOUBLE_RULE ? nextSpend({ budget: params.budgetKrw, unit: params.budgetKrw / params.splits, spent: position?.cost || 0, feeRate }) : params.budgetKrw / params.splits;
+  let krw = Math.min(orderKrwOf(next, feeRate), budgetLeft({ params, position, feeRate }));
   if (maxOrderKrw > 0) krw = Math.min(krw, maxOrderKrw);
   return Number.isFinite(krw) && krw > 0 ? krw : 0;
 }
@@ -30,17 +30,20 @@ export function budgetLeft({ params = {}, position = null, feeRate = FEE_RATE })
 }
 
 /**
- * 매수 미리보기: 예상 수량·수수료·총 차감, 보유 중이면 합친 뒤 평균 매입가와 익절가
- * @param {{krw, price, feeRate?, position?, params?}} o
+ * 매수 미리보기: 예상 수량·수수료·총 차감, 보유 중이면 합친 뒤 평균 매입가와 매도선(옛 규칙 보유분은 익절가)
+ * @param {{krw, price, feeRate?, position?, cycle?, rule?, params?}} o
  */
-export function buyPreview({ krw, price, feeRate = FEE_RATE, position = null, params = {} }) {
+export function buyPreview({ krw, price, feeRate = FEE_RATE, position = null, cycle = null, rule = CYCLE_RULE, params = {} }) {
   if (!(krw > 0) || !(price > 0)) return null;
   const fee = krw * feeRate;
   const fill = { price, qty: floor8(krw / price), krw, fee };
   const out = { qty: fill.qty, fee, total: krw + fee, after: null, lines: [] };
   const after = mergeBuy(position, fill, 0, '');
   if (position) out.after = { qty: after.qty, avgPrice: after.avgPrice, buys: after.buys };
-  if (params.takePct > 0) out.lines.push({ kind: 'sell-up', label: '익절가', price: takeLine(after.avgPrice, params.takePct) });
+  if (rule === CYCLE_RULE) {
+    const t = trailState({ position: after, cycle: { ...(position ? cycle : null), rule }, trailPct: params.trailPct, feeRate });
+    if (t.line > 0) out.lines.push({ kind: 'sell-down', label: '매도선', price: t.line });
+  } else if (params.takePct > 0) out.lines.push({ kind: 'sell-up', label: '익절가', price: takeLine(after.avgPrice, params.takePct) });
   return out;
 }
 
@@ -56,6 +59,8 @@ export function checkManualBuy({ krw, price, availableKrw, maxOrderKrw = 0, feeR
     errors.push('주문금액을 원 단위 정수로 입력하세요');
   } else {
     if (krw < MIN_ORDER_KRW) errors.push(`최소 주문금액 ${MIN_ORDER_KRW.toLocaleString('ko-KR')}원`);
+    const min = minBudgetKrw(params || {});
+    if (!position && krw >= MIN_ORDER_KRW && krw < orderKrwOf(min, feeRate)) errors.push(`처음 살 때는 ${won(min)} 이상(내려가서 팔 때 업비트 최소 주문보다 작아지지 않게)`);
     if (maxOrderKrw > 0 && krw > maxOrderKrw) errors.push(`1회 최대 주문금액 ${won(maxOrderKrw)} 초과`);
     if (params && krw > budgetLeft({ params, position, feeRate })) errors.push(`이 종목 한도 ${won(params.budgetKrw)} 초과(남은 금액 ${won(budgetLeft({ params, position, feeRate }))})`);
     const need = krw * (1 + feeRate);
@@ -129,7 +134,7 @@ export function openBuyDialog(dlg, { getModel, onSubmit, returnFocus = null }) {
       ? `현재가 ${m.priceText} · 시장가라 실제 체결가는 조금 다를 수 있습니다`
       : '현재가 대기 중';
     const krw = parseKrw(krwInput.value);
-    const pv = buyPreview({ krw, price: m.price, feeRate: m.feeRate, position: m.position, params: m.params });
+    const pv = buyPreview({ krw, price: m.price, feeRate: m.feeRate, position: m.position, cycle: m.cycle, rule: m.rule, params: m.params });
     const box = q('buy-preview');
     box.replaceChildren();
     if (pv) {

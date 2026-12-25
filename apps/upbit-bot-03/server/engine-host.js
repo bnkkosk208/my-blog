@@ -20,7 +20,7 @@ import { kstDateKey } from '../lib/candles.js';
 import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
 import { createFileStorage } from './file-storage.js';
 import { writeFreshEngine } from './account-switch.js';
-import { STRATEGIES, unitKrw } from '../lib/strategies.js';
+import { STRATEGIES } from '../lib/strategies.js';
 import { buildReport, reportDue, writeReport } from './report.js';
 
 export const CONFIRM_PHRASE = '실거래 시작';
@@ -53,8 +53,8 @@ const bad = (status, code, message, extra = {}) => res(status, { ok: false, stat
 /**
  * v2.8 실거래에서 금액·한도를 늘리는 설정 변경인지(원격이면 PIN을 받는다)
  * - 계좌: 하루 최대 주문 횟수 증가, 하루 손실 한도 끄기·% 증가, 전체 손실 한도 % 증가
- * - 기존 종목: 1회 최대 주문금액(실거래, 0=제한 없음) 증가, 종목 한도 증가, 첫 매수 비율 증가(1/40 → 1/10)
- * - 추가 매수 간격 줄이기: 값이 조금만 떨어져도 돈을 다 쓰게 된다
+ * - 기존 종목: 1회 최대 주문금액(실거래, 0=제한 없음) 증가, 종목 한도 증가
+ * - 고점 대비 매도(%) 키우기: 팔 때까지 더 크게 잃을 수 있다. 옛 규칙 보유분의 첫 매수 비율·추가 매수 간격도 전처럼 본다
  * - 쓸 돈 방식 바꾸기: 총자산으로 자동과 직접 정하기는 어느 쪽으로 바꿔도 쓸 돈이 늘 수 있다
  * - 새 종목은 여기서 묻지 않는다(실거래 시작 때 PIN)
  */
@@ -77,7 +77,8 @@ export function raisesLimits(prev, next) {
     const pp = p.params?.[p.strategyId] || {};
     const np = n.params?.[n.strategyId] || {};
     if (Number(np.budgetKrw) > Number(pp.budgetKrw)) return true;
-    if (unitKrw(np) > unitKrw(pp) || Number(np.splits) < Number(pp.splits)) return true;
+    if (Number(np.trailPct) > Number(pp.trailPct)) return true;
+    if (Number(np.splits) < Number(pp.splits)) return true;
     if (Number(np.dropPct) < Number(pp.dropPct)) return true;
   }
   return false;
@@ -417,7 +418,7 @@ export function createEngineHost({
         if (plan) sendKakao(plan);
       } catch (e) { /* 무시 */ }
     });
-    // v2.12 모드별 종목 목록: 이 모드의 목록으로 바꿔 끼운다(처음이면 기본 종목 하나, 그 모드 보유 종목은 유지)
+    // v2.12 모드별 종목 목록: 이 모드의 목록으로 바꿔 끼운다(처음이면 기본 종목, 그 모드 보유 종목은 유지)
     if (settings && slotsForMode(settings, mode, storedStates()).changed) store.set(SETTINGS_KEY, settings);
     manager.sync(settings.slots);
     feed = createPriceFeed({
@@ -697,7 +698,7 @@ export function createEngineHost({
     }
   }
 
-  /** 쓸 돈 방식이나 추가 매수 간격을 모르는 예전 화면이 저장해도 서버의 값이 바뀌지 않게 채운다(옛 기본 익절 5%도 새 값으로 본다) */
+  /** 쓸 돈 방식이나 고점 대비 매도(%)를 모르는 예전 화면이 저장해도 서버의 값이 바뀌지 않게 채운다. 옛 규칙 보유분이 쓰는 값(익절·간격 등)은 늘 서버의 것을 쓴다 */
   function keepUnknown(raw) {
     if (!isObj(raw) || !Array.isArray(raw.slots)) return raw;
     return { ...raw, slots: raw.slots.map((n) => {
@@ -706,7 +707,7 @@ export function createEngineHost({
       const out = n.budgetMode === undefined ? { ...n, budgetMode: budgetModeOf(s, manager.mode) } : { ...n };
       const p = n.params?.[s.strategyId];
       const mine = s.params[s.strategyId];
-      if (isObj(p) && isOldParams(p)) out.params = { ...n.params, [s.strategyId]: { ...p, dropPct: mine.dropPct, ...(p.takePct === 5 ? { takePct: mine.takePct } : {}) } };
+      if (isObj(p)) out.params = { ...n.params, [s.strategyId]: { ...p, ...(isOldParams(p) ? { trailPct: mine.trailPct } : {}), splits: mine.splits, takePct: mine.takePct, dropPct: mine.dropPct, maDays: mine.maDays } };
       return out;
     }) };
   }
@@ -915,7 +916,7 @@ export function createEngineHost({
     }
     restored = was;
     restoredWhy = '서버가 다시 켜져서 실거래 종목은 자동으로 시작하지 않았어요(실거래 진입 확인 후 재개). ';
-    const msg = `서버 재시작 — 실거래 종목 ${was.length}개를 정지 상태로 두었습니다. 그동안 익절·이탈 매도·시간 손절도 하지 않습니다. 앱에서 실거래 진입 확인 후 재개하세요`;
+    const msg = `서버 재시작 — 실거래 종목 ${was.length}개를 정지 상태로 두었습니다. 그동안 고점 대비 매도도 하지 않습니다. 앱에서 실거래 진입 확인 후 재개하세요`;
     addLog({ at: now(), mode: 'live', kind: 'warn', market: '', msg });
     const s = notifySettings();
     if (s.on) sendKakao({ id: `live:restart:${bootId}`, text: clampText(`[실거래] ⏸ ${msg} · ${kstStamp(now())}`) });

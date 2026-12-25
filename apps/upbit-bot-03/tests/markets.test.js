@@ -1,4 +1,4 @@
-// 종목 자유 선택(v0.5.1, spec 13장): 허용 검사, 아주 싼 코인의 수량·가격, 실거래 시작 → 매수 → 매도(가짜 업비트)
+// 종목 자유 선택(v0.6.0, spec 13장): 허용 검사, 아주 싼 코인의 수량·가격, 실거래 시작 → 매수 → 매도(가짜 업비트)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -69,7 +69,7 @@ function fakeUpbit(market, price) {
     if (u.hostname !== 'api.upbit.com') throw new Error('업비트 외 호출 금지');
     if (u.pathname === '/v1/market/all') return json(200, [{ market, korean_name: '시험', english_name: 'T' }]);
     if (u.pathname.startsWith('/v1/candles/')) {
-      const list = u.pathname.endsWith('/days') ? makeDays(st.clock, { price: st.dayPrice }) : makeBars(st.clock, { price: st.price });
+      const list = u.pathname.endsWith('/days') ? makeDays(st.clock, { price: st.dayPrice }) : makeBars(st.clock, { price: st.price, rise: true });
       return json(200, list.reverse().map((c) => ({ candle_date_time_utc: new Date(c.t).toISOString().slice(0, 19), opening_price: c.o, high_price: c.h, low_price: c.l, trade_price: c.c, candle_acc_trade_volume: 1 })));
     }
     if (u.pathname === '/v1/ticker') return json(200, (u.searchParams.get('markets') || '').split(',').map((m) => ({ market: m, trade_price: st.price, signed_change_rate: 0, acc_trade_price_24h: 1e9 })));
@@ -137,20 +137,31 @@ async function boot(market, price, allowed) {
 }
 
 for (const [market, price] of [['KRW-SOL', 250000], ['KRW-BTT', 0.0006], ['KRW-BTC', 1.5e8]]) {
-  test(`ALLOWED_MARKETS=*: ${market}(${price}원)을 실거래로 시작 → 두 번 매수 → 익절로 모두 매도`, async () => {
+  test(`ALLOWED_MARKETS=*: ${market}(${price}원)을 실거래로 시작 → 한 번에 매수, 직접 두 번 매수 → 고점 대비 매도로 모두 매도`, async () => {
     const t = await boot(market, price, '*');
     try {
       assert.deepEqual((await t.start()).results, [{ id: 's1', ok: true }]);
-      for (const [n, p] of [[1, price], [2, price * 0.97]]) {
-        t.up.price = p;
-        t.up.clock = (Math.floor(t.up.clock / BAR) + 1) * BAR + 6000;
-        await t.until(async () => (await t.state()).state.position?.buys === n, `${n}번째 매수`);
+      const nextBar = () => { t.up.clock = (Math.floor(t.up.clock / BAR) + 1) * BAR + 6000; };
+      const dropped = async (msg) => {
+        t.up.price = price * 1.1;
+        await t.until(async () => (await t.state()).state.cycle.high >= price * 1.0999, `${msg} 고점`);
+        t.up.price = price * 1.1 * 0.945;
+        await t.until(async () => !(await t.state()).state.position, `${msg} 매도`);
+        assert.ok(Number(t.up.coin) / 1e8 * t.up.price < 1);
+      };
+      nextBar();
+      await t.until(async () => (await t.state()).state.position?.buys === 1, '매수');
+      await dropped('한 번에 산 것');
+      // 직접 두 번 나눠 산 것도 수량을 남기거나 모자라지 않게 한 번에 판다
+      t.up.price = price;
+      for (const [n, krw] of [[1, 20000], [2, 7000]]) {
+        const r = await t.call('POST', '/api/engine/buy', { id: 's1', krw, expectAdd: n > 1, confirmPhrase: CONFIRM_PHRASE });
+        assert.equal(r.result?.ok, true, JSON.stringify(r));
+        assert.equal((await t.state()).state.position.buys, n);
       }
-      t.up.price = price * 1.1;
-      await t.until(async () => !(await t.state()).state.position, '익절');
-      assert.deepEqual(t.up.sent.map((b) => [b.market, b.side]), [[market, 'bid'], [market, 'bid'], [market, 'ask']]);
+      await dropped('나눠 산 것');
+      assert.deepEqual(t.up.sent.map((b) => [b.market, b.side]), ['bid', 'ask', 'bid', 'bid', 'ask'].map((x) => [market, x]));
       assert.equal(t.up.refused.length, 0, '업비트가 수량 부족으로 거부하지 않는다');
-      assert.ok(Number(t.up.coin) / 1e8 * t.up.price < 1);
       await sleep(30);
       assert.deepEqual((await t.call('GET', '/api/positions')).live, {});
       assert.equal((await t.state()).state.buyBlock, '');

@@ -1,7 +1,7 @@
 // 번 돈 다시 투자(v0.5): 쓸 돈 = 정한 돈 + 그 뒤 손익, 한도, 다시 세기, 재시작
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reinvestedParams, reinvestGain, ladder, POOR_MSG } from '../lib/strategies.js';
+import { reinvestedParams, reinvestGain, orderKrwOf } from '../lib/strategies.js';
 import { activeParams, defaultSlot, normalizeSlot, slotConfig, copySlotSettings } from '../lib/slots.js';
 import { raisesLimits } from '../server/engine-host.js';
 import { buildReport } from '../server/report.js';
@@ -29,10 +29,9 @@ test('계산: 번 만큼 늘고 잃은 만큼 준다. 늘어난 돈은 1회 최�
   assert.equal(b(NaN), 250000);
   assert.equal(b(600000, { maxMarketKrw: 500000 }), 500000);
   assert.equal(b(10000, { maxMarketKrw: 40000 }), 250000);
-  // 가장 큰 매수(1/40이면 쓸 돈의 45%)가 1회 최대에 딱 걸리는 돈까지
-  const capped = reinvestedParams(P, 1e7, { maxOrderKrw: 225000 });
-  assert.equal(capped.budgetKrw, 500250);
-  assert.ok(ladder(capped).max <= 225000 && ladder(capped).max > 224990, String(ladder(capped).max));
+  // 한 번에 살 돈이 1회 최대에 딱 걸리는 돈까지
+  const capped = reinvestedParams(P, 1e7, { maxOrderKrw: 300000 });
+  assert.equal(orderKrwOf(capped.budgetKrw), 300000);
   assert.equal(P.budgetKrw, 250000, '설정값은 바꾸지 않는다');
   assert.equal(reinvestGain({ market: 'KRW-BTC', base: 250000, gain: 7 }, 'KRW-BTC', P), 7);
   assert.equal(reinvestGain({ market: 'KRW-BTC', base: 250000, gain: 7 }, 'KRW-ETH', P), 0);
@@ -43,17 +42,17 @@ test('엔진: 벌고 나면 다음 사이클의 쓸 돈이 그만큼 커지고, 
   for (const exit of [120000, 95000]) {
     const b = ib();
     await b.m.start('s1');
-    await b.buy(2);
-    near(b.pos().cost, 75000, 3);
+    await b.bar();
+    near(b.pos().cost, 250000, 3);
     await sellAt(b, exit);
     const gain = b.e().state.reinvest.gain;
     assert.equal(gain, b.e().state.realizedPnl);
     assert.equal(gain > 0, exit > 100000);
     assert.deepEqual(activeParams(b.settings.slots[0], b.e().state, { mode: 'paper' }), b.e().params);
     await b.bar();
-    near(b.pos().cost, (250000 + gain) / 10, 2);
+    near(b.pos().cost, 250000 + gain, 2);
     const a = activeParams(b.settings.slots[0], b.e().state, { mode: 'paper' });
-    assert.deepEqual([a.budgetKrw, a.splits], [b.e().state.cycle.budget, 10]);
+    assert.equal(a.budgetKrw, b.e().state.cycle.budget);
   }
 });
 
@@ -64,7 +63,7 @@ test('끄면 늘 정한 돈만 쓴다', async () => {
   await sellAt(b, 120000);
   assert.equal(b.e().state.reinvest, null);
   await b.bar();
-  near(b.pos().cost, 25000);
+  near(b.pos().cost, 250000);
 });
 
 test('다시 세기: 정한 돈을 바꿔 시작하면 0부터. 다시 켜져도 기록은 이어지고, 끄고 시작하면 지운다', async () => {
@@ -91,7 +90,7 @@ test('다시 세기: 정한 돈을 바꿔 시작하면 0부터. 다시 켜져도
   await b.m.start('s1');
   assert.deepEqual(b.m.get('s1').state.reinvest, { market: 'KRW-BTC', base: 300000, gain: 0 });
   await b.bar();
-  near(b.pos().cost, 30000);
+  near(b.pos().cost, 300000);
   b.m.stop('s1');
   b.settings.slots[0].reinvest = false;
   await b.m.start('s1');
@@ -99,12 +98,12 @@ test('다시 세기: 정한 돈을 바꿔 시작하면 0부터. 다시 켜져도
 });
 
 test('서버 한도: 번 돈이 커져도 종목당 한도 안에서만 산다. 손실 한도는 정한 돈 기준', async () => {
-  const b = ib({ getCaps: () => ({ maxOrderKrw: 200000, maxMarketKrw: 275000 }) });
+  const b = ib({ getCaps: () => ({ maxOrderKrw: 300000, maxMarketKrw: 275000 }) });
   await b.m.start('s1');
   b.e().state.reinvest.gain = 300000;
   assert.equal(b.e().params.budgetKrw, 275000);
-  await b.buy(5);
-  assert.deepEqual([b.count('buy'), b.ind().done], [4, true]);
+  await b.bar(3);
+  assert.equal(b.count('buy'), 1);
   assert.ok(b.pos().cost <= 275000 && b.pos().cost > 274990);
   assert.equal(b.m.lossView().budget, 250000);
 });
@@ -136,30 +135,40 @@ test('시험 모드(DRY_RUN) 체결의 손익은 쓸 돈에 더하지 않는다:
   }
   b = ib({ mode: 'live', broker });
   await b.m.start('s1');
-  await b.buy(2);
+  await b.bar();
   assert.equal(b.pos().dryRun, true);
   await sellAt(b, 140000);
   assert.ok(b.e().state.realizedPnl > 10000);
   assert.equal(b.e().state.reinvest.gain, 0);
   dry = false;
   await b.bar();
-  near(b.pos().cost, 25000);
+  near(b.pos().cost, 250000);
   await sellAt(b, 110000);
-  assert.ok(b.e().state.reinvest.gain > 2000 && b.e().state.reinvest.gain < 3000, '실제 체결부터 센다');
+  assert.ok(b.e().state.reinvest.gain > 20000 && b.e().state.reinvest.gain < 30000, '실제 체결부터 센다');
 });
 
-test('돈이 많이 줄어 1회분이 최소 주문보다 작으면 사지 않고 한 번만 알리며, 멈추거나 오류로 세지 않는다', async () => {
-  const b = ib({ params: { budgetKrw: 250000, splits: 40 } });
+test('돈이 많이 줄어 6,000원보다 작으면 사지 않고 한 번만 알리며, 멈추거나 오류로 세지 않는다', async () => {
+  const b = ib();
   await b.m.start('s1');
-  b.e().state.reinvest.gain = -60000; // 1회분 4,750원
+  b.e().state.reinvest.gain = -244001; // 5,999원
   await b.bar(3);
-  assert.deepEqual([b.pos(), b.ind().wait, b.logs.filter((l) => l.msg.includes(POOR_MSG)).length], [null, 'poor', 1]);
+  assert.deepEqual([b.pos(), b.ind().wait, b.logs.filter((l) => /쓸 돈을 늘리세요\(6,000원 이상\)/.test(l.msg)).length], [null, 'poor', 1]);
   assert.match((await b.m.manualBuy('s1', { krw: 6000 })).error, /모자라요/);
   assert.deepEqual([b.e().running, b.e().state.error], [true, null]);
-  b.e().state.reinvest.gain = -40000; // 1회분 5,250원
+  b.e().state.reinvest.gain = -244000; // 6,000원
   await b.bar();
   assert.equal(b.pos().buys, 1);
   // 산 뒤에 줄어도 도는 사이클의 돈은 그대로다
+  b.e().state.reinvest.gain = -250000;
+  await b.bar(2);
+  assert.deepEqual([b.e().state.cycle.budget, b.count('buy')], [6000, 1]);
+});
+
+test('옛 물타기 사이클은 그때 정한 돈으로 끝까지 산다. 도는 중 번 돈 기록이 바뀌어도 같다', async () => {
+  const b = ib({ old: true, params: { budgetKrw: 250000, splits: 40 } });
+  await b.m.start('s1');
+  b.e().state.reinvest.gain = -40000;
+  await b.buy(); // 쓸 돈 210,000원의 1/40 = 5,250원
   b.e().state.reinvest.gain = -200000;
   await b.buy();
   near(b.pos().cost, 5250 * 3, 3);

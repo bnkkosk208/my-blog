@@ -32,7 +32,7 @@ function fakeUpbit() {
     if (u.pathname === '/v1/ticker') return json(200, [{ market: 'KRW-BTC', trade_price: st.price, signed_change_rate: 0, acc_trade_price_24h: 1 }]);
     if (u.pathname === '/v1/market/all') return json(200, []);
     if (u.pathname.startsWith('/v1/candles/')) {
-      const list = u.pathname.endsWith('/days') ? makeDays(st.now()) : makeBars(st.now());
+      const list = u.pathname.endsWith('/days') ? makeDays(st.now()) : makeBars(st.now(), { rise: true });
       return json(200, list.reverse().map((c) => ({ candle_date_time_utc: new Date(c.t).toISOString().slice(0, 19), opening_price: c.o, high_price: c.h, low_price: c.l, trade_price: c.c, candle_acc_trade_volume: 1 })));
     }
     if (u.pathname === '/v1/accounts') return json(200, [{ currency: 'KRW', balance: String(st.krw), locked: '0' }, { currency: 'BTC', balance: st.btc.toFixed(8), locked: '0' }]);
@@ -89,12 +89,12 @@ async function serve({ dir = tmp(), upbit = fakeUpbit(), env = {}, now } = {}) {
   };
 }
 
-/** 실거래 봇 한 종목 + 실제 서버(1만 → 2만 → 6만 → 1만 원). bar(가격)은 15분봉을 하나 마감시키고, buy(가격)은 보유 중이면 3% 낮게 마감시켜 추가 매수까지 하게 하고, step(가격)은 시간만 보낸다 */
-async function rig({ ...o } = {}) {
+/** 실거래 봇 한 종목 + 실제 서버. old(기본)면 v0.5 보유분(2배 물타기, 1만 → 2만 → 6만 → 1만 원)을 다루고, 아니면 신고가 돌파로 사고판다. bar(가격)은 15분봉을 하나 마감시키고, buy(가격)은 보유 중이면 3% 낮게 마감시켜 추가 매수까지 하게 하고, step(가격)은 시간만 보낸다 */
+async function rig({ old = true, ...o } = {}) {
   let b = null;
   const s = await serve({ env: { MAX_ORDER_KRW: '100000' }, ...o, now: () => b?.now ?? Date.now() });
   const broker = new LiveBroker({ baseUrl: s.base, getToken: () => TOKEN, pollMs: 1, pollMax: 5, botId: 'upbitbot03' });
-  b = bench({ mode: 'live', broker, saved: o.saved || null, params: { budgetKrw: 100000, ...(o.params || {}) }, reinvest: !!o.reinvest, getCaps: () => ({ maxOrderKrw: Number(o.env?.MAX_ORDER_KRW || 100000), maxMarketKrw: Number(o.env?.MAX_MARKET_KRW || 100000) }), account: { dailyMaxOrders: 1000 }, slots: [{ ...defaultSlot('s1'), safety: { maxOrderPaper: 0, maxOrderLive: 100000 } }] });
+  b = bench({ old, mode: 'live', broker, saved: o.saved || null, params: { budgetKrw: 100000, ...(o.params || {}) }, reinvest: !!o.reinvest, getCaps: () => ({ maxOrderKrw: Number(o.env?.MAX_ORDER_KRW || 100000), maxMarketKrw: Number(o.env?.MAX_MARKET_KRW || 100000) }), account: { dailyMaxOrders: 1000, ...(o.account || {}) }, slots: [{ ...defaultSlot('s1'), safety: { maxOrderPaper: 0, maxOrderLive: 100000 } }] });
   const idle = async () => {
     for (let i = 0, calm = 0; i < 400 && calm < 4; i++) {
       await sleep(2);
@@ -103,9 +103,12 @@ async function rig({ ...o } = {}) {
     await sleep(8);
   };
   const step = async (price, ms = 61000) => { b.now += ms; b.prices['KRW-BTC'] = price; s.upbit.price = price; b.m.heartbeat(); await idle(); b.now += 2000; b.m.onPrice('KRW-BTC'); await idle(); };
-  const bar = (price, n = 1) => step(price, (Math.floor(b.now / BAR) + n) * BAR + 6000 - b.now);
+  const bar = async (price, n = 1) => {
+    await step(price, (Math.floor(b.now / BAR) + n) * BAR + 6000 - b.now);
+    if (old) { await b.openIdle(); await idle(); }
+  };
   return {
-    b, s, up: s.upbit, step, idle, bar,
+    old, b, s, up: s.upbit, step, idle, bar,
     buy: async (price) => { b.dip = true; await bar(price); b.dip = false; },
     start: () => b.m.start('s1').then(idle),
     /** 봇 기록 = 서버 장부 = 업비트 */
@@ -119,10 +122,12 @@ async function rig({ ...o } = {}) {
   };
 }
 const TAKE = 106000; // 평균 매입가 100,000원 + 5% 위
+/** 보유분을 다루는 두 규칙과, 봇이 모두 파는 가격 */
+const RULES = [['옛 물타기', true, TAKE], ['신고가 돌파', false, 94000]];
 
-for (const lost of ['lost', 'lost5xx']) {
-  test(`매수 응답 없음(${lost}, 실제로는 체결): 두 번 사지 않고, 단계와 서버 장부에 한 번 들어가 나중에 팔 수 있다`, async () => {
-    const r = await rig();
+for (const [name, old, OUT] of RULES) for (const lost of ['lost', 'lost5xx']) {
+  test(`${name} 매수 응답 없음(${lost}, 실제로는 체결): 두 번 사지 않고, 단계와 서버 장부에 한 번 들어가 나중에 팔 수 있다`, async () => {
+    const r = await rig({ old });
     try {
       await r.start();
       r.up.plans.push({ [lost]: true });
@@ -133,8 +138,9 @@ for (const lost of ['lost', 'lost5xx']) {
       assert.deepEqual([r.b.pos()?.buys, r.b.ind().round, r.up.bids], [1, 1, 1], '산 것을 찾아 넣음');
       await r.same('찾은 뒤');
       await r.buy(1e5);
-      assert.deepEqual([r.b.logs.filter((l) => l.kind === 'buy').at(-1).round, r.up.bids], [2, 2]);
-      await r.step(TAKE);
+      if (old) assert.deepEqual([r.b.logs.filter((l) => l.kind === 'buy').at(-1).round, r.up.bids], [2, 2]);
+      else assert.equal(r.up.bids, 1, '새 규칙은 더 사지 않는다');
+      await r.step(OUT);
       assert.equal(r.b.pos(), null, '익절됨');
       await r.same('판 뒤');
     } finally { await r.s.close(); }
@@ -159,18 +165,18 @@ test('매수 응답 없음: 결과를 모르는 동안에는 그 돈도 종목 �
   } finally { await s.close(); }
 });
 
-for (const plan of ['gone', 'lost', 'lost5xx']) {
-  test(`매도 응답 없음(${plan}): 멈추지 않고 결과를 확인해, 안 팔렸으면 다시 판다`, async () => {
-    const r = await rig();
+for (const [name, old, OUT] of RULES) for (const plan of ['gone', 'lost', 'lost5xx']) {
+  test(`${name} 매도 응답 없음(${plan}): 멈추지 않고 결과를 확인해, 안 팔렸으면 다시 판다`, async () => {
+    const r = await rig({ old });
     try {
       await r.start();
       await r.bar(1e5);
       await r.buy(1e5);
-      assert.equal(r.b.pos().buys, 2);
+      assert.equal(r.b.pos().buys, old ? 2 : 1);
       r.up.plans.push({ [plan]: true });
-      await r.step(TAKE);
+      await r.step(OUT);
       assert.equal(r.b.e().running, true);
-      for (let i = 0; i < 3; i++) await r.step(TAKE);
+      for (let i = 0; i < 3; i++) await r.step(OUT);
       assert.equal(r.b.pos(), null);
       assert.equal(r.b.e().state.pendingOrder, null);
       assert.equal(r.up.asks, 1);
@@ -180,25 +186,27 @@ for (const plan of ['gone', 'lost', 'lost5xx']) {
   });
 }
 
-test('업비트가 매도를 계속 거부하거나 연결이 끊겨도 봇은 멈추지 않고, 풀리면 판다', async () => {
-  const r = await rig();
+for (const [name, old, OUT] of RULES) {
+test(`${name} · 업비트가 매도를 계속 거부하거나 연결이 끊겨도 봇은 멈추지 않고, 풀리면 판다`, async () => {
+  const r = await rig({ old });
   try {
     await r.start();
     await r.bar(1e5);
     for (let i = 0; i < 5; i++) r.up.plans.push({ status: 400 });
-    for (let i = 0; i < 4; i++) await r.step(TAKE);
+    for (let i = 0; i < 4; i++) await r.step(OUT);
     assert.ok(r.b.pos());
     assert.equal(r.b.e().running, true);
     r.up.down = true;
-    for (let i = 0; i < 4; i++) await r.step(TAKE);
+    for (let i = 0; i < 4; i++) await r.step(OUT);
     assert.equal(r.b.e().running, true);
     r.up.down = false;
     r.up.plans = [];
-    for (let i = 0; i < 2; i++) await r.step(TAKE);
+    for (let i = 0; i < 2; i++) await r.step(OUT);
     assert.equal(r.b.pos(), null);
     await r.same();
   } finally { await r.s.close(); }
 });
+}
 
 test('보유 중에 추가 매수가 계속 실패해도 멈추지 않는다(익절해야 하므로)', async () => {
   const r = await rig();
@@ -217,9 +225,10 @@ test('보유 중에 추가 매수가 계속 실패해도 멈추지 않는다(익
   } finally { await r.s.close(); }
 });
 
-test('주문 직후 꺼짐(봇과 서버 함께): 다시 켜면 장부와 봇 기록에 한 번만 들어가고 팔 수 있다', async () => {
+for (const [name, old, OUT] of RULES) {
+test(`${name} · 주문 직후 꺼짐(봇과 서버 함께): 다시 켜면 장부와 봇 기록에 한 번만 들어가고 팔 수 있다`, async () => {
   for (const side of ['buy', 'sell']) {
-    const r = await rig();
+    const r = await rig({ old });
     const dir = tmp();
     let saved = null;
     await r.start();
@@ -230,9 +239,9 @@ test('주문 직후 꺼짐(봇과 서버 함께): 다시 켜면 장부와 봇 �
       r.up.onPost = null;
     };
     if (side === 'buy') await r.bar(1e5);
-    else await r.step(TAKE);
+    else await r.step(OUT);
     await r.s.close();
-    const again = await rig({ dir, upbit: r.up, saved });
+    const again = await rig({ old, dir, upbit: r.up, saved });
     try {
       again.b.now = r.b.now + 31000;
       await again.s.server.confirmPending();
@@ -241,13 +250,14 @@ test('주문 직후 꺼짐(봇과 서버 함께): 다시 켜면 장부와 봇 �
       assert.equal(!!again.b.pos(), side === 'buy');
       await again.same(side);
       if (side === 'buy') {
-        await again.step(TAKE);
+        await again.step(OUT);
         assert.equal(again.b.pos(), null);
         await again.same('판 뒤');
       }
     } finally { await again.s.close(); }
   }
 });
+}
 
 test('손실 한도는 팔지 않고, 이탈 신호는 손실 한도 중에도 업비트로 매도 1건을 보낸다(실제 서버)', async () => {
   const r = await rig();
@@ -290,10 +300,16 @@ for (const plan of ['gone', 'lost', 'lost5xx']) {
 
 /** 무작위 한 걸음: 가격·부분 체결·거부·응답 없음·신호 바뀜·추가 매수 봉. 가격은 평균 아래부터 익절선 위까지 오간다 */
 async function shake(r, rnd) {
-  const price = Math.round(1e5 * (rnd() < 0.12 ? 1.08 + rnd() * 0.03 : 0.965 + rnd() * 0.06));
+  let price = 0;
+  if (r.old) price = Math.round(1e5 * (rnd() < 0.12 ? 1.08 + rnd() * 0.03 : 0.965 + rnd() * 0.06));
+  else {
+    // 신고가 돌파는 오르내림이 이어져야 벌기도 한다: 95,000~125,000원 사이를 걷는다
+    r.px = Math.min(125000, Math.max(95000, (r.px || 1e5) * (1 + (rnd() - 0.48) * 0.09)));
+    price = Math.round(r.px);
+  }
   const x = rnd();
   r.up.plans = x < 0.12 ? [{ part: 0.6 }] : x < 0.18 ? [{ status: 400 }] : x < 0.24 ? [{ lost: true }] : x < 0.3 ? [{ gone: true }] : [];
-  if (rnd() < (r.b.up ? 0.06 : 0.5)) r.b.up = !r.b.up;
+  if (rnd() < (r.b.up ? (r.old ? 0.06 : 0.02) : 0.5)) r.b.up = !r.b.up;
   r.b.dip = rnd() < 0.9;
   await r.bar(price, rnd() < 0.15 ? 96 : 1);
   r.b.dip = false;
@@ -305,8 +321,9 @@ const settleOrders = async (r, price) => {
   for (let i = 0; i < 3 && r.b.e().state.pendingOrder; i++) await r.step(price);
 };
 
-test('무작위 가격·부분 체결·거부·응답 없음에서도 기록이 맞고 종목 한도를 넘지 않으며, 매도는 익절·이탈 매도·시간 손절뿐이다', async () => {
-  const r = await rig();
+for (const [name, old] of RULES) {
+test(`${name} · 무작위 가격·부분 체결·거부·응답 없음에서도 기록이 맞고 종목 한도를 넘지 않으며, 매도는 산 때의 규칙대로만 한다`, async () => {
+  const r = await rig({ old, ...(old ? {} : { account: { maxLossPct: 90 } }) }); // 손실 한도에 닿아 매수가 그치지 않게
   let seed = 10;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   try {
@@ -318,9 +335,14 @@ test('무작위 가격·부분 체결·거부·응답 없음에서도 기록이 
       await r.same(`${i}번째`);
       assert.ok((r.b.pos()?.cost || 0) <= 100000 + 1);
     }
-    assert.ok(r.up.bids > 40 && r.up.asks > 5, `매수 ${r.up.bids}건 · 매도 ${r.up.asks}건`);
+    assert.ok(r.up.bids > (old ? 40 : 15) && r.up.asks > 5, `매수 ${r.up.bids}건 · 매도 ${r.up.asks}건`);
     const sold = r.b.logs.filter((l) => l.kind === 'sell');
     assert.equal(sold.length, r.up.asks);
+    if (!old) {
+      assert.ok(sold.every((l) => l.trail && !l.take && !l.exit && !l.cut));
+      assert.ok(sold.some((l) => l.pnl > 0) && sold.some((l) => l.pnl < 0));
+      return;
+    }
     assert.ok(sold.every((l) => (l.take ? l.pnl > 0 : l.exit || l.cut)));
     assert.ok(sold.some((l) => l.take) && sold.some((l) => l.exit && l.pnl < 0) && sold.some((l) => l.cut));
     for (const l of sold.filter((x) => x.cut)) {
@@ -331,8 +353,8 @@ test('무작위 가격·부분 체결·거부·응답 없음에서도 기록이 
   } finally { await r.s.close(); }
 });
 
-test('번 돈 다시 투자: 고장과 다시 켜기가 섞여도 센 손익 = 업비트에서 실제로 늘고 준 돈, 서버 한도에 걸리는 주문은 보내지 않는다', async () => {
-  const r = await rig({ reinvest: true, params: { budgetKrw: 60000 }, env: { MAX_ORDER_KRW: '61000', MAX_MARKET_KRW: '62000' } });
+test(`${name} · 번 돈 다시 투자: 고장과 다시 켜기가 섞여도 센 손익 = 업비트에서 실제로 늘고 준 돈, 서버 한도에 걸리는 주문은 보내지 않는다`, async () => {
+  const r = await rig({ old, ...(old ? {} : { account: { maxLossPct: 90 } }), reinvest: true, params: { budgetKrw: 60000 }, env: { MAX_ORDER_KRW: '61000', MAX_MARKET_KRW: '62000' } });
   let seed = 10;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   let flat = 0;
@@ -362,6 +384,7 @@ test('번 돈 다시 투자: 고장과 다시 켜기가 섞여도 센 손익 = �
     assert.deepEqual(r.b.logs.filter((l) => /초과|한도 .*넘/.test(l.msg)).map((l) => l.msg), []);
   } finally { await r.s.close(); }
 });
+}
 
 test('새 .env.example 그대로 켜면: 서버 엔진의 실거래 모드에서 사고팔고 모두 정지해도 업비트에 주문·취소 요청이 0건', async () => {
   const env = parseEnv(fs.readFileSync(new URL('../server/.env.example', import.meta.url), 'utf8'));
@@ -410,7 +433,7 @@ test('화면을 거치지 않고 한도를 끄는 값(0·음수·글자)을 넣�
 });
 
 test('전체 손실 한도는 시작한 종목의 한도만 더한다. 쉬는 종목을 추가해도 늘거나 꺼지지 않는다', async () => {
-  const b = bench({ slots: [defaultSlot('s1'), defaultSlot('s2', 'KRW-ETH')] });
+  const b = bench({ old: true, slots: [defaultSlot('s1'), defaultSlot('s2', 'KRW-ETH')] });
   for (const v of [1e9, -1e9, NaN]) {
     b.settings.slots[1].params.infinite.budgetKrw = v;
     if (!b.e().running) await b.m.start('s1');

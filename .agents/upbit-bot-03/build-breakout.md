@@ -1,0 +1,15 @@
+# 03호 v0.6.0 구현(Build) 지침
+- 할 일: `apps/upbit-bot-03/spec.md` **14장** 구현. 10~13장, `review.md`, 이 폴더의 `build-double.md`를 먼저 읽는다.
+- 범위: `apps/upbit-bot-03/` 안만. `spec.md`는 고치지 않는다. 다르게 해야 하면 보고한다.
+- 돈이 오가는 코드다. 볼 곳: `lib/strategies.js`, `lib/bot.js`(매수 금액·사이클 저장·이탈 매도와 시간 손절 재시도), `lib/bot-manager.js`, `lib/candle-cache.js`, `lib/slots.js`(기본값·upgradeParams·검사), `lib/backtest.js`, `lib/notify-format.js`, `server/engine-host.js`(raisesLimits·한도), `server/report.js`, `server/kakao.js`, `ui/points.js`, `ui/manual-buy.js`, `ui/slots.js`, `main.js`, `index.html`.
+- 규칙 분기는 사이클의 `rule` 하나로만 한다. 새 규칙의 매도선 계산은 순수 함수 하나로 만들어 엔진·화면·알림·백테스트가 같이 쓴다. 매도 재시도는 있는 이탈 매도/시간 손절 재시도 흐름을 같이 쓴다.
+- 24시간 최고가는 판단하는 봉을 **빼고** 그 앞 24시간이다. 받아 두는 15분봉 개수가 충분한지 확인한다.
+- 고점 저장이 매 틱마다 디스크를 쓰지 않게 하되, 재시작해도 15분봉으로 되찾을 수 있어야 한다.
+- 실제 서버 상태(이어받기 시험): 실거래 s3 KRW-SOL, 정지, params {budgetKrw 500000, splits 40, takePct 1.5, dropPct 2, maDays 20}, budgetMode total, safety.maxOrderLive 30000, 원화 202,298원, 서버 MAX_ORDER_KRW=100000. 이때 30,000원만 쓰고 그 까닭이 화면에 보여야 한다. 보유분이 있는 `double` 사이클의 이어받기도 시험한다.
+- 버전 0.6.0(index.html ?v=, main.js, server.js, package.json 두 곳, 문서, 버전 시험의 글자).
+- 시험: 새 규칙 시험 파일을 추가한다. 옛 규칙 시험은 약하게 만들거나 지우지 말고, 옛 보유분 처리의 시험으로 남기거나 새 규칙에 맞게 고친다. `ls tests/*.test.js | xargs -P 4 -n 4 node --test --test-reporter=tap`. 실패한 것만 다시 돌리고 마지막에 전체 한 번.
+- 꼭 넣을 시험: 최고가와 같으면 안 삼·넘으면 삼, 판단 봉 자신의 고가 제외, 봉이 빠졌거나 모자랄 때, 이탈 신호·주의 중 안 삼, 한 봉에 한 번, 매도선 정확히 5%, 고점이 내려가지 않음, 매수 전 고가를 안 씀, 재시작·꺼져 있던 동안의 고점, 이탈 신호가 떠도 새 규칙 보유분은 안 팜, 부분 체결, 매도 실패 재시도, 결과 모르는 주문이 있을 때 이중 주문 없음, 최소 6,000원 앞뒤, 한도에 걸림, 두 종목이 서로의 몫을 안 씀, 옛 두 규칙 사이클, 잘못된 가격(0).
+- 장기 검산: 백테스트의 판단 코드로 14장 목표와 비교. 시세 `/home/user/bt3/data/`, 기준 계산기 `/home/user/bt3/day2_.py`(`prep`·`sim`)와 `multi.py`의 `coin`. 수치가 다르면 까닭을 밝힌다. 검산 파일은 저장소에 넣지 않고 한 번에 1분 안팎에 끝나게 한다.
+- 화면은 390px에서 Playwright로 찍는다: 기다리는 중, 보유 중, 매매설정, 시작 확인 창. `/tmp/sbo/`에 저장.
+- 하위 에이전트·커밋·푸시·사용자 메시지·실제 주문·알림 전송 금지.
+- 보고 20줄 이내: 시험 수, 장기 검산 값, spec과 다르게 한 점, 남은 문제.

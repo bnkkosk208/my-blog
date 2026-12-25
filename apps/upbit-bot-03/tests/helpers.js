@@ -2,6 +2,7 @@
 import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker } from '../lib/brokers.js';
 import { defaultSettings2, defaultSlot } from '../lib/slots.js';
+import { DOUBLE_RULE, lastBarStart, orderKrwOf } from '../lib/strategies.js';
 
 export const HOUR = 3600000;
 export const DAY = 86400000;
@@ -38,10 +39,32 @@ export const withToday = (days, skip = false) => {
   const last = days[days.length - 1];
   return skip ? days : [...days, { ...last, t: last.t + DAY }];
 };
-/** 마감된 15분봉 n개(종가 price) */
-export function makeBars(now, { n = 20, price = 100000 } = {}) {
+/** 마감된 15분봉 n개(종가 price). rise면 마지막 봉만 price이고 앞의 봉은 1% 낮다(24시간 최고가를 막 넘음) */
+export function makeBars(now, { n = 120, price = 100000, rise = false } = {}) {
   const cur = Math.floor(now / BAR) * BAR;
-  return Array.from({ length: n }, (_, i) => ({ t: cur - (n - i) * BAR, o: price, h: price, l: price, c: price, v: 1 }));
+  return Array.from({ length: n }, (_, i) => {
+    const c = rise && i < n - 1 ? price * 0.99 : price;
+    return { t: cur - (n - i) * BAR, o: c, h: c, l: c, c, v: 1 };
+  });
+}
+
+/**
+ * v0.5(2배 물타기)가 첫 매수를 했을 때의 상태를 만든다: 쓸 돈의 1/splits을 브로커로 사고 산 때의 규칙·금액을 사이클에 적는다
+ * 그 뒤의 추가 매수·익절·시간 손절·이탈 매도는 모두 엔진이 한다
+ */
+export async function openDouble(e, broker, { now, budget = e.params.budgetKrw, splits = e.config.params.splits } = {}) {
+  const { market } = e.config;
+  const unit = budget / splits;
+  const krw = orderKrwOf(unit, e.feeRate);
+  const price = e.getPrice(market);
+  e.state.cycle = { ...e.state.cycle, budget, unit, splits, rule: DOUBLE_RULE, lastBar: lastBarStart(now) };
+  const c = (await broker.getBalance()).coins[market.split('-')[1]];
+  e.notePending({ side: 'buy', krw, price, coinBefore: (c?.qty || 0) + (c?.locked || 0) });
+  try {
+    e.applyBuy(await broker.marketBuy(market, krw, price, { tag: e.slotId }), `매수 체결 (1/${e.progress.steps}단계 매수)`);
+  } catch (err) {
+    e.onOrderError(err);
+  }
 }
 
 /**
@@ -49,11 +72,13 @@ export function makeBars(now, { n = 20, price = 100000 } = {}) {
  * 익절 5%, 간격 2%, 20일 평균 약 98,950원, 가격 100,000원
  * ctx.dayAt을 주면 일봉이 그때까지만 온다(새 일봉이 늦는 상황). ctx.close를 주면 15분봉 종가가 현재가와 다르다
  * ctx.dip이면 보유 중인 종목의 15분봉이 현재가보다 3% 낮게 마감한다(추가 매수 조건). 체결은 현재가라 평균 매입가는 그대로다
- * ctx.daysOf를 주면 일봉을 직접 만든다
+ * ctx.daysOf를 주면 일봉을, ctx.barsOf를 주면 15분봉을 직접 만든다
+ * ctx.rise(기본)면 봉이 마감될 때마다 24시간 최고가를 넘는다(신고가 돌파가 산다)
+ * old면 v0.5 보유분을 다루는 실험대: ctx.rise가 꺼져 있고 ctx.buy()의 첫 봉이 2배 물타기의 첫 매수를 남긴다(openDouble)
  * ctx.up·ctx.close·ctx.now·ctx.prices를 바꾸고 tick()·bar()·nextDay()로 판단시킨다
  */
-export function bench({ slots, params = {}, account = {}, saved = null, broker = null, krw = 1000000, mode = 'paper', commit, now = T0, reinvest = false, getCaps, budgetMode = 'fixed' } = {}) {
-  const ctx = { now, up: true, close: null, dip: false, prices: {}, logs: [], halts: [], saved, fail: null, requests: 0, units: new Set() };
+export function bench({ slots, params = {}, account = {}, saved = null, broker = null, krw = 1000000, mode = 'paper', commit, now = T0, reinvest = false, getCaps, budgetMode = 'fixed', old = false } = {}) {
+  const ctx = { now, up: true, close: null, dip: false, rise: !old, prices: {}, logs: [], halts: [], saved, fail: null, requests: 0, units: new Set() };
   ctx.settings = defaultSettings2();
   ctx.settings.slots = slots || [defaultSlot('s1', 'KRW-BTC')];
   for (const s of ctx.settings.slots) {
@@ -71,7 +96,7 @@ export function bench({ slots, params = {}, account = {}, saved = null, broker =
         ctx.requests += 1;
         ctx.units.add(unit);
         if (ctx.fail) throw ctx.fail;
-        return unit === 'days' ? withToday((ctx.daysOf || makeDays)(ctx.dayAt ?? ctx.now, { up: ctx.up }), ctx.noToday || ctx.dayAt != null) : makeBars(ctx.now, { price: ctx.close ?? ctx.prices[market] * (ctx.dip && [...ctx.m.engines.values()].some((e) => e.config?.market === market && e.state.position) ? 0.97 : 1) });
+        return unit === 'days' ? withToday((ctx.daysOf || makeDays)(ctx.dayAt ?? ctx.now, { up: ctx.up }), ctx.noToday || ctx.dayAt != null) : ctx.barsOf ? ctx.barsOf(ctx.now, market) : makeBars(ctx.now, { rise: ctx.rise, price: ctx.close ?? ctx.prices[market] * (ctx.dip && [...ctx.m.engines.values()].some((e) => e.config?.market === market && e.state.position) ? 0.97 : 1) });
       },
       getPrice: (x) => ctx.prices[x],
       load: () => structuredClone(ctx.saved),
@@ -107,8 +132,18 @@ export function bench({ slots, params = {}, account = {}, saved = null, broker =
   /** 15분봉 n개 동안 단계마다 산다: 비어 있으면 첫 매수, 보유 중이면 추가 매수 */
   ctx.buy = async (n = 1) => {
     ctx.dip = true;
-    await ctx.bar(n);
+    for (let i = 0; i < n; i++) {
+      await ctx.bar();
+      if (old) await ctx.openIdle();
+    }
     ctx.dip = false;
+  };
+  /** 비어 있고 평균 위인 종목마다 v0.5의 첫 매수를 남긴다 */
+  ctx.openIdle = async () => {
+    for (const e of ctx.m.engines.values()) {
+      const { running, position, pendingOrder, signal, exitOnly, buyBlock } = e.state;
+      if (running && !position && !pendingOrder && signal && !signal.on && ctx.prices[e.config.market] > signal.ma && !exitOnly && !buyBlock && !ctx.m.guard.tripped) await openDouble(e, ctx.broker, { now: ctx.now });
+    }
   };
   /** 다음 오전 9시(KST) 6초 뒤로. up: 새로 마감된 하루 봉이 20일 평균 위인지 */
   ctx.nextDay = async (up) => {

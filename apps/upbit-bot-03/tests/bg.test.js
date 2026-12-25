@@ -40,19 +40,18 @@ async function until(fn, ms = 3000) {
 
 // ---------- 1. 입력 경계 ----------
 test('PARAM_SPECS 경계값이 종목 검증에 그대로 쓰인다, 소수점 쉼표 오류', () => {
-  const errs = (k, v, more = {}) => {
+  const errs = (k, v) => {
     const slot = defaultSlot('s1');
-    Object.assign(slot.params.infinite, more, { [k]: v });
+    Object.assign(slot.params.infinite, { [k]: v });
     return validateSlotDetailed(slot, [slot]).params.length;
   };
   assert.deepEqual(validateSlotDetailed(defaultSlot('s1'), []), { market: [], params: [], safety: [] });
-  assert.equal(PARAM_SPECS.infinite.length, 5);
+  assert.equal(PARAM_SPECS.infinite.length, 2);
   for (const spec of PARAM_SPECS.infinite) {
-    const ten = spec.key === 'budgetKrw' ? { splits: 10 } : {}; // 쓸 돈의 최솟값은 10번으로 나눌 때
-    assert.equal(errs(spec.key, spec.min, ten), 0, `${spec.key} 최솟값`);
-    assert.equal(errs(spec.key, spec.min - 1, ten), 1, `${spec.key} 최솟값 밑`);
-    assert.equal(errs(spec.key, spec.max, ten), 0, `${spec.key} 최댓값`);
-    assert.ok(errs(spec.key, spec.max + 1, ten) > 0, `${spec.key} 최댓값 위`);
+    assert.equal(errs(spec.key, spec.min), 0, `${spec.key} 최솟값`);
+    assert.equal(errs(spec.key, spec.min - 1), 1, `${spec.key} 최솟값 밑`);
+    assert.equal(errs(spec.key, spec.max), 0, `${spec.key} 최댓값`);
+    assert.ok(errs(spec.key, spec.max + 1) > 0, `${spec.key} 최댓값 위`);
     assert.ok(errs(spec.key, NaN) > 0, `${spec.key} 빈 값`);
   }
   assert.match(pctCommaError('0,5'), /소수점은 \. 으로/);
@@ -124,10 +123,12 @@ test('Remaining-Req group=origin이면 서버 클라이언트 간격이 10.5초�
   assert.equal(warned, 1);
 });
 
-test('notifyPlan: 매도와 직접 산 것은 보내고 15분마다 사는 자동 매수는 보내지 않는다, 모의 끄면 모의는 안 보냄, 경고는 설정 켰을 때만', () => {
+test('notifyPlan: 매도와 직접 산 것, 신고가 돌파로 산 것은 보내고 옛 물타기의 추가 매수는 보내지 않는다, 모의 끄면 모의는 안 보냄, 경고는 설정 켰을 때만', () => {
   const e = { at: 1, mode: 'paper', kind: 'sell', market: 'KRW-BTC', slotId: 's1', price: 1, qty: 1, krw: 5000, fee: 2.5, msg: '매도 체결 (x)' };
   const buy = { ...e, kind: 'buy' };
   assert.equal(notifyPlan(buy, { on: true, paper: true, alerts: true }), null);
+  assert.equal(notifyPlan({ ...buy, rule: 'double' }, { on: true, paper: true, alerts: true }), null);
+  assert.equal(notifyPlan({ ...buy, rule: 'breakout' }, { on: true, paper: true, alerts: false }).id, notifyId(buy));
   assert.equal(notifyPlan({ ...buy, manual: true }, { on: true, paper: true, alerts: false }).id, notifyId(buy));
   assert.equal(notifyPlan(e, { on: true, paper: true, alerts: false }).id, notifyId(e));
   assert.equal(notifyPlan(e, { on: true, paper: false, alerts: false }), null);
@@ -159,7 +160,7 @@ function fakeUpbit() {
     if (u.pathname === '/v1/market/all') return json(200, [{ market: 'KRW-BTC', korean_name: '비트코인', english_name: 'Bitcoin' }, { market: 'KRW-ETH', korean_name: '이더리움', english_name: 'Ethereum' }]);
     if (u.pathname.startsWith('/v1/candles/')) {
       const now = st.clock;
-      const list = (u.pathname.endsWith('/days') ? makeDays(now, { price: PREV_CLOSE }) : makeBars(now, { price: PREV_CLOSE })).reverse().map((c) => ({
+      const list = (u.pathname.endsWith('/days') ? makeDays(now, { price: PREV_CLOSE }) : makeBars(now, { price: PREV_CLOSE, rise: true })).reverse().map((c) => ({
         candle_date_time_utc: new Date(c.t).toISOString().slice(0, 19), opening_price: c.o, high_price: c.h, low_price: c.l, trade_price: c.c, candle_acc_trade_volume: 1
       }));
       return json(200, list, { 'Remaining-Req': 'group=candles; min=599; sec=9' });
@@ -268,7 +269,7 @@ function rawRequest(port, method, p, headers) {
   });
 }
 
-test('서버 엔진(모의): import → 실행 → 15분봉 마감에 매수 → 로그 seq 증가 → 자동 매수는 카톡 없음·익절은 1회 → export가 브라우저 형식', async () => {
+test('서버 엔진(모의): import → 실행 → 15분봉 마감에 매수 → 로그 seq 증가 → 매수와 고점 대비 매도 카톡 1회씩 → export가 브라우저 형식', async () => {
   FakeWS.all = [];
   const t = await bootServer();
   try {
@@ -312,12 +313,14 @@ test('서버 엔진(모의): import → 실행 → 15분봉 마감에 매수 →
     // 계좌 요약에 쓰는 값(브라우저와 같은 계산) — 매입금액 = 원가
     assert.ok(st.body.account.dailyCount.count >= 1);
     // 다음 화면이 쓰는 값: 사이클·이탈 신호는 상태에, 단계·다음 매수·익절가는 마지막 판단에
-    assert.deepEqual([st.body.slots.s1.state.cycle.no, st.body.slots.s1.state.cycle.unit, st.body.slots.s1.state.signal.on], [1, 12500, false]);
-    for (const k of ['signal', 'cycleNo', 'round', 'splits', 'steps', 'spent', 'left', 'nextBuyAt', 'order', 'addLine', 'cutAt', 'takeLine']) assert.ok(k in st.body.slots.s1.lastResult.indicators, k);
+    assert.deepEqual([st.body.slots.s1.state.cycle.no, st.body.slots.s1.state.cycle.unit, st.body.slots.s1.state.signal.on], [1, 500000, false]);
+    for (const k of ['signal', 'cycleNo', 'round', 'splits', 'steps', 'spent', 'left', 'nextBuyAt', 'order', 'rule', 'dayHigh', 'high', 'trailLine', 'trailPnl', 'cutAt']) assert.ok(k in st.body.slots.s1.lastResult.indicators, k);
 
-    // 자동 매수는 카톡을 보내지 않는다
+    // 신고가 돌파로 산 것은 카톡 1회
+    await until(() => t.kakao.sent.length === 1);
     await sleep(50);
-    assert.equal(t.kakao.sent.length, 0);
+    assert.equal(t.kakao.sent.length, 1);
+    assert.match(t.kakao.sent[0].text, /\[모의\] ▲매수 체결[\s\S]*사유 24시간 최고가 돌파/);
 
     // export: 브라우저 localStorage와 같은 키·형식
     const ex = await t.call('GET', '/api/engine/export');
@@ -332,7 +335,7 @@ test('서버 엔진(모의): import → 실행 → 15분봉 마감에 매수 →
     const again = await t.call('POST', '/api/engine/import', { mode: 'paper', settings2 });
     assert.equal(again.status, 409);
     const changed = structuredClone(st.body.settings2);
-    changed.slots[0].params.infinite.takePct = 7;
+    changed.slots[0].params.infinite.trailPct = 7;
     const put = await t.call('PUT', '/api/engine/settings', { settings2: changed });
     assert.equal(put.status, 400);
     assert.equal(put.body.code, 'running_slot');
@@ -344,18 +347,18 @@ test('서버 엔진(모의): import → 실행 → 15분봉 마감에 매수 →
     const delHeld = await t.call('DELETE', '/api/engine/slots/s1');
     assert.equal(delHeld.status, 400);
 
-    // 익절: 서버가 직접 카톡 1회
+    // 고점 대비 매도: 서버가 직접 카톡 1회
     t.upbit.clock += 2000;
-    FakeWS.push('KRW-BTC', PREV_CLOSE * 1.06);
+    FakeWS.push('KRW-BTC', PREV_CLOSE * 0.949);
     await until(() => !t.engine.manager.get('s1').state.position);
-    await until(() => t.kakao.sent.length === 1);
+    await until(() => t.kakao.sent.length === 2);
     const sellLog = (await t.call('GET', `/api/engine/state?since=${seq0}`)).body.logs.find((l) => l.kind === 'sell');
     const { seq: _s, ...entry } = sellLog;
-    assert.equal(entry.take, true);
-    assert.match(t.kakao.sent[0].id, /^paper:s1:KRW-BTC:take-profit:1:/);
-    assert.match(t.kakao.sent[0].text, /\[모의\] 익절 · 비트코인\(BTC\)\n\+[\d,]+원\(\+\d\.\d%\) · 1번째 사이클 끝/);
+    assert.deepEqual([entry.trail, entry.take], [true, false]);
+    assert.match(t.kakao.sent[1].id, /^paper:s1:KRW-BTC:trail:1:/);
+    assert.match(t.kakao.sent[1].text, /\[모의\] 고점 대비 매도 · 비트코인\(BTC\)\n[−-][\d,]+원\([−-]\d\.\d%\) · 1번째 사이클 끝\n고점 [\d,]+원에서 5% 내려와/);
     await sleep(50);
-    assert.equal(t.kakao.sent.length, 1);
+    assert.equal(t.kakao.sent.length, 2);
 
     // requestId: 같은 조작을 두 번 보내도 한 번만
     const r1 = t.call('POST', '/api/engine/stop', { ids: ['s1'], requestId: 'r-1' });
@@ -588,7 +591,7 @@ test('v2.12 모드별 종목 목록(서버): 실거래로 바꾸면 새 목록, 
     assert.equal(r.status, 200, JSON.stringify(r.body));
     st = await t.call('GET', '/api/engine/state');
     assert.equal(st.body.settings2.slotsMode, 'live');
-    assert.equal(st.body.settings2.slots.length, 1, '실거래는 기본 종목(ETH)으로 시작');
+    assert.equal(st.body.settings2.slots.length, 2, '실거래는 기본 종목(BTC·ETH)으로 시작');
     assert.ok(!paperIds.includes(st.body.settings2.slots[0].id), '새 ID');
     assert.deepEqual(st.body.settings2.parked.slots.map((s) => s.id), paperIds);
     r = await t.call('PUT', '/api/engine/settings', { settings2: stale });

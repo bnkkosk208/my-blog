@@ -32,7 +32,7 @@ const test = (name, fn) => cases.push({ name, fn });
 test('전략: infinite 하나, 하루 봉과 15분봉만, 01·02호 전략은 evaluate에서 throw', () => {
   eq(Object.keys(STRATEGIES), ['infinite']);
   eq(DEFAULT_STRATEGY, 'infinite');
-  eq(STRATEGIES.infinite.defaults, { budgetKrw: 500000, splits: 40, takePct: 1.5, dropPct: 2, maDays: 20 });
+  eq(STRATEGIES.infinite.defaults, { budgetKrw: 500000, trailPct: 5, splits: 40, takePct: 1.5, dropPct: 2, maDays: 20 });
   eq(Object.keys(PARAM_SPECS), ['infinite']);
   eq([...strategyUnits('infinite')], ['days', 'minutes/15']);
   eq([...STRATEGY_UNITS], ['days', 'minutes/15']);
@@ -314,9 +314,12 @@ test('엔진(실거래 경로): 익절 수량은 계좌 잔고가 더 많아도 
     getCandles: async (unit) => (unit === 'days' ? withToday(makeDays(now, { price: 100000000 })) : makeBars(now, { price: close }))
   });
   engine.configure({ market: 'KRW-BTC', strategyId: 'infinite', params: INF });
+  // v0.5에서 0.001 BTC를 산 보유분
+  const cycle = { ...engine.state.cycle, budget: 1000500, unit: 100050, splits: 10, rule: 'double' };
+  engine.state.position = { market: 'KRW-BTC', qty: 0.001, avgPrice: 100000000, cost: 100050, buys: 1, enteredAt: now, dryRun: false };
+  engine.state.cycle = cycle;
   await engine.start();
   const tick = async (p, ms = 2000) => { price = p; now += ms; await engine.heartbeat({ force: true }); };
-  await tick(100000000, H / 4);
   close = 97000000; // 2% 넘게 내려간 15분봉 → 산 돈의 2배
   await tick(100000000, H / 4);
   const botQty = engine.state.position.qty;

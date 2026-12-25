@@ -122,9 +122,10 @@ function buildCard(r, { onSelect, onToggle, onBuy, onSettings, onSell }) {
       el('span', { class: 'round-next num' })
     ]),
     el('span', { class: 'round-bar', 'aria-hidden': 'true' }),
-    el('span', { class: 'card-row num' }, [
+    el('span', { class: 'card-trail num' }),
+    el('span', { class: 'card-row num card-money' }, [
       el('span', {}, ['쓴 돈 ', el('b', { class: 'spent' })]),
-      el('span', {}, ['남은 돈 ', el('b', { class: 'left' })])
+      el('span', {}, [el('span', { class: 'left-label' }), el('b', { class: 'left' })])
     ]),
     el('span', { class: 'card-row num card-lines' }, [
       el('span', { class: 'avg' }),
@@ -262,7 +263,7 @@ function setLines(box, lines) {
   for (const l of lines) box.append(el('span', { class: l.cls || null, text: l.text }));
 }
 
-// 신호 줄, 단계와 막대, 쓴 돈·남은 돈, 평균 매입가·익절가(points.js cardView)
+// 신호 줄, 상태와 다음에 할 일, 가격선, 쓴 돈·쓸 돈. 옛 규칙 보유분은 단계와 막대, 평균 매입가·익절가(points.js cardView)
 function updateCycle(li, v) {
   li.classList.toggle('alarm', v.alarm);
   setText(li.querySelector('.slot-cycle'), v.cycle);
@@ -272,20 +273,30 @@ function updateCycle(li, v) {
   const sig = li.querySelector('.card-sig');
   setClass(sig, `card-sig ${v.tone}`);
   setLines(sig, [{ cls: 'sig-main', text: v.sig }, ...v.sub.map((text) => ({ cls: 'sig-sub', text }))]);
-  setText(li.querySelector('.round-num strong'), v.legacy ? '옛 규칙' : String(v.round));
-  setText(li.querySelector('.round-num span'), v.legacy ? '' : `/${v.steps}단계`);
+  setText(li.querySelector('.round-num strong'), v.isNew ? v.state : v.legacy ? '옛 규칙' : String(v.round));
+  li.querySelector('.round-num').classList.toggle('word', v.isNew || v.legacy);
+  setText(li.querySelector('.round-num span'), v.isNew || v.legacy ? '' : `/${v.steps}단계`);
   setText(li.querySelector('.round-next'), v.next);
   const bar = li.querySelector('.round-bar');
-  bar.hidden = v.legacy;
+  bar.hidden = v.isNew || v.legacy;
+  const trail = li.querySelector('.card-trail');
+  trail.hidden = !v.lines.length;
+  setLines(trail, v.lines);
   if (bar.children.length !== v.steps) {
     clear(bar);
     for (let k = 0; k < v.steps; k += 1) bar.append(el('i'));
   }
   [...bar.children].forEach((c, k) => setClass(c, k < v.round ? 'f' : ''));
+  // 신고가 돌파는 한 번에 모두 사므로 기다리는 중에는 쓸 돈, 보유 중에는 쓴 돈만 보인다
+  const waiting = v.isNew && !(v.avgPrice > 0);
+  li.querySelector('.spent').parentNode.hidden = waiting;
+  li.querySelector('.left').parentNode.hidden = v.isNew && !waiting;
+  setText(li.querySelector('.left-label'), waiting ? '쓸 돈 ' : '남은 돈 ');
   setText(li.querySelector('.spent'), fmtKrw(Math.round(v.spent)));
   setText(li.querySelector('.left'), v.unknown ? '확인 중' : `${v.expected ? '예상 ' : ''}${fmtKrw(Math.round(v.left))}`);
-  li.querySelector('.card-lines').hidden = !(v.avgPrice > 0);
-  if (v.avgPrice > 0) {
+  const old = !v.isNew && v.avgPrice > 0;
+  li.querySelector('.card-lines').hidden = !old;
+  if (old) {
     setText(li.querySelector('.avg'), `평균 매입가 ${fmtPrice(v.avgPrice)}`);
     setText(li.querySelector('.take'), `익절가 ${fmtPrice(v.takeLine)}`);
     setText(li.querySelector('.take-gap'), v.takeGapText ? ` (${v.takeGapText})` : '');
