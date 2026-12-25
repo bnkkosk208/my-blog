@@ -116,6 +116,9 @@ export class RemoteManager extends EventTarget {
     // v2.8 원격(휴대폰): 다음 요청 한 번에만 붙일 PIN(저장하지 않음), PIN·확인 문구를 묻는 함수(서버가 pin_required로 답할 때)
     this.oncePin = '';
     this.askAuth = null;
+    // v0.4.1 설정 칸에 글자를 넣는 중이면 끝날 때까지 기다리는 함수(PIN 창이 입력을 끊지 않게)
+    this.whenSettled = null;
+    this.savingSettings = false;
     this.timer = null;
     this.polling = false;
     this.stopped = false;
@@ -356,16 +359,48 @@ export class RemoteManager extends EventTarget {
   }
 
   get hasPendingSettings() {
-    return !!this.pendingSettings;
+    return !!this.pendingSettings || this.savingSettings;
   }
 
+  /**
+   * 미뤄 둔 설정을 보낸다. v0.4.1: 원격에서 서버가 PIN을 요구하면(금액·한도 늘리기, 쓸 돈 방식 바꾸기) 물어서 다시 보낸다(최대 3번)
+   * 기다리는 사이 설정을 또 고쳤으면 옛 값 대신 새 값을 먼저 보내 본다
+   */
   async flushSettings() {
     if (!this.pendingSettings) return null;
-    const s2 = this.pendingSettings;
-    this.pendingSettings = null;
-    this.clearTimer(this.putTimer);
-    this.putTimer = null;
-    const r = await this.call('PUT', '/api/engine/settings', { settings2: s2, ...(this.pendingEpoch ? { accountEpoch: this.pendingEpoch } : {}) });
+    const path = '/api/engine/settings';
+    const take = () => {
+      const s2 = this.pendingSettings;
+      this.pendingSettings = null;
+      this.clearTimer(this.putTimer);
+      this.putTimer = null;
+      return s2;
+    };
+    let r;
+    this.savingSettings = true;
+    try {
+      let s2 = take();
+      let pin = '';
+      for (let asked = 0; ;) {
+        r = await this.call('PUT', path, { settings2: s2, ...(this.pendingEpoch ? { accountEpoch: this.pendingEpoch } : {}), ...(pin ? { pin } : {}) });
+        if (r.ok || !this.askAuth || (r.code !== 'pin_required' && r.code !== 'pin_wrong') || asked === 3) break;
+        await this.whenSettled?.();
+        if (this.pendingSettings) {
+          s2 = take();
+          pin = '';
+          continue;
+        }
+        asked += 1;
+        const ans = await this.askAuth({ need: r.need || { pin: true, phrase: null }, message: r.message || '', code: r.code, path });
+        if (!ans) {
+          r = { ...r, code: 'cancelled', message: 'PIN 확인을 취소했어요' };
+          break;
+        }
+        pin = ans.pin;
+      }
+    } finally {
+      this.savingSettings = false;
+    }
     this.lastSettingsError = r.ok ? '' : r.message || r.code || '설정 저장 실패';
     if (!r.ok) this.emit('settings-error', { message: this.lastSettingsError, code: r.code });
     return r;

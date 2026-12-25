@@ -877,6 +877,49 @@ test('앱: RemoteManager는 pin_required면 PIN·문구를 물어 다시 보내�
   assert.equal(m.oncePin, '');
 });
 
+test('v0.4.1 설정 저장: 서버가 PIN을 요구하면 물어서 다시 보내고, 틀리면 또 묻고, 취소하면 저장하지 않는다', async () => {
+  const sent = [];
+  const call = async (method, p, body) => {
+    sent.push(body);
+    if (body.settings2.n < 10 || body.pin === PIN) return { ok: true };
+    return { ok: false, status: 403, code: body.pin ? 'pin_wrong' : 'pin_required', need: { pin: true, phrase: null }, message: 'PIN' };
+  };
+  const m = new RemoteManager({ call, getSettings: () => defaultSettings2(), setTimer: () => 0, clearTimer: () => {} });
+  const errors = [];
+  m.addEventListener('settings-error', (e) => errors.push(e.detail.code));
+  const asks = [];
+  const pins = ['000000', PIN];
+  m.askAuth = async (info) => {
+    asks.push([info.code, info.path]);
+    assert.equal(m.hasPendingSettings, true, '묻는 동안 서버 값으로 덮지 않는다');
+    return { pin: pins.shift(), phrase: '' };
+  };
+  m.queueSettings({ n: 20 });
+  assert.equal((await m.flushSettings()).ok, true);
+  assert.deepEqual(asks, [['pin_required', '/api/engine/settings'], ['pin_wrong', '/api/engine/settings']]);
+  assert.deepEqual(sent.map((b) => b.pin), [undefined, '000000', PIN]);
+  assert.equal(m.hasPendingSettings, false);
+  // PIN이 필요 없는 저장은 묻지 않고, PIN을 기억하지 않는다
+  m.queueSettings({ n: 1 });
+  await m.flushSettings();
+  assert.equal(asks.length, 2);
+  assert.equal(sent.at(-1).pin, undefined);
+  // 취소
+  m.askAuth = async () => null;
+  m.queueSettings({ n: 30 });
+  assert.equal((await m.flushSettings()).code, 'cancelled');
+  assert.deepEqual(errors, ['cancelled']);
+  assert.equal(m.hasPendingSettings, false);
+  // 입력 중이면 끝날 때까지 기다렸다가 마지막 값으로 한 번만 묻는다
+  let n = 0;
+  m.askAuth = async () => { n += 1; return { pin: PIN, phrase: '' }; };
+  m.whenSettled = async () => { if (!n && sent.at(-1).settings2.n === 40) m.queueSettings({ n: 400 }); };
+  m.queueSettings({ n: 40 });
+  assert.equal((await m.flushSettings()).ok, true);
+  assert.equal(n, 1);
+  assert.deepEqual([sent.at(-1).settings2.n, sent.at(-1).pin], [400, PIN]);
+});
+
 // ---------- 화면 구조(모바일) ----------
 test('화면: 등록 대화상자·PIN 대화상자·원격 접속 구역(숫자 키패드, 붙여넣기 가능, 모두 정지 하단 바)', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');

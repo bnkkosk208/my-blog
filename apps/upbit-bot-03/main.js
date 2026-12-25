@@ -28,7 +28,7 @@ import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 import { createKakaoSetup } from './ui/kakao-setup.js';
 
-export const APP_VERSION = '0.4.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '0.4.1'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -2683,7 +2683,10 @@ function startRemote(mode) {
     : createEngineApi({ base: serverBase() || '', getToken: () => app.liveToken });
   const m = new RemoteManager({ call, getSettings: () => settings, onState: onRemoteState });
   m.mode = mode || 'paper';
-  if (app.remoteAccess) m.askAuth = askRemoteAuth;
+  if (app.remoteAccess) {
+    m.askAuth = askRemoteAuth;
+    m.whenSettled = typingDone;
+  }
   manager = m;
   wireManager(m);
   m.addEventListener('logs', (ev) => {
@@ -2737,6 +2740,21 @@ function onDeviceAuthLost() {
   updateButtons();
 }
 
+/** 글자를 넣는 칸에 커서가 있으면 입력이 끝날 때(칸을 벗어나거나 완료를 누를 때)까지 기다린다 */
+function typingDone() {
+  const el = document.activeElement;
+  if (!el?.matches?.('input:not([type=checkbox]):not([type=radio])')) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      el.removeEventListener('blur', done);
+      el.removeEventListener('change', done);
+      resolve();
+    };
+    el.addEventListener('blur', done);
+    el.addEventListener('change', done);
+  });
+}
+
 /** 서버가 PIN·확인 문구를 요구할 때(pin_required·pin_wrong) */
 function askRemoteAuth({ need, message, code, path }) {
   const what = {
@@ -2747,7 +2765,7 @@ function askRemoteAuth({ need, message, code, path }) {
     '/api/engine/liquidate': '전 종목 매도',
     '/api/engine/guard/release': '손실 한도 해제',
     '/api/engine/paper/reset': '모의 계좌 초기화',
-    '/api/engine/settings': '실거래 금액·한도 늘리기'
+    '/api/engine/settings': '실거래 금액·한도 바꾸기'
   }[path] || '위험 동작';
   const lines = [`휴대폰(원격)에서 ${what}을(를) 하려면 한 번 더 확인해요.`];
   if (need.pin) lines.push('PIN은 서버 .env의 REMOTE_PIN으로 정한 숫자예요. 저장하지 않아요.');
