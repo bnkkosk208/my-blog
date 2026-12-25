@@ -103,7 +103,7 @@ test('이름 분리: 쿠키·주문 식별자·앱 id·카톡 머리말이 01·0
   assert.match(read('main.js'), /'upbit-bot-03-engine'/, '탭 잠금');
   assert.match(read('ui/remote.js'), /'X-[A-Za-z-]+': 'upbit-bot-03'|upbit-bot-03/);
   assert.match(read('server/kakao.js'), /\[03호\]/);
-  for (const f of ['package.json', 'server/package.json']) assert.deepEqual([JSON.parse(read(f)).name, JSON.parse(read(f)).version].map((x) => /upbit-bot-03|0\.4\.0/.test(x)), [true, true], f);
+  for (const f of ['package.json', 'server/package.json']) assert.deepEqual([JSON.parse(read(f)).name, JSON.parse(read(f)).version].map((x) => /upbit-bot-03|0\.4\.1/.test(x)), [true, true], f);
   const files = ['main.js', 'index.html', ...['lib', 'ui', 'server'].flatMap((d) => fs.readdirSync(path.join(root, d)).filter((f) => f.endsWith('.js')).map((f) => `${d}/${f}`))];
   for (const f of files) {
     const src = read(f);
