@@ -79,7 +79,7 @@ test('6.1-3 정지 슬롯 수동 매수(모의): 포지션 생성 buys 1, 정지
   assert.match(buyLog.msg, /수동 매수 체결/);
   assert.ok(f.logs.some((l) => l.kind === 'warn' && /감시 안 함/.test(l.msg)));
   assert.equal(f.manager.limits.count, 1, '계좌 하루 주문 횟수에 포함');
-  assert.equal(e.progress.round, 1, '회차에 들어감');
+  assert.equal(e.progress.round, 1, '단계에 들어감');
 });
 
 test('6.1-3 startAfter: 매수 뒤 실행 중·보유, 감시 안 함 경고 없음', async () => {
@@ -137,10 +137,11 @@ test('6.1-5 mergeBuy 순수 함수: 4장 예시 값', () => {
   assert.equal(mergeBuy({ ...POS0, dryRun: true }, { price: 1, qty: 1, krw: 1, fee: 0 }, 0, '').dryRun, false, 'DRY-RUN/실주문 섞이면 false');
 });
 
-test('6.1-5 추가 매수: 평균가·원가, 회차와 익절가는 합친 값 기준, 전량 매도 실현손익 = 순수령액 − 190,095', async () => {
+test('6.1-5 추가 매수: 평균가·원가, 단계와 익절가는 합친 값 기준, 전량 매도 실현손익 = 순수령액 − 190,095', async () => {
   const f = fixture({ coins: { BTC: { qty: 0.001, avgPrice: 90000000 } } });
   const e = f.e();
   e.state.position = { ...POS0 };
+  Object.assign(e.state.cycle, { budget: 1000000, unit: 100000, splits: 10, rule: 'double' });
   f.prices[f.market] = 80000000;
   const r = await f.manager.manualBuy('s1', { krw: 100000, expectAdd: true });
   assert.equal(r.ok, true);
@@ -150,7 +151,7 @@ test('6.1-5 추가 매수: 평균가·원가, 회차와 익절가는 합친 값 
   assert.equal(p.enteredAt, T0);
   assert.equal(p.buys, 2);
   assert.match(f.logs.find((l) => l.kind === 'buy').msg, /수동 추가 매수 체결 \(2회째\)/);
-  assert.equal(e.progress.round, 2, '190,095원 ÷ 1회분 100,000원');
+  assert.deepEqual([e.progress.round, e.progress.order], [1, Math.floor(380190 / 1.0005)], '2단계(누적 300,000원)에는 못 미치고, 다음은 산 돈 190,095원의 2배');
   assert.ok(Math.abs(takeLine(p.avgPrice, 5) - 84444444.444 * 1.05) < 0.02);
   // 전량 매도
   f.prices[f.market] = 88667000;

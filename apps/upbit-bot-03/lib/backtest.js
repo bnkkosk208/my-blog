@@ -1,5 +1,5 @@
 // 15분봉 백테스트(순수 함수): 봇과 같은 판단 함수(evaluate)와 같은 장부 계산(mergeBuy)으로 지난 봉을 다시 돌린다
-import { evaluate, reinvestedParams, totalPlan, totalParams, cyclePlan, freshCycle, lastBarStart, takeLine, STRATEGIES, BAR_MS } from './strategies.js';
+import { evaluate, reinvestedParams, totalPlan, totalParams, cyclePlan, cycleProgress, freshCycle, lastBarStart, takeLine, STRATEGIES, BAR_MS } from './strategies.js';
 import { mergeBuy } from './bot.js';
 import { DAY_MS, dayStartUtc } from './candles.js';
 import { FEE_RATE, floor8 } from './market-rules.js';
@@ -11,6 +11,7 @@ export const DEFAULT_SLIPPAGE = 0.0005;
 export const BACKTEST_ASSUMPTIONS = [
   '매수는 15분봉이 마감된 바로 다음 봉의 시작 값에 체결',
   '익절은 봉의 가장 높은 값이 익절가에 닿으면 익절가에 체결(이미 넘어 시작한 봉이면 그 시작 값)',
+  '15분봉이 추가 매수선 아래로 마감하면 다음 봉의 시작 값에 추가 매수. 돈을 다 쓰고 60분이 지난 봉의 시작 값에 시간 손절',
   '하루 봉이 평균과 같거나 아래로 마감하면 바로 다음 15분봉(오전 9시)의 시작 값에 모두 매도. 직접 사고판 것은 없는 것으로 봄',
   '전체 손실 한도와 하루 횟수 제한은 넣지 않음'
 ];
@@ -37,11 +38,11 @@ export function daysFromBars(bars) {
 
 /**
  * @param {Array<{t,o,h,l,c}>} bars 과거→최신, 마감된 15분봉
- * @param {object} params budgetKrw·splits·takePct·maDays
+ * @param {object} params budgetKrw·splits·takePct·dropPct·maDays
  * @param {object} [opts]
  * @param {number} [opts.feeRate] @param {number} [opts.slippage]
  * @param {boolean} [opts.reinvest] 번 돈 다시 투자(새 사이클의 쓸 돈에 손익을 더한다)
- * @param {boolean} [opts.total] 총자산으로 자동: budgetKrw를 처음 총자산으로 보고 사이클마다 쓸 돈과 횟수를 다시 정한다
+ * @param {boolean} [opts.total] 총자산으로 자동: budgetKrw를 처음 총자산으로 보고 사이클마다 쓸 돈을 다시 정한다
  * @param {{maxOrderKrw?:number, maxMarketKrw?:number}} [opts.caps] total일 때의 한도
  * @param {Array} [opts.days] 마감된 하루 봉. 없으면 15분봉으로 만든다
  * @param {number} [opts.from] 이 시각의 봉부터 시험. 없으면 평균을 낼 수 있는 첫 봉부터
@@ -70,6 +71,8 @@ export function runBacktest(bars, params = {}, { feeRate = FEE_RATE, slippage = 
   let exposure = 0;
   let orders = 0;
   let signals = 0;
+  let cuts = 0; // 시간 손절
+  let exits = 0; // 이탈 매도
   let longest = 0;
   const equity = [];
   const trades = [];
@@ -91,14 +94,17 @@ export function runBacktest(bars, params = {}, { feeRate = FEE_RATE, slippage = 
     }
     cycle.lastBar = r.bar;
     position = mergeBuy(position, { price, qty: floor8(r.amount / price), krw: r.amount, fee: r.amount * feeRate }, at, '');
+    if (cycleProgress({ position, cycle, params: p0, feeRate }).done) cycle.fullAt = at;
     bought.buys += 1;
     orders += 1;
   };
-  const sell = (now, exitT, raw) => {
+  const sell = (now, exitT, raw, kind) => {
+    if (kind === 'cut') cuts += 1;
+    if (kind === 'exit') exits += 1;
     const price = raw * (1 - slippage);
     const pnl = position.qty * price * (1 - feeRate) - position.cost;
     gain += pnl;
-    trades.push({ entryT: bought.t, entryPrice: bought.price, buys: bought.buys, exitT, exitPrice: price, pnl, pnlPct: pnl / position.cost, open: false });
+    trades.push({ entryT: bought.t, entryPrice: bought.price, buys: bought.buys, exitT, exitPrice: price, pnl, pnlPct: pnl / position.cost, kind, open: false });
     longest = Math.max(longest, now - bought.t);
     cycle = { ...freshCycle(), no: cycle.no + 1, lastBar: Math.max(cycle.lastBar, lastBarStart(now)) };
     position = null;
@@ -112,10 +118,10 @@ export function runBacktest(bars, params = {}, { feeRate = FEE_RATE, slippage = 
     const b = bars[i];
     learnDays(b.t);
     const r = decide(b.t, b.o, bars[i - 1]);
-    if (r.action === 'sell') sell(b.t, b.t, b.o);
+    if (r.action === 'sell') sell(b.t, b.t, b.o, r.kind);
     else if (r.action === 'buy') buy(r, b.t, b.o);
     // 봉 안에서 값이 오르다 익절가에 닿으면 그 값에 판다
-    if (position && decide(b.t, b.h, null).kind === 'take') sell(b.t, b.t, takeLine(position.avgPrice, p0.takePct));
+    if (position && decide(b.t, b.h, null).kind === 'take') sell(b.t, b.t, takeLine(position.avgPrice, p0.takePct), 'take');
     const value = position ? position.qty * b.c : 0;
     const e = p0.budgetKrw + gain - (position?.cost || 0) + value;
     peak = Math.max(peak, e);
@@ -146,6 +152,8 @@ export function runBacktest(bars, params = {}, { feeRate = FEE_RATE, slippage = 
     winRate: done ? wins / done : null,
     orders,
     signals,
+    cuts,
+    exits,
     longestMs: longest,
     exposure: n ? exposure / n : 0,
     equity,

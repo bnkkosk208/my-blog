@@ -32,7 +32,7 @@ const test = (name, fn) => cases.push({ name, fn });
 test('전략: infinite 하나, 하루 봉과 15분봉만, 01·02호 전략은 evaluate에서 throw', () => {
   eq(Object.keys(STRATEGIES), ['infinite']);
   eq(DEFAULT_STRATEGY, 'infinite');
-  eq(STRATEGIES.infinite.defaults, { budgetKrw: 500000, splits: 40, takePct: 5, maDays: 20 });
+  eq(STRATEGIES.infinite.defaults, { budgetKrw: 500000, splits: 40, takePct: 1.5, dropPct: 2, maDays: 20 });
   eq(Object.keys(PARAM_SPECS), ['infinite']);
   eq([...strategyUnits('infinite')], ['days', 'minutes/15']);
   eq([...STRATEGY_UNITS], ['days', 'minutes/15']);
@@ -207,11 +207,12 @@ test('엔진: 가능 KRW 4,000원이면 주문 안 함 + "잔고 부족" 로그'
   eq(fx.logs.some((l) => l.kind === 'warn' && l.msg.includes('잔고 부족')), true);
 });
 
-test('엔진: 1회 최대 50,000원이면 설정 100,000원이어도 50,000원 주문', async () => {
+test('엔진: 1회 최대 50,000원이면 100,000원 매수를 잘라서 사지 않고 건너뛰며 알린다', async () => {
   const fx = engineFixture({ safety: { maxOrderKrw: 50000 } });
   fx.engine.state.running = true;
   await fx.buy('테스트');
-  eq(fx.logs.find((l) => l.kind === 'buy').krw, 50000);
+  eq([fx.engine.state.position, fx.logs.some((l) => l.kind === 'buy'), fx.engine.running], [null, false, true]);
+  eq(fx.logs.some((l) => l.kind === 'warn' && l.msg.includes('1회 최대 주문금액 50,000원보다 커서')), true);
 });
 
 test('엔진: 0.00005 BTC(2,500원) 매도 시도 → 매도 안 함, 알리고 기록은 그대로', async () => {
@@ -298,6 +299,7 @@ test('LiveBroker: 체결 조회가 계속 실패하면 unconfirmed(포지션 누
 test('엔진(실거래 경로): 익절 수량은 계좌 잔고가 더 많아도 봇이 산 수량까지만', async () => {
   let now = T0 + D + 10 * 1000;
   let price = 100000000;
+  let close = 100000000;
   const sells = [];
   // 사용자가 원래 1 BTC를 들고 있는 계좌를 흉내 낸 가짜 LiveBroker(네트워크·실주문 없음)
   const broker = {
@@ -309,15 +311,16 @@ test('엔진(실거래 경로): 익절 수량은 계좌 잔고가 더 많아도 
   };
   const engine = new BotEngine({
     broker, mode: 'live', getPrice: () => price, now: () => now,
-    getCandles: async (unit) => (unit === 'days' ? withToday(makeDays(now, { price: 100000000 })) : makeBars(now, { price: 100000000 }))
+    getCandles: async (unit) => (unit === 'days' ? withToday(makeDays(now, { price: 100000000 })) : makeBars(now, { price: close }))
   });
   engine.configure({ market: 'KRW-BTC', strategyId: 'infinite', params: INF });
   await engine.start();
   const tick = async (p, ms = 2000) => { price = p; now += ms; await engine.heartbeat({ force: true }); };
   await tick(100000000, H / 4);
+  close = 97000000; // 2% 넘게 내려간 15분봉 → 산 돈의 2배
   await tick(100000000, H / 4);
   const botQty = engine.state.position.qty;
-  eq(botQty, 0.002);
+  eq(botQty, 0.003);
   await tick(105000000);
   eq(engine.state.position, null);
   eq(sells, [botQty]);

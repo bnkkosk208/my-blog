@@ -214,7 +214,9 @@ export function renderBacktest(container, r) {
       stat('총 수익률', fmtPct(r.totalReturn), trendClass(r.totalReturn)),
       stat('단순 보유', fmtPct(r.buyHoldReturn), trendClass(r.buyHoldReturn)),
       stat('끝난 사이클', `${r.cycles}번`),
-      stat('이탈 신호', `${r.signals}번`),
+      stat('익절', `${r.cycles - r.cuts - r.exits}번`),
+      stat('시간 손절', `${r.cuts}번`),
+      stat('이탈 매도', `${r.exits}번`),
       stat('가장 오래 든 기간', r.longestMs ? `${(r.longestMs / 86400000).toFixed(1)}일` : '-'),
       stat('최대 낙폭(MDD)', r.mdd ? `-${(r.mdd * 100).toFixed(2)}%` : '0%'),
       stat('마지막 돈', fmtKrw(r.finalEquity)),
@@ -233,7 +235,7 @@ export function renderBacktest(container, r) {
     tbody.append(el('tr', {}, [
       el('td', { 'data-label': '첫 매수', text: `${formatKst(t.entryT, 'datetime')} · ${fmtPrice(t.entryPrice)}${t.buys > 1 ? ` · ${t.buys}번 삼` : ''}` }),
       el('td', { 'data-label': '마지막 매도', text: t.open ? `보유 중 · 종가 ${fmtPrice(t.exitPrice)}` : `${formatKst(t.exitT, 'datetime')} · ${fmtPrice(t.exitPrice)}` }),
-      el('td', { 'data-label': '손익', class: `num ${trendClass(t.pnl)}`, text: `${fmtSignedKrw(t.pnl)} (${fmtPct(t.pnlPct)})` })
+      el('td', { 'data-label': '손익', class: `num ${trendClass(t.pnl)}`, text: `${fmtSignedKrw(t.pnl)} (${fmtPct(t.pnlPct)})${t.kind === 'cut' ? ' · 시간 손절' : t.kind === 'exit' ? ' · 이탈 매도' : ''}` })
     ]));
   }
   container.append(el('div', { class: 'table-wrap' }, el('table', { class: 'table cards' }, [

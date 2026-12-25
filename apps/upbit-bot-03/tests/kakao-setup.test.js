@@ -258,17 +258,18 @@ test('아침 요약: 9시 10분 뒤 하루 한 번, 실패하면 10분 뒤 다�
   }
 });
 
-test('아침 요약 문구: 회차·이탈 신호·어제 산 횟수·오늘 매도·정지·손실 한도, 종목이 많아도 200자 안', () => {
+test('아침 요약 문구: 단계·이탈 신호·어제 산 횟수·오늘 매도·정지·손실 한도, 종목이 많아도 200자 안', () => {
   const now = NINE + 10 * MIN;
-  const row = (market, o = {}) => ({ market, running: true, holding: null, unrealized: 0, cycle: { round: 0, splits: 40 }, signal: { on: false }, ...o });
+  const row = (market, o = {}) => ({ market, running: true, holding: null, unrealized: 0, cycle: { round: 0, steps: 5 }, signal: { on: false }, ...o });
   const report = {
     mode: 'live', dryRun: false, total: { realized: -73 },
-    markets: [row('KRW-BTC', { holding: { cost: 35000 }, unrealized: 105, cycle: { round: 12, splits: 40 }, signal: { on: true } }), row('KRW-ETH'), row('KRW-XRP', { running: false })],
+    markets: [row('KRW-BTC', { holding: { cost: 35000 }, unrealized: 105, cycle: { round: 3, steps: 5 }, signal: { on: true } }), row('KRW-ETH'), row('KRW-XRP', { running: false })],
     trades: [{ market: 'KRW-ETH', side: 'sell', at: '2026-12-24T09:00:05.000+09:00' }, ...['12-23T08:59:59', '12-23T09:00:01', '12-23T10:00:00', '12-24T08:45:00', '12-24T09:00:02'].map((t) => ({ market: 'KRW-BTC', side: 'buy', at: `2026-${t}.000+09:00` }))]
   };
   const t = formatDailyText(report, { korean: { 'KRW-BTC': '비트코인' }, now });
-  assert.equal(t, '[실거래] ☀ 아침 요약\n⚠ 1종목이 멈춰 있어요\n비트코인 ⚠이탈 12/40회 +0.30%(+105원) 어제 3번 삼\nETH 0/40회 오늘 매도 어제 0번 삼\nXRP ⏸정지 0/40회 어제 0번 삼\n실현 손익 −73원\n12/24 09:10:00 KST');
+  assert.equal(t, '[실거래] ☀ 아침 요약\n⚠ 1종목이 멈춰 있어요\n비트코인 ⚠이탈 3/5단계 +0.30%(+105원) 어제 3번 삼\nETH 보유 없음 오늘 매도 어제 0번 삼\nXRP ⏸정지 보유 없음 어제 0번 삼\n실현 손익 −73원\n12/24 09:10:00 KST');
   assert.match(formatDailyText({ ...report, total: { realized: 0, stoppedByMaxLoss: true } }, { now }), /⛔ 손실 한도/);
+  assert.match(formatDailyText({ ...report, markets: [row('KRW-BTC', { holding: { cost: 35000 }, cycle: { round: 3, steps: 5, legacy: true } })] }, { now }), /BTC 옛 규칙 /);
   const many = formatDailyText({ ...report, markets: Array.from({ length: 10 }, (_, i) => row(`KRW-LONGNAME${i}`, { holding: { cost: 1e9 }, unrealized: -123456789 })) }, { now });
   assert.ok([...many].length <= 190);
   assert.match(many, /외 \d종목/);

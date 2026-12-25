@@ -801,8 +801,8 @@ test('raisesLimits: 하루 횟수·손실 한도·1회 최대·종목 한도·�
   const p = (x) => x.slots[0].params.infinite;
   n = b(); p(n).budgetKrw += 10000; assert.equal(raisesLimits(a, n), true);
   n = b(); p(n).budgetKrw -= 10000; assert.equal(raisesLimits(a, n), false);
-  n = b(); p(n).splits = 10; assert.equal(raisesLimits(a, n), true, '1회분이 커짐');
-  assert.equal(raisesLimits(n, a), false, '10번 → 40번은 1회분이 작아짐');
+  n = b(); p(n).splits = 10; assert.equal(raisesLimits(a, n), true, '첫 매수가 커짐');
+  assert.equal(raisesLimits(n, a), false, '1/10 → 1/40은 첫 매수가 작아짐');
   n = b(); p(n).takePct = 10; assert.equal(raisesLimits(a, n), false, '익절은 쓰는 돈과 상관없다');
   n = b(); n.slots[0].safety.maxOrderLive = 0; assert.equal(raisesLimits(a, n), true, '0 = 제한 없음');
   n = b(); n.slots[0].safety.maxOrderLive = 10000; assert.equal(raisesLimits(a, n), false);
@@ -877,7 +877,7 @@ test('앱: RemoteManager는 pin_required면 PIN·문구를 물어 다시 보내�
   assert.equal(m.oncePin, '');
 });
 
-test('v0.4.1 설정 저장: 서버가 PIN을 요구하면 물어서 다시 보내고, 틀리면 또 묻고, 취소하면 저장하지 않는다', async () => {
+test('v0.5.0 설정 저장: 서버가 PIN을 요구하면 물어서 다시 보내고, 틀리면 또 묻고, 취소하면 저장하지 않는다', async () => {
   const sent = [];
   const call = async (method, p, body) => {
     sent.push(body);

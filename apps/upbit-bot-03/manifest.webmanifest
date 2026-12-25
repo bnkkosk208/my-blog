@@ -1,7 +1,7 @@
 {
   "name": "업비트 봇 03호",
   "short_name": "봇 03호",
-  "description": "업비트 무한매수 자동매매 봇(20일 평균 위에서 15분마다 분할 매수)",
+  "description": "업비트 2배 물타기 자동매매 봇(20일 평균 위에서 사고 작은 반등에 매도)",
   "lang": "ko",
   "id": "./?app=upbit-bot-03",
   "start_url": "./",

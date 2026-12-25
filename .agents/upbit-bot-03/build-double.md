@@ -1,0 +1,14 @@
+# 03호 v0.5.0 구현(Build) 지침
+- 할 일: `apps/upbit-bot-03/spec.md` **12장**을 구현한다. 10·11장과 `review.md`, `.agents/upbit-bot-03/build-total.md`를 먼저 읽는다.
+- 범위: `apps/upbit-bot-03/` 안만. 01·02호와 블로그 다른 파일은 건드리지 않는다. `spec.md`는 고치지 않는다.
+- 돈이 오가는 코드다. 특히 볼 곳: `lib/strategies.js`(evaluate·cycleView·cycleProgress·totalPlan), `lib/bot.js`(매수 금액·사이클 저장·이탈 매도 재시도), `lib/bot-manager.js`, `lib/slots.js`(기본값·이어받기·검사), `lib/backtest.js`, `server/engine-host.js`(raisesLimits·한도·report), `ui/points.js`, `main.js`, `index.html`.
+- 추가 매수 금액·단계·가장 큰 주문은 순수 함수 하나(예: `ladder`)로 만들어 엔진·화면·한도 검사·백테스트가 같이 쓴다.
+- `raisesLimits`: 새 값 `dropPct`를 줄이는 것과 첫 매수 비율을 키우는 것은 위험을 키우므로 PIN 대상으로 본다.
+- 실제 서버의 저장 상태(이어받기 시험에 쓸 것): 실거래 종목 s2 KRW-ETH, 보유 없음, params {budgetKrw 500000, splits 40, takePct 1.5, maDays 20}, budgetMode total, safety.maxOrderLive 70000, cycle {no 2, budget 0, unit 0, splits 0, lastBar N}. 원화 202,298원, 서버 MAX_ORDER_KRW=70000. 이때 쓸 돈이 약 155,500원으로 줄고 알림이 보여야 한다. 한도를 225,000원으로 올리면 202,298원을 모두 쓴다.
+- 버전 0.5.0(index.html의 ?v=, main.js, server.js, package.json 두 곳, 버전 시험).
+- 시험: 새 규칙 시험을 추가하고, 옛 규칙을 전제로 한 시험은 새 규칙에 맞게 고친다(약하게 만들지 않는다). 파일을 4묶음으로 동시에 돌린다: `ls tests/*.test.js | xargs -P 4 -n 4 node --test --test-reporter=tap`. 실패한 것만 다시 돌리고 마지막에 전체를 한 번.
+- 꼭 넣을 시험: 5단계 금액 합=쓸 돈, 최소 금액에 걸리는 작은 돈, 이탈 주의 중 추가 매수, 한 봉에 한 번, 시간 손절(59분 59초엔 안 팜, 60분엔 팜, 재시작 뒤 이어짐, 실패 뒤 재시도, 정지 중 안 팜), 익절·이탈·시간 손절이 겹칠 때, 부분 체결, 결과 모르는 주문이 있을 때 이중 주문 없음, 옛 사이클, 한도에 걸림, 두 종목.
+- 장기 검산: 봇의 판단 코드(백테스트)로 spec의 목표와 비교. 시세는 `/home/user/bt3/data/ETH_{A,B}.npy`(3분봉: 시각, 시, 고, 저, 종), 기준 계산기는 `/home/user/bt3/multi.py`의 `coin`·`sim`. 거래 수가 다르면 까닭을 밝힌다. 검산 파일은 저장소에 넣지 않는다.
+- 화면은 390px에서 직접 찍어 본다(Playwright 설치돼 있음).
+- 하위 에이전트·커밋·푸시·사용자 메시지·실제 주문·알림 전송 금지.
+- 보고 20줄 이내: 시험 수, 장기 검산 값, spec과 다르게 한 점, 남은 문제.
