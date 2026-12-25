@@ -40,6 +40,18 @@ export const DEFAULT_MAX_LOSS_PCT = 20;
 export const MAX_LOSS_RANGE = { min: 1, max: 50 };
 const MARKET_RE = /^KRW-[A-Z0-9]{1,15}$/;
 
+/** 서버 허용 마켓 목록에서 "원화 마켓 전부"를 뜻하는 값 */
+export const ALL_MARKETS = '*';
+/** 허용 마켓인지. 목록에 '*'가 있으면 원화(KRW-) 마켓은 모두 허용한다 */
+export function marketAllowed(list, market) {
+  if (!Array.isArray(list) || typeof market !== 'string' || market === ALL_MARKETS) return false;
+  return list.includes(market) || (list.includes(ALL_MARKETS) && MARKET_RE.test(market));
+}
+/** 허용 마켓을 화면·로그에 적는 말 */
+export function allowedMarketsLabel(list) {
+  return (list || []).includes(ALL_MARKETS) ? '원화 마켓 전체' : (list || []).join(', ');
+}
+
 export function defaultParams() {
   return Object.fromEntries(Object.values(STRATEGIES).map((s) => [s.id, { ...s.defaults }]));
 }

@@ -12,7 +12,7 @@ import { createCandleCache } from './lib/candle-cache.js';
 import {
   MAX_SLOTS_BROWSER, SLOW_SLOTS_BROWSER, maxSlotsFor, canReturnToBrowser, startLimitError, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlotDetailed, validateSlot, validateAccount,
   slotCaps, addSlot, removeSlot, removeAllSlots, slotsForMode, canChangeMarket, canChangeStrategy, copySlotSettings, freshAccountState, normalizeSettings2, defaultSettings2,
-  activeParams, slotPlan, totalAssets, budgetModeOf
+  activeParams, slotPlan, totalAssets, budgetModeOf, marketAllowed, allowedMarketsLabel
 } from './lib/slots.js';
 import * as V from './ui/views.js';
 import { totalText, ladderText, tradePoints, nearestPoint, prevDayClose, signalText, cardView, rsiView, startSellWarning, pctCommaError } from './ui/points.js';
@@ -28,7 +28,7 @@ import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 import { createKakaoSetup } from './ui/kakao-setup.js';
 
-export const APP_VERSION = '0.5.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '0.5.1'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -169,7 +169,7 @@ function allowedMarkets() {
 }
 
 function serverAllows(slot) {
-  return app.mode !== 'live' || allowedMarkets().includes(slot.market);
+  return app.mode !== 'live' || marketAllowed(allowedMarkets(), slot.market);
 }
 
 /** 서버(.env)의 1회·종목당 한도. 연결 전이면 비어 있다 */
@@ -1213,7 +1213,7 @@ function renderServerNotes() {
   const warn = $('live-max-warning');
   const s = monitor?.state || {};
   note.textContent = app.mode === 'live' && slot.market && !serverAllows(slot)
-    ? `서버 미허용 — server/.env의 ALLOWED_MARKETS에 ${slot.market} 추가 후 서버 재시작`
+    ? `서버 미허용 — server/.env의 ALLOWED_MARKETS를 *로 바꾸거나 ${slot.market}을 추가한 뒤 서버 재시작`
     : '';
   warn.textContent = s.reachable && s.maxOrderKrw > 0 && slot.safety.maxOrderLive > s.maxOrderKrw
     ? `실거래 1회 최대 주문금액이 서버 한도(${V.fmtKrw(s.maxOrderKrw)})보다 큽니다 — 서버가 주문을 거부합니다`
@@ -1468,7 +1468,7 @@ async function startSlot(id, { onConfirmed = null } = {}) {
     return;
   }
   if (!serverAllows(slot)) {
-    await confirmDialog('종목 시작', [`서버 미허용 — server/.env의 ALLOWED_MARKETS에 ${slot.market} 추가 후 서버 재시작`], { cancel: false });
+    await confirmDialog('종목 시작', [`서버 미허용 — server/.env의 ALLOWED_MARKETS를 *로 바꾸거나 ${slot.market}을 추가한 뒤 서버 재시작`], { cancel: false });
     return;
   }
   const over = limitError(slot);
@@ -1549,7 +1549,7 @@ async function startAllAction() {
     if (w) lines.push(`${slotName(s)}: ${w}`);
   }
   lines.push(EXIT_LINE, modeLine());
-  if (disallowed.length) lines.push(`⚠ 서버 미허용(시작 안 함): ${disallowed.map((s) => s.market).join(', ')} — server/.env의 ALLOWED_MARKETS에 추가 후 서버 재시작`);
+  if (disallowed.length) lines.push(`⚠ 서버 미허용(시작 안 함): ${disallowed.map((s) => s.market).join(', ')} — server/.env의 ALLOWED_MARKETS를 *로 바꾸거나 마켓을 추가한 뒤 서버 재시작`);
   if (invalid.length) lines.push(`⚠ 설정 오류(시작 안 함): ${invalid.map(slotName).join(', ')}`);
   for (const s of over) lines.push(`⚠ ${slotName(s)}(시작 안 함): ${limitError(s)}`);
   if (halt) lines.push(`⚠ 오늘은 하루 한도로 새 매수를 하지 않아요(${halt.reason}). 밤 12시에 풀려요.`);
@@ -2022,9 +2022,9 @@ function renderServerChip() {
   $('mode-live').setAttribute('aria-disabled', String(!elig.ok && app.mode !== 'live'));
   renderLiveBanner();
   syncChipsRow();
-  const notAllowed = settings.slots.filter((x) => x.market && !(s.allowedMarkets || []).includes(x.market)).map((x) => x.market);
+  const notAllowed = settings.slots.filter((x) => x.market && !marketAllowed(s.allowedMarkets, x.market)).map((x) => x.market);
   $('server-detail').textContent = s.reachable
-    ? `서버 v${s.version} · ${s.dryRun ? 'DRY-RUN(주문 미전송)' : '실주문'} · 키 ${s.keyConfigured ? '설정됨' : '없음'}${s.keyExpireAt ? `(만료 ${String(s.keyExpireAt).slice(0, 10)})` : ''} · 서버 1회 최대 ${V.fmtKrw(s.maxOrderKrw)} · 종목당 최대 ${V.fmtKrw(s.maxMarketKrw)} · 하루 ${s.dailyMaxOrders}회 · 허용 마켓 ${(s.allowedMarkets || []).join(', ')}${notAllowed.length ? ` · 미허용 슬롯 마켓: ${notAllowed.join(', ')}` : ''}`
+    ? `서버 v${s.version} · ${s.dryRun ? 'DRY-RUN(주문 미전송)' : '실주문'} · 키 ${s.keyConfigured ? '설정됨' : '없음'}${s.keyExpireAt ? `(만료 ${String(s.keyExpireAt).slice(0, 10)})` : ''} · 서버 1회 최대 ${V.fmtKrw(s.maxOrderKrw)} · 종목당 최대 ${V.fmtKrw(s.maxMarketKrw)} · 하루 ${s.dailyMaxOrders}회 · 허용 마켓 ${allowedMarketsLabel(s.allowedMarkets)}${notAllowed.length ? ` · 미허용 슬롯 마켓: ${notAllowed.join(', ')}` : ''}`
     : s.disabled ? '현재 주소에서는 로컬 서버를 확인하지 않습니다.' : '로컬 서버 응답 없음';
   renderServerNotes();
   updateButtons();

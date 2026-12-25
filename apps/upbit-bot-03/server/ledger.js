@@ -78,7 +78,9 @@ export function createLedger(file, { log = () => {} } = {}) {
       const b = book(name);
       const c = costs(name);
       const had = b[market] || 0;
-      const left = units === Infinity ? 0 : Math.max(0, had - Math.max(0, units));
+      let left = units === Infinity ? 0 : Math.max(0, had - Math.max(0, units));
+      // 수량이 아주 큰 코인은 끝자리를 버리고 판다. 10억분의 1도 안 되는 나머지는 다 판 것으로 본다
+      if (left < had * 1e-9) left = 0;
       const spent = c[market] || 0;
       let need = had - left;
       let qty = had;

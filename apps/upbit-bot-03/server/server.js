@@ -11,9 +11,10 @@ import { createLedger, toUnits, fromUnits } from './ledger.js';
 import { createKakao, sanitizeText, ID_RE as NOTIFY_ID_RE } from './kakao.js';
 import { createEngineHost, remoteGate } from './engine-host.js';
 import { SWITCH_PHRASE, PENDING_RECENT_MS, hashAccessKey, newEpoch, dataFiles, createAccount, readMarker, writeMarker, removeMarker, wipeCopies, verifyWiped, finishAccountSwitch } from './account-switch.js';
+import { marketAllowed, allowedMarketsLabel, ALL_MARKETS } from '../lib/slots.js';
 import { createRemoteAuth, hashPin, weakPin, PIN_RE, deviceCookie, clearDeviceCookie, cleanDeviceName } from './devices.js';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.5.1';
 // /health로 01호와 구분한다
 export const APP_ID = 'upbit-bot-03';
 // v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속) · v2.8 remote: 휴대폰·외부에서 접속(Tailscale serve)
@@ -179,6 +180,12 @@ export function htmlCsp(html) {
   return csp;
 }
 
+/** ALLOWED_MARKETS: '*'(또는 ALL)이면 원화 마켓 전부, 아니면 쉼표 목록. 비어 있으면 넓히지 않고 KRW-ETH만 */
+export function parseAllowedMarkets(v) {
+  const list = String(v || 'KRW-ETH').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+  return list.includes(ALL_MARKETS) || list.includes('ALL') ? [ALL_MARKETS] : list;
+}
+
 /**
  * @param {object} env loadEnv 결과(.env + 실행 환경)
  * @param {{processEnv?: object}} [o] 실행 환경(process.env). 여기에 업비트 키가 있으면 keySource='env'(화면에서 못 바꿈)
@@ -199,7 +206,7 @@ export function loadConfig(env, { processEnv = process.env } = {}) {
     // 종목 하나에 묶일 수 있는 돈(수수료 포함). 화면 설정과 별개로 서버가 막는다
     maxMarketKrw: Number(env.MAX_MARKET_KRW) || 500000,
     dailyMaxOrders: Number(env.DAILY_MAX_ORDERS) || 200,
-    allowedMarkets: String(env.ALLOWED_MARKETS || 'KRW-ETH').split(',').map((s) => s.trim()).filter(Boolean),
+    allowedMarkets: parseAllowedMarkets(env.ALLOWED_MARKETS),
     localToken: env.LOCAL_TOKEN || crypto.randomBytes(24).toString('base64url'),
     pagesOrigin: parsePagesOrigin(env.ALLOWED_PAGES_ORIGIN),
     // v2.4 카카오톡 매매 알림(선택)
@@ -422,7 +429,7 @@ export function createApp(config, {
     if (!b || typeof b !== 'object') return '바디가 올바르지 않습니다';
     // 허용 마켓에서 뺀 뒤에도 봇이 산 것은 팔 수 있어야 한다(수량은 아래에서 장부로 막는다)
     const mine = () => b.side === 'ask' && (ledger.get(config.dryRun ? 'dry' : 'live', b.market) !== 0 || ledger.pendingList().some((p) => p.market === b.market));
-    if (!MARKET_RE.test(String(b.market)) || !(config.allowedMarkets.includes(b.market) || mine())) return ['market_not_allowed', '허용되지 않은 마켓입니다'];
+    if (!MARKET_RE.test(String(b.market)) || !(marketAllowed(config.allowedMarkets, b.market) || mine())) return ['market_not_allowed', '허용되지 않은 마켓입니다'];
     if (typeof b.identifier !== 'string' || !IDENT_RE.test(b.identifier)) return 'identifier 형식 오류';
     if (identifiers.has(b.identifier)) return ['duplicate_identifier', '이미 처리한 identifier입니다'];
     if (b.side === 'bid') {
@@ -1801,7 +1808,7 @@ export function start() {
       console.log('로컬 토큰: .env 파일의 LOCAL_TOKEN 값을 실거래 진입 화면에 입력하세요');
     }
     console.log(`DRY_RUN: ${config.dryRun ? 'true (업비트로 주문을 보내지 않음)' : 'false (실제 주문!)'}`);
-    console.log(`API 키 설정: ${config.keyConfigured ? '예' : '아니오'} · 허용 마켓: ${config.allowedMarkets.join(', ')} · 1회 최대 ${config.maxOrderKrw}원 · 종목당 최대 ${config.maxMarketKrw}원 · 하루 ${config.dailyMaxOrders}회`);
+    console.log(`API 키 설정: ${config.keyConfigured ? '예' : '아니오'} · 허용 마켓: ${allowedMarketsLabel(config.allowedMarkets)} · 1회 최대 ${config.maxOrderKrw}원 · 종목당 최대 ${config.maxMarketKrw}원 · 하루 ${config.dailyMaxOrders}회`);
     if (config.keySource === 'env') console.log('경고: 업비트 키가 서버 실행 환경(환경변수)에 들어 있어 .env·화면(설정 › 업비트 키)으로 바꿔도 무시됩니다. 실행 설정(systemd Environment= 등)에서 키를 빼세요');
     else console.log('업비트 키는 화면(설정 › 업비트 키)에서도 넣고 바꿀 수 있어요(서버 재시작 불필요)');
     const accWarn = server.checkAccountAtStart();

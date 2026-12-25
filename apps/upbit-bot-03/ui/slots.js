@@ -1,4 +1,5 @@
 // 종목 보드(카드)·계좌 요약 렌더(v2.1). 외부 데이터는 textContent로만 넣는다
+import { qtyTolerance } from '../lib/market-rules.js';
 import { el, clear, fmtKrw, fmtSignedKrw, fmtPct, fmtPrice, fmtQty, trendClass } from './views.js';
 import { coinOf } from '../lib/brokers.js';
 
@@ -72,7 +73,7 @@ export function acctDiffView({ mode, acctQty = null, botQty = 0, coin = '' } = {
   const none = { diff: false, text: '', badge: null };
   if (mode !== 'live' || acctQty == null || !Number.isFinite(acctQty)) return none;
   const bq = Number.isFinite(botQty) ? botQty : 0;
-  if (Math.abs(acctQty - bq) <= 1e-8) return none;
+  if (Math.abs(acctQty - bq) <= qtyTolerance(bq, 1e-8)) return none;
   const q = (n) => new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 8 }).format(n);
   return {
     diff: true,
