@@ -89,7 +89,7 @@ async function serve({ dir = tmp(), upbit = fakeUpbit(), env = {}, now } = {}) {
   };
 }
 
-/** 실거래 봇 한 종목 + 실제 서버. old(기본)면 v0.5 보유분(2배 물타기, 1만 → 2만 → 6만 → 1만 원)을 다루고, 아니면 신고가 돌파로 사고판다. bar(가격)은 15분봉을 하나 마감시키고, buy(가격)은 보유 중이면 3% 낮게 마감시켜 추가 매수까지 하게 하고, step(가격)은 시간만 보낸다 */
+/** 실거래 봇 한 종목 + 실제 서버. old(기본)면 v0.5 보유분(2배 물타기, 1만 → 2만 → 6만 → 1만 원)을, 'breakout'이면 v0.6 보유분(신고가 돌파)을 다루고, 아니면 눌림목으로 사고판다. bar(가격)은 15분봉을 하나 마감시키고, buy(가격)은 보유 중이면 3% 낮게 마감시켜 추가 매수까지 하게 하고, step(가격)은 시간만 보낸다 */
 async function rig({ old = true, ...o } = {}) {
   let b = null;
   const s = await serve({ env: { MAX_ORDER_KRW: '100000' }, ...o, now: () => b?.now ?? Date.now() });
@@ -122,8 +122,8 @@ async function rig({ old = true, ...o } = {}) {
   };
 }
 const TAKE = 106000; // 평균 매입가 100,000원 + 5% 위
-/** 보유분을 다루는 두 규칙과, 봇이 모두 파는 가격 */
-const RULES = [['옛 물타기', true, TAKE], ['신고가 돌파', false, 94000]];
+/** 보유분을 다루는 세 규칙과, 봇이 모두 파는 가격 */
+const RULES = [['옛 물타기', true, TAKE], ['신고가 돌파', 'breakout', 94000], ['눌림목', false, 94000]];
 
 for (const [name, old, OUT] of RULES) for (const lost of ['lost', 'lost5xx']) {
   test(`${name} 매수 응답 없음(${lost}, 실제로는 체결): 두 번 사지 않고, 단계와 서버 장부에 한 번 들어가 나중에 팔 수 있다`, async () => {
@@ -138,10 +138,10 @@ for (const [name, old, OUT] of RULES) for (const lost of ['lost', 'lost5xx']) {
       assert.deepEqual([r.b.pos()?.buys, r.b.ind().round, r.up.bids], [1, 1, 1], '산 것을 찾아 넣음');
       await r.same('찾은 뒤');
       await r.buy(1e5);
-      if (old) assert.deepEqual([r.b.logs.filter((l) => l.kind === 'buy').at(-1).round, r.up.bids], [2, 2]);
-      else assert.equal(r.up.bids, 1, '새 규칙은 더 사지 않는다');
+      if (old === true) assert.deepEqual([r.b.logs.filter((l) => l.kind === 'buy').at(-1).round, r.up.bids], [2, 2]);
+      else assert.equal(r.up.bids, 1, '한 번에 산 것은 더 사지 않는다');
       await r.step(OUT);
-      assert.equal(r.b.pos(), null, '익절됨');
+      assert.equal(r.b.pos(), null, '팔림');
       await r.same('판 뒤');
     } finally { await r.s.close(); }
   });
@@ -172,7 +172,7 @@ for (const [name, old, OUT] of RULES) for (const plan of ['gone', 'lost', 'lost5
       await r.start();
       await r.bar(1e5);
       await r.buy(1e5);
-      assert.equal(r.b.pos().buys, old ? 2 : 1);
+      assert.equal(r.b.pos().buys, old === true ? 2 : 1);
       r.up.plans.push({ [plan]: true });
       await r.step(OUT);
       assert.equal(r.b.e().running, true);
@@ -301,15 +301,16 @@ for (const plan of ['gone', 'lost', 'lost5xx']) {
 /** 무작위 한 걸음: 가격·부분 체결·거부·응답 없음·신호 바뀜·추가 매수 봉. 가격은 평균 아래부터 익절선 위까지 오간다 */
 async function shake(r, rnd) {
   let price = 0;
-  if (r.old) price = Math.round(1e5 * (rnd() < 0.12 ? 1.08 + rnd() * 0.03 : 0.965 + rnd() * 0.06));
+  if (r.old === true) price = Math.round(1e5 * (rnd() < 0.12 ? 1.08 + rnd() * 0.03 : 0.965 + rnd() * 0.06));
   else {
-    // 신고가 돌파는 오르내림이 이어져야 벌기도 한다: 95,000~125,000원 사이를 걷는다
-    r.px = Math.min(125000, Math.max(95000, (r.px || 1e5) * (1 + (rnd() - 0.48) * 0.09)));
+    // 한 번에 사는 규칙은 오르내림이 이어져야 벌기도 한다: 95,000~125,000원 사이를 걷는다
+    // 눌림목은 고점에서 내려와도 팔지 않으므로 산 가격 아래까지 더 자주 오가게 한다
+    r.px = Math.min(125000, Math.max(r.old ? 95000 : 92000, (r.px || 1e5) * (1 + (rnd() - (r.old ? 0.48 : 0.5)) * (r.old ? 0.09 : 0.12))));
     price = Math.round(r.px);
   }
   const x = rnd();
   r.up.plans = x < 0.12 ? [{ part: 0.6 }] : x < 0.18 ? [{ status: 400 }] : x < 0.24 ? [{ lost: true }] : x < 0.3 ? [{ gone: true }] : [];
-  if (rnd() < (r.b.up ? (r.old ? 0.06 : 0.02) : 0.5)) r.b.up = !r.b.up;
+  if (rnd() < (r.b.up ? (r.old === true ? 0.06 : r.old ? 0.02 : 0.05) : 0.5)) r.b.up = !r.b.up;
   r.b.dip = rnd() < 0.9;
   await r.bar(price, rnd() < 0.15 ? 96 : 1);
   r.b.dip = false;
@@ -323,23 +324,24 @@ const settleOrders = async (r, price) => {
 
 for (const [name, old] of RULES) {
 test(`${name} · 무작위 가격·부분 체결·거부·응답 없음에서도 기록이 맞고 종목 한도를 넘지 않으며, 매도는 산 때의 규칙대로만 한다`, async () => {
-  const r = await rig({ old, ...(old ? {} : { account: { maxLossPct: 90 } }) }); // 손실 한도에 닿아 매수가 그치지 않게
+  const r = await rig({ old, ...(old === true ? {} : { account: { maxLossPct: 90 } }) }); // 손실 한도에 닿아 매수가 그치지 않게
   let seed = 10;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   try {
     await r.start();
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < (old === false ? 400 : 160); i++) {
       const price = await shake(r, rnd);
       await settleOrders(r, price);
       assert.equal(r.b.e().state.buyBlock, '', `${i}`);
       await r.same(`${i}번째`);
       assert.ok((r.b.pos()?.cost || 0) <= 100000 + 1);
     }
-    assert.ok(r.up.bids > (old ? 40 : 15) && r.up.asks > 5, `매수 ${r.up.bids}건 · 매도 ${r.up.asks}건`);
+    assert.ok(r.up.bids > (old === true ? 40 : 15) && r.up.asks > 5, `매수 ${r.up.bids}건 · 매도 ${r.up.asks}건`);
     const sold = r.b.logs.filter((l) => l.kind === 'sell');
     assert.equal(sold.length, r.up.asks);
-    if (!old) {
-      assert.ok(sold.every((l) => l.trail && !l.take && !l.exit && !l.cut));
+    if (old !== true) {
+      assert.ok(sold.every((l) => (old ? l.trail && !l.stop && !l.exit : (l.stop || l.exit) && !l.trail) && !l.take && !l.cut));
+      if (!old) assert.ok(sold.some((l) => l.stop) && sold.some((l) => l.exit) && sold.filter((l) => l.stop).every((l) => l.pnl < 0));
       assert.ok(sold.some((l) => l.pnl > 0) && sold.some((l) => l.pnl < 0));
       return;
     }
@@ -354,7 +356,7 @@ test(`${name} · 무작위 가격·부분 체결·거부·응답 없음에서도
 });
 
 test(`${name} · 번 돈 다시 투자: 고장과 다시 켜기가 섞여도 센 손익 = 업비트에서 실제로 늘고 준 돈, 서버 한도에 걸리는 주문은 보내지 않는다`, async () => {
-  const r = await rig({ old, ...(old ? {} : { account: { maxLossPct: 90 } }), reinvest: true, params: { budgetKrw: 60000 }, env: { MAX_ORDER_KRW: '61000', MAX_MARKET_KRW: '62000' } });
+  const r = await rig({ old, ...(old === true ? {} : { account: { maxLossPct: 90 } }), reinvest: true, params: { budgetKrw: 60000 }, env: { MAX_ORDER_KRW: '61000', MAX_MARKET_KRW: '62000' } });
   let seed = 10;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   let flat = 0;

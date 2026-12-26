@@ -103,7 +103,7 @@ test('이름 분리: 쿠키·주문 식별자·앱 id·카톡 머리말이 01·0
   assert.match(read('main.js'), /'upbit-bot-03-engine'/, '탭 잠금');
   assert.match(read('ui/remote.js'), /'X-[A-Za-z-]+': 'upbit-bot-03'|upbit-bot-03/);
   assert.match(read('server/kakao.js'), /\[03호\]/);
-  for (const f of ['package.json', 'server/package.json']) assert.deepEqual([JSON.parse(read(f)).name, JSON.parse(read(f)).version].map((x) => /upbit-bot-03|0\.6\.0/.test(x)), [true, true], f);
+  for (const f of ['package.json', 'server/package.json']) assert.deepEqual([JSON.parse(read(f)).name, JSON.parse(read(f)).version].map((x) => /upbit-bot-03|0\.7\.0/.test(x)), [true, true], f);
   const files = ['main.js', 'index.html', ...['lib', 'ui', 'server'].flatMap((d) => fs.readdirSync(path.join(root, d)).filter((f) => f.endsWith('.js')).map((f) => `${d}/${f}`))];
   for (const f of files) {
     const src = read(f);
@@ -113,7 +113,7 @@ test('이름 분리: 쿠키·주문 식별자·앱 id·카톡 머리말이 01·0
   try {
     const h = await t.call('GET', '/health');
     assert.equal(h.body.app, 'upbit-bot-03');
-    assert.equal(h.body.version, '0.6.0');
+    assert.equal(h.body.version, '0.7.0');
   } finally {
     await t.close();
   }
@@ -237,7 +237,7 @@ test('요약: 정한 항목만 담고, 오류 문장·설정에 섞인 키·토�
   const acc = freshAccountState();
   Object.assign(acc.perf, { realized: 500, maxDrawdown: 1200 });
   const r = buildReport({
-    mode: 'live', version: '0.6.0', now: NOW, slots: [slot], prices: { 'KRW-BTC': 1.1e8 }, account: acc, maxLossPct: 10,
+    mode: 'live', version: '0.7.0', now: NOW, slots: [slot], prices: { 'KRW-BTC': 1.1e8 }, account: acc, maxLossPct: 10,
     states: { s1: { running: false, error: bad, realizedPnl: 500, cycle: { no: 3, budget: 250000, unit: 6250, splits: 40, lastBar: 0 }, signal: { on: true, since: NOW - 1000, day: 0, note: bad }, position: { qty: 0.0002, cost: 20010, buys: 2, enteredAt: NOW - 1000, uuid: bad }, pendingOrder: { uuid: bad } } },
     logs: [
       { at: NOW - 5000, kind: 'sell', market: 'KRW-BTC', price: 1e8, qty: 0.0001, krw: 10000, fee: 5, pnl: 90, pnlPct: 0.009, msg: '매도 체결 (익절)', extra: bad },

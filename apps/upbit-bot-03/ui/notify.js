@@ -1,6 +1,6 @@
 // v2.4 카카오톡 매매 알림 큐(브라우저). 카카오 API는 로컬 서버만 부르고, 여기서는 로컬 서버 /api/notify/*만 부른다
 // 매매와 완전히 분리: onLog는 큐에 넣고 바로 돌아오며 어떤 예외도 밖으로 던지지 않는다
-import { CYCLE_RULE } from '../lib/strategies.js';
+import { isOneShot } from '../lib/strategies.js';
 import { formatTradeText, formatAlertText, formatNoticeText, noticeId, notifyId } from '../lib/notify-format.js';
 
 export const RETRY_DELAYS_MS = [5000, 30000];
@@ -32,15 +32,15 @@ export function normalizeNotifySettings(raw) {
 export function notifyPlan(entry, s, { korean = '', now = Date.now(), alertSeen = new Map() } = {}) {
   if (!s?.on || !entry) return null;
   if (entry.mode === 'paper' && !s.paper) return null;
-  // 이탈 신호 해제, 고점 대비 매도와 그 실패, 옛 규칙 보유분의 이탈 매도·시간 손절·익절·쓸 돈 소진
+  // 이탈 신호 해제, 손절·이탈 매도와 그 실패, 옛 규칙 보유분의 고점 대비 매도·시간 손절·익절·쓸 돈 소진
   if (entry.notice) {
     const text = formatNoticeText(entry, { korean });
     return text ? { id: noticeId(entry), text } : null;
   }
   // 봇이 다 판 것은 바로 뒤의 알림 하나로 보낸다(일부만 팔렸으면 체결 내역을 보낸다)
-  if (entry.kind === 'sell' && (entry.trail || entry.take || entry.exit || entry.cut) && !entry.part) return null;
-  // 신고가 돌파는 한 번에 모두 사므로 매수도 알린다. 옛 규칙의 단계별 자동 매수는 보내지 않는다(쓸 돈을 다 썼을 때만 알린다)
-  if (entry.kind === 'buy' && !entry.manual && entry.rule !== CYCLE_RULE) return null;
+  if (entry.kind === 'sell' && (entry.stop || entry.trail || entry.take || entry.exit || entry.cut) && !entry.part) return null;
+  // 눌림목은 한 번에 모두 사므로 매수도 알린다. 2배 물타기의 단계별 자동 매수는 보내지 않는다(쓸 돈을 다 썼을 때만 알린다)
+  if (entry.kind === 'buy' && !entry.manual && !isOneShot(entry.rule)) return null;
   if (entry.kind === 'buy' || entry.kind === 'sell') return { id: notifyId(entry), text: formatTradeText(entry, { korean }) };
   if (entry.kind === 'error' && s.alerts) {
     const key = `${entry.mode}|${entry.slotId || entry.market}|${entry.msg}`;

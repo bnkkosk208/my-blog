@@ -5,14 +5,14 @@ import { FEE_RATE, MIN_ORDER_KRW, canSell } from './market-rules.js';
 export const STRATEGIES = {
   infinite: {
     id: 'infinite',
-    name: '신고가 돌파',
-    // splits·takePct·dropPct·maDays는 옛 규칙으로 산 보유분이 다 팔릴 때까지만 쓴다(화면에는 없다)
-    defaults: { budgetKrw: 500000, trailPct: 5, splits: 40, takePct: 1.5, dropPct: 2, maDays: 20 },
-    desc: '하루 봉이 20일 평균 위로 마감했고, 막 마감된 15분봉이 20일 평균보다 높고 그 앞 24시간의 최고가도 넘었으면 쓸 돈을 한 번에 모두 삽니다. 산 뒤 가장 높았던 가격(고점)에서 정한 만큼 내려오면 손익과 상관없이 모두 시장가로 팝니다. 하루 봉이 평균 아래로 마감하면(이탈 신호) 새로 사지 않지만, 그 때문에 팔지는 않습니다.'
+    name: '눌림목',
+    // trailPct·splits·takePct·dropPct·maDays는 옛 규칙으로 산 보유분이 다 팔릴 때까지만 쓴다(화면에는 없다)
+    defaults: { budgetKrw: 500000, stopPct: 5, trailPct: 5, splits: 40, takePct: 1.5, dropPct: 2, maDays: 20 },
+    desc: '하루 봉이 20일 평균 위로 마감했고 막 마감된 15분봉도 20일 평균보다 높을 때, 앞 15분봉은 1일 평균(최근 24시간 종가의 평균)과 같거나 아래였다가 막 마감된 15분봉이 1일 평균을 넘으면 쓸 돈을 한 번에 모두 삽니다. 평균 매입가에서 정한 만큼 내려오면 손절하고, 하루 봉이 20일 평균과 같거나 아래로 마감하면(이탈 신호) 손익과 상관없이 모두 시장가로 팝니다.'
   }
 };
 /** 지금 설정값으로 쓴 한 줄 설명 */
-export const strategySummary = ({ trailPct }) => `${MA_DAYS}일 평균 위에서 15분봉이 24시간 최고가를 넘어 마감하면 쓸 돈을 한 번에 모두 사요. 산 뒤 가장 높았던 가격에서 ${trailPct}% 내려오면 손해여도 모두 팔아요.`;
+export const strategySummary = ({ stopPct }) => `${MA_DAYS}일 평균 위에서 1일 평균까지 눌렸다가 15분봉이 다시 넘어 마감하면 쓸 돈을 한 번에 모두 사요. 산 가격에서 ${stopPct}% 내려오거나 하루 봉이 ${MA_DAYS}일 평균 아래로 마감하면 손해여도 모두 팔아요.`;
 export const DEFAULT_STRATEGY = 'infinite';
 
 // 전략이 쓰는 캔들: 이탈 신호는 하루 봉, 매수 시점은 15분봉
@@ -29,8 +29,8 @@ export function strategyUnits() {
 export const BAR_LATE_MS = 5 * 60 * 1000;
 /** 새로 살 때 보는 평균의 날수 */
 export const MA_DAYS = 20;
-/** 최고가를 재는 시간: 판단하는 15분봉 앞의 24시간 */
-export const HIGH_MS = 24 * 60 * 60 * 1000;
+/** 1일 평균에 넣는 15분봉 칸 수(24시간) */
+export const AVG_BARS = DAY_MS / BAR_MS;
 /** 최소 금액: 수수료를 빼고 업비트 최소 주문(5,000원)이 되는 돈 */
 export const MIN_UNIT_KRW = MIN_ORDER_KRW * (1 + FEE_RATE);
 /** 최소 주문보다 작은 보유분의 안내. 기록은 지우지 않는다 */
@@ -38,8 +38,10 @@ export const TOO_SMALL_MSG = '보유분이 5,000원보다 작아 아직 못 팔�
 /** 매도 이유와 직접 매수를 막는 안내 */
 export const EXIT_REASON = '이탈 매도';
 export const SIGNAL_BUY_MSG = '이탈 신호 중에는 사지 않아요';
+export const STOP_REASON = '손절';
+export const BUY_REASON = '눌림 뒤 1일 평균 회복';
+/** [옛 규칙: 신고가 돌파] */
 export const TRAIL_REASON = '고점 대비 매도';
-export const BREAKOUT_REASON = '24시간 최고가 돌파';
 /** [옛 규칙] 추가 매수 = 지금까지 산 돈의 몇 배 */
 export const ADD_TIMES = 2;
 /** [옛 규칙] 시간 손절: 쓸 돈을 다 쓴 시각부터 이만큼 지나도 못 팔았으면 모두 판다 */
@@ -47,13 +49,16 @@ export const CUT_MS = 60 * 60 * 1000;
 export const CUT_REASON = '시간 손절';
 /**
  * 사이클의 규칙 표시(cycle.rule). 보유분은 산 때의 규칙으로 끝까지 처리한다
- * breakout: 신고가 돌파(지금 규칙), double: 2배 물타기, 없음: 그보다 옛 규칙(더 사지 않고 익절·이탈 매도만)
+ * pullback: 눌림목(지금 규칙), breakout: 신고가 돌파(고점 대비 매도만), double: 2배 물타기, 없음: 그보다 옛 규칙(더 사지 않고 익절·이탈 매도만)
  */
-export const CYCLE_RULE = 'breakout';
+export const CYCLE_RULE = 'pullback';
+export const BREAKOUT_RULE = 'breakout';
 export const DOUBLE_RULE = 'double';
-/** 종목마다 쓸 돈의 최솟값: 고점 대비 매도 때 업비트 최소 주문보다 작아지지 않게 여유를 둔다 */
+/** 한 번에 모두 사고 스스로 더 사지 않는 규칙인지 */
+export const isOneShot = (rule) => rule === CYCLE_RULE || rule === BREAKOUT_RULE;
+/** 종목마다 쓸 돈의 최솟값: 손절 때 업비트 최소 주문보다 작아지지 않게 여유를 둔다 */
 export const MIN_BUDGET_KRW = 6000;
-export const minBudgetKrw = ({ trailPct } = {}) => Math.max(MIN_BUDGET_KRW, Math.ceil((MIN_UNIT_KRW * 1.01) / (1 - (trailPct >= 1 && trailPct <= 20 ? trailPct : 0) / 100)));
+export const minBudgetKrw = ({ stopPct } = {}) => Math.max(MIN_BUDGET_KRW, Math.ceil((MIN_UNIT_KRW * 1.01) / (1 - (stopPct >= 1 && stopPct <= 20 ? stopPct : 0) / 100)));
 export const budgetOk = (params) => params.budgetKrw >= minBudgetKrw(params);
 /** 쓸 돈 방식: total = 사이클을 시작할 때 총자산으로, fixed = 정한 돈 + 번 돈 */
 export const BUDGET_MODES = ['total', 'fixed'];
@@ -69,13 +74,13 @@ export function poorMsg(params) {
 }
 
 /** 옛 규칙 보유분이 쓰는 값의 범위. 저장된 값이 잘못됐을 때만 기본값으로 바꾼다(slots.js) */
-export const OLD_PARAM_RANGE = { splits: [1, 100], takePct: [0.5, 20], dropPct: [0.5, 10], maDays: [5, 100] };
+export const OLD_PARAM_RANGE = { trailPct: [1, 20], splits: [1, 100], takePct: [0.5, 20], dropPct: [0.5, 10], maDays: [5, 100] };
 
 // 숫자 파라미터 범위 (UI 입력과 검증에 같이 사용)
 export const PARAM_SPECS = {
   infinite: [
     { key: 'budgetKrw', label: '이 종목에 쓸 돈(원)', min: MIN_BUDGET_KRW, max: 1000000000, int: true },
-    { key: 'trailPct', label: '고점 대비 매도(%)', min: 1, max: 20, decimals: 2 }
+    { key: 'stopPct', label: '손절(%)', min: 1, max: 20, decimals: 2 }
   ]
 };
 
@@ -99,7 +104,7 @@ export function validateParams(strategyId, params = {}, budgetMode = 'fixed') {
       if (Math.abs(v * f - Math.round(v * f)) > 1e-6) errors.push(`${s.label}은(는) 소수 ${s.decimals === 2 ? '둘째' : `${s.decimals}번째`} 자리까지`);
     }
   }
-  if (!auto && !errors.length && !budgetOk(params)) errors.push(`이 종목에 쓸 돈(원)은 ${won(minBudgetKrw(params))} 이상이어야 합니다(고점 대비 매도 때 업비트 최소 주문 ${won(MIN_ORDER_KRW)}보다 작아지지 않게)`);
+  if (!auto && !errors.length && !budgetOk(params)) errors.push(`이 종목에 쓸 돈(원)은 ${won(minBudgetKrw(params))} 이상이어야 합니다(손절 때 업비트 최소 주문 ${won(MIN_ORDER_KRW)}보다 작아지지 않게)`);
   return { ok: errors.length === 0, errors };
 }
 
@@ -157,15 +162,15 @@ export function reinvestedParams(params, gain, { maxOrderKrw = 0, maxMarketKrw =
 /**
  * 총자산으로 자동: 새 사이클에 쓸 돈. 엔진·화면·요약이 모두 이 함수로 계산한다
  * 종목마다 (총자산 − 직접 정한 종목들의 쓸 돈) ÷ 자동 종목 수. 종목당 한도나 1회 최대에 걸리면 그 금액까지만 쓴다
- * @param {{total:number, count?:number, fixedKrw?:number, freeKrw?:number, trailPct?:number, maxOrderKrw?:number, maxMarketKrw?:number, feeRate?:number}} o 한도 0·없음 = 제한 없음
+ * @param {{total:number, count?:number, fixedKrw?:number, freeKrw?:number, stopPct?:number, maxOrderKrw?:number, maxMarketKrw?:number, feeRate?:number}} o 한도 0·없음 = 제한 없음
  *   freeKrw: 다른 종목이 더 살 돈을 뺀, 이 종목이 쓸 수 있는 원화(없으면 보지 않음)
  * @returns {null|{ok:boolean, total:number, share:number, budget:number, order:number, capped:''|'market'|'order', needOrder:number}}
  *   null = 총자산을 모름, ok false = 돈이나 한도가 모자라 시작하지 않음, order = 한 번에 살 주문 금액, needOrder = 1회 최대에 걸리지 않을 때의 주문 금액
  */
-export function totalPlan({ total, count = 1, fixedKrw = 0, freeKrw = Infinity, trailPct = STRATEGIES.infinite.defaults.trailPct, maxOrderKrw = 0, maxMarketKrw = 0, feeRate = FEE_RATE }) {
+export function totalPlan({ total, count = 1, fixedKrw = 0, freeKrw = Infinity, stopPct = STRATEGIES.infinite.defaults.stopPct, maxOrderKrw = 0, maxMarketKrw = 0, feeRate = FEE_RATE }) {
   if (typeof total !== 'number' || !Number.isFinite(total) || total < 0 || !(count >= 1)) return null;
   const share = Math.max(0, Math.floor(Math.min((total - fixedKrw) / count, freeKrw) + 1e-6));
-  const min = minBudgetKrw({ trailPct });
+  const min = minBudgetKrw({ stopPct });
   let budget = share;
   let capped = '';
   if (maxMarketKrw > 0 && budget > Math.floor(maxMarketKrw)) {
@@ -198,10 +203,10 @@ export function orderCapError(params, capKrw, capName, feeRate = FEE_RATE) {
 // ---------- 사이클 ----------
 /**
  * no: 사이클 번호, budget·unit·splits·rule: 첫 매수 때 정해 끝까지 고정, lastBar: 마지막으로 쓴 15분봉의 시작 시각
- * [신고가 돌파] boughtAt: 산 시각(이 뒤에 시작된 봉의 고가만 고점에 넣는다), high: 고점(내려가지 않는다),
- *   trailAt: 매도선에 닿은 시각. 한 번 닿으면 값이 되올라도 다 팔 때까지 판다
+ * boughtAt: 산 시각, trailAt: 손절선(신고가 돌파는 매도선)에 닿은 시각. 한 번 닿으면 값이 되올라도 다 팔 때까지 판다
+ * [신고가 돌파] high: 고점(내려가지 않는다). boughtAt 뒤에 시작된 봉의 고가만 고점에 넣는다
  * [2배 물타기] fullAt: 쓸 돈을 다 쓴 시각(마지막 매수 체결)
- * cutFail·cutTold: 고점 대비 매도나 시간 손절이 실패해 다시 시도 중, 실패를 이미 알림
+ * cutFail·cutTold: 손절, 고점 대비 매도나 시간 손절이 실패해 다시 시도 중, 실패를 이미 알림
  * rule이 없는 보유분은 더 옛 규칙으로 산 것이라 여기에는 rule을 넣지 않는다
  */
 export function freshCycle() {
@@ -212,18 +217,18 @@ export const cyclePlan = (params) => ({ budget: params.budgetKrw, unit: params.b
 /** 지금 따를 규칙. 보유가 없으면 늘 새 규칙, 보유 중이면 산 때의 규칙('' = 표시 없는 옛 규칙) */
 export const ruleOf = (position, cycle) => (position ? cycle?.rule || '' : CYCLE_RULE);
 /** 이탈 신호에 쓰는 평균의 날수. 옛 규칙 보유분만 저장된 값을 쓴다 */
-export const maDaysOf = (position, cycle, params) => (ruleOf(position, cycle) === CYCLE_RULE ? MA_DAYS : params.maDays);
+export const maDaysOf = (position, cycle, params) => (isOneShot(ruleOf(position, cycle)) ? MA_DAYS : params.maDays);
 /** [2배 물타기] 시간 손절을 하는 시각. 아직 돈을 다 쓰지 않았거나 다른 규칙이면 null */
 export const cutTime = (position, cycle) => (position && cycle?.rule === DOUBLE_RULE && cycle.fullAt > 0 ? cycle.fullAt + CUT_MS : null);
 /**
  * 쓴 돈과 남은 돈. 보유 중이면 사이클에 고정된 값, 비어 있으면 지금 설정으로 본다
- * order: 다음에 살 주문 금액(0 = 더 사지 않음). 신고가 돌파는 한 번에 모두 사고 더 사지 않는다
+ * order: 다음에 살 주문 금액(0 = 더 사지 않음). 눌림목과 신고가 돌파는 한 번에 모두 사고 더 사지 않는다
  * round/steps·done: 2배 물타기의 단계와 쓸 돈을 다 썼는지(일부만 팔려 산 돈이 줄어도 사이클이 끝날 때까지 그대로다), legacy: 규칙 표시가 없는 옛 보유분
  */
 export function cycleProgress({ position = null, cycle = null, params, feeRate = FEE_RATE }) {
   const rule = ruleOf(position, cycle);
   const spent = position?.cost || 0;
-  if (rule === CYCLE_RULE) {
+  if (isOneShot(rule)) {
     const { budget } = position && cycle?.unit > 0 ? cycle : cyclePlan(params);
     const want = position ? 0 : orderKrwOf(budget, feeRate);
     return { rule, budget, unit: budget, splits: 1, spent, left: Math.max(0, budget - spent), round: position ? 1 : 0, steps: 1, done: false, order: want >= MIN_ORDER_KRW ? want : 0, legacy: false };
@@ -242,38 +247,72 @@ export function cycleProgress({ position = null, cycle = null, params, feeRate =
   const round = done ? steps : Math.max(1, Math.min(steps - 1, got));
   return { rule, budget: fixed.budget, unit: fixed.unit, splits: fixed.splits, spent, left, round, steps, done, order, legacy };
 }
-// ---------- 24시간 최고가와 고점 ----------
+// ---------- 1일 평균과 손절선 ----------
 const okPrice = (x) => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0);
 /**
- * until(판단하는 봉의 시작 시각) 앞 24시간의 최고가. 그 봉 자신은 넣지 않는다
- * 거래가 없어 빠진 봉이 있을 수 있어 개수가 아니라 시각으로 잰다. 받은 봉이 24시간 앞까지 닿지 않거나 고가가 잘못됐으면 null
+ * end(봉의 시작 시각)까지의 1일 평균: 그 봉을 포함한 24시간(96칸) 종가의 평균과 end 칸의 종가. 엔진·화면·알림·백테스트가 모두 이 계산을 쓴다
+ * 개수가 아니라 시각으로 재고, 거래가 없어 빠진 칸은 앞 봉의 종가로 채운다. 받은 봉이 첫 칸까지 닿지 않거나 쓰는 종가가 잘못됐으면(0 등) null
  */
-export function highBefore(bars, until) {
-  const from = until - HIGH_MS;
-  if (!bars.length || bars[0].t > from) return null;
-  let high = 0;
-  for (let i = bars.length - 1; i >= 0 && bars[i].t >= from; i -= 1) {
-    if (bars[i].t >= until) continue;
-    if (!okPrice(bars[i].h)) return null;
-    high = Math.max(high, bars[i].h);
+export function dayAverage(bars, end) {
+  let i = bars.length - 1;
+  while (i >= 0 && bars[i].t > end) i -= 1;
+  let sum = 0;
+  let close = 0;
+  for (let k = 0; k < AVG_BARS; k += 1) {
+    const t = end - k * BAR_MS;
+    while (i >= 0 && bars[i].t > t) i -= 1;
+    const c = i >= 0 ? okPrice(bars[i].c) : 0;
+    if (!c) return null;
+    if (!k) close = c;
+    sum += c;
   }
-  return high || null;
+  return { ma: sum / AVG_BARS, close };
 }
+/**
+ * 마지막 봉의 1일 평균과 눌림 상태. 앞 봉은 앞 봉 때의 평균과 견준다. 둘 중 하나라도 낼 수 없으면 null
+ * @returns {null|{ma:number, above:boolean, recovered:boolean}} above: 마지막 봉이 평균 위로 마감, recovered: 앞 봉은 평균과 같거나 아래였다가 마지막 봉이 넘음
+ */
+export function pullState(bars) {
+  const last = bars[bars.length - 1];
+  const now = last ? dayAverage(bars, last.t) : null;
+  const prev = now ? dayAverage(bars, last.t - BAR_MS) : null;
+  if (!prev) return null;
+  const above = aboveMa(now.close, now.ma);
+  return { ma: now.ma, above, recovered: above && !aboveMa(prev.close, prev.ma) };
+}
+/** 손절선 = 평균 매입가 × (1 − 정한 %) */
+export const stopLine = (avgPrice, stopPct) => (avgPrice * (100 - stopPct)) / 100;
+/** 그 가격에 모두 팔릴 때의 손익(수수료 포함) */
+function pnlAt(position, line, feeRate) {
+  const pnl = position.qty * line * (1 - feeRate) - position.cost;
+  return { pnl, pnlPct: pnl / position.cost };
+}
+/** 값이 선에 닿았거나 이미 닿은 적이 있는지. 잘못된 값(0 등)은 닿은 것으로 보지 않는다 */
+const touched = (cycle, price, line) => cycle.trailAt > 0 || (okPrice(price) > 0 && price <= line * (1 + 1e-12));
+/**
+ * 눌림목 보유분의 손절선. 엔진·화면·알림·백테스트가 모두 이 계산을 쓴다. 다른 규칙의 보유분이면 null
+ * @returns {null|{line:number, due:boolean, pnlPct:number, pnl:number}} due: 지금 손절할 때인지, pnl·pnlPct: 손절선에서 팔릴 때의 손익(수수료 포함)
+ */
+export function stopState({ position = null, cycle = null, stopPct, price = 0, feeRate = FEE_RATE }) {
+  if (!position || cycle?.rule !== CYCLE_RULE) return null;
+  const line = stopLine(position.avgPrice, stopPct);
+  return { line, due: touched(cycle, price, line), ...pnlAt(position, line, feeRate) };
+}
+// ---------- [옛 규칙: 신고가 돌파] 고점과 매도선 ----------
 /** 매도선 = 고점 × (1 − 정한 %) */
 export const trailLine = (high, trailPct) => (high * (100 - trailPct)) / 100;
 /**
- * 신고가 돌파 보유분의 고점과 매도선. 엔진·화면·알림·백테스트가 모두 이 계산을 쓴다
+ * 신고가 돌파 보유분의 고점과 매도선. 엔진·화면·알림이 모두 이 계산을 쓴다
  * 고점 = 평균 매입가, 저장된 고점, 지금 가격, 산 뒤에 시작된 15분봉의 고가 중 가장 높은 값(잘못된 값은 뺀다)
  * @returns {null|{high:number, line:number, due:boolean, pnlPct:number, pnl:number}} due: 지금 팔 때인지, pnl·pnlPct: 매도선에서 팔릴 때의 손익(수수료 포함)
  */
 export function trailState({ position = null, cycle = null, trailPct, bars = [], price = 0, feeRate = FEE_RATE }) {
-  if (!position || cycle?.rule !== CYCLE_RULE) return null;
+  if (!position || cycle?.rule !== BREAKOUT_RULE) return null;
   const since = cycle.boughtAt > 0 ? cycle.boughtAt : position.enteredAt;
   let high = Math.max(okPrice(position.avgPrice), okPrice(cycle.high), okPrice(price));
   for (let i = bars.length - 1; i >= 0 && bars[i].t >= since; i -= 1) high = Math.max(high, okPrice(bars[i].h));
   const line = trailLine(high, trailPct);
-  const pnl = position.qty * line * (1 - feeRate) - position.cost;
-  return { high, line, due: cycle.trailAt > 0 || (okPrice(price) > 0 && price <= line * (1 + 1e-12)), pnl, pnlPct: pnl / position.cost };
+  return { high, line, due: touched(cycle, price, line), ...pnlAt(position, line, feeRate) };
 }
 /** [옛 규칙] 익절가 = 평균 매입가(수수료를 뺀 체결가 평균) × (1 + 익절%) */
 export const takeLine = (avgPrice, takePct) => (avgPrice * (100 + takePct)) / 100;
@@ -354,13 +393,13 @@ export const lastBarStart = (now) => Math.floor(now / BAR_MS) * BAR_MS - BAR_MS;
 
 // ---------- 실시간 판단 ----------
 /**
- * 신호·돈·매수 조건·매도선을 한 번에 계산한다. 판단(evaluate)과 화면이 같이 쓴다
+ * 신호·돈·매수 조건·손절선을 한 번에 계산한다. 판단(evaluate)과 화면이 같이 쓴다
  * 판단 뒤에 체결돼도 화면이 옛 값을 보이지 않게, 화면은 지금 보유분·사이클로 다시 부른다
  * ready: 오늘 쓸 하루 봉이 확인됐는지. wait: 사지 않는 까닭
- *   'hold'(신고가 돌파 보유 중: 더 사지 않는다) | 'nodata' | 'signal' | 'legacy' | 'poor' | 'done' | 'cap'(1회 최대보다 큼) | 'short'(24시간 치 봉이 모자람)
+ *   'hold'(눌림목·신고가 돌파 보유 중: 더 사지 않는다) | 'nodata' | 'signal' | 'legacy' | 'poor' | 'done' | 'cap'(1회 최대보다 큼) | 'short'(1일 평균을 낼 봉이 모자람)
  *   | 'caution'(새 매수만 막는다) | ''(조건이 맞으면 삼)
  * maxOrderKrw: 한 번에 살 수 있는 금액(0 = 제한 없음). 다음 매수가 이보다 크면 잘라 사지 않고 멈춘다
- * bars: 마감이 확인된 15분봉. dayHigh: 지금 만들어지는 봉이 넘어야 할 24시간 최고가
+ * bars: 마감이 확인된 15분봉. noBars: 아직 하나도 받지 못함. dayMa·dayAbove: 마지막으로 마감된 봉의 1일 평균과 그 봉이 그 위인지
  */
 export function cycleView({ signal = null, ready = false, price, now, bars = [], position = null, cycle = null, params, maxOrderKrw = 0, feeRate = FEE_RATE }) {
   const priced = price > 0;
@@ -372,11 +411,12 @@ export function cycleView({ signal = null, ready = false, price, now, bars = [],
   const unknown = auto && !params.known;
   const poor = !position && !unknown && (auto ? !params.plan.ok : !budgetOk(params));
   const trail = trailState({ position, cycle: c, trailPct: params.trailPct, bars, price, feeRate });
-  const dayHigh = position ? null : highBefore(bars, Math.floor(now / BAR_MS) * BAR_MS);
-  const wait = trail ? 'hold' : !ready ? 'nodata' : signal.on ? 'signal' : p.legacy ? 'legacy' : poor ? 'poor' : p.done ? 'done'
-    : (position || !total) && maxOrderKrw > 0 && p.order > maxOrderKrw ? 'cap' : position ? '' : dayHigh == null ? 'short' : below ? 'caution' : '';
+  const stop = stopState({ position, cycle: c, stopPct: params.stopPct, price, feeRate });
+  const pull = position ? null : pullState(bars);
+  const wait = trail || stop ? 'hold' : !ready ? 'nodata' : signal.on ? 'signal' : p.legacy ? 'legacy' : poor ? 'poor' : p.done ? 'done'
+    : (position || !total) && maxOrderKrw > 0 && p.order > maxOrderKrw ? 'cap' : position ? '' : !pull ? 'short' : below ? 'caution' : '';
   const cutAt = cutTime(position, c);
-  const line = position && !trail ? takeLine(position.avgPrice, params.takePct) : null;
+  const line = position && !trail && !stop ? takeLine(position.avgPrice, params.takePct) : null;
   return {
     ready,
     rule: p.rule,
@@ -399,7 +439,7 @@ export function cycleView({ signal = null, ready = false, price, now, bars = [],
     done: p.done,
     cutAt,
     cutDue: cutAt != null && now >= cutAt,
-    cutFail: (cutAt != null || !!trail) && !!c.cutFail,
+    cutFail: (cutAt != null || !!trail || !!stop) && !!c.cutFail,
     spent: p.spent,
     left: p.left,
     unit: p.unit,
@@ -412,8 +452,17 @@ export function cycleView({ signal = null, ready = false, price, now, bars = [],
     poorMsg: poor ? poorMsg(params) : '',
     maxOrderKrw,
     nextBuyAt: wait ? null : nextCloseTime(now, BAR_UNIT),
-    dayHigh,
-    dayHighGap: dayHigh && priced ? dayHigh / price - 1 : null,
+    noBars: !bars.length,
+    dayMa: pull?.ma ?? null,
+    dayAbove: !!pull?.above,
+    dayMaGap: pull && priced ? pull.ma / price - 1 : null,
+    recovered: !!pull?.recovered,
+    stopPct: params.stopPct,
+    stopLine: stop?.line ?? null,
+    stopGap: stop && priced ? stop.line / price - 1 : null,
+    stopDue: !!stop?.due,
+    stopPnl: stop?.pnl ?? null,
+    stopPnlPct: stop?.pnlPct ?? null,
     trailPct: params.trailPct,
     high: trail?.high ?? null,
     trailLine: trail?.line ?? null,
@@ -428,7 +477,7 @@ export function cycleView({ signal = null, ready = false, price, now, bars = [],
   };
 }
 
-/** 한 번에 주문 하나만 낸다. 보유 중이면 산 때의 규칙으로, 없으면 신고가 돌파로 판단한다. 손실 한도는 매도를 만들지 않는다 */
+/** 한 번에 주문 하나만 낸다. 보유 중이면 산 때의 규칙으로, 없으면 눌림목으로 판단한다. 손실 한도는 매도를 만들지 않는다 */
 function evalInfinite({ days, bars, price, now, position, cycle, signal: prevSignal, params, maxOrderKrw, feeRate }) {
   const maDays = maDaysOf(position, cycle, params);
   const signal = nextSignal(prevSignal, days, maDays);
@@ -436,15 +485,21 @@ function evalInfinite({ days, bars, price, now, position, cycle, signal: prevSig
   const ind = cycleView({ signal, ready, price, now, bars, position, cycle, params, maxOrderKrw, feeRate });
   const out = (action, reason, extra = {}) => ({ action, reason, signal, indicators: ind, ...extra });
   if (!(price > 0)) return out('hold', '현재가를 기다리는 중');
-  if (!position) return evalBreakout({ bars, now, cycle, ind, signal, out });
-  if (ind.rule !== CYCLE_RULE) return evalOld({ bars, price, now, position, cycle, params, ind, signal, out });
+  if (!position) return evalPullback({ bars, now, cycle, ind, signal, out });
+  const sellAll = (reason, kind) => (canSell(position.qty, price) ? out('sell', reason, { kind }) : out('hold', TOO_SMALL_MSG));
+  if (ind.rule === CYCLE_RULE) {
+    // 손절은 하루 봉이 없거나 오래돼도 한다. 이탈 매도는 확정된 최신 하루 봉으로만 한다(ready)
+    if (ind.stopDue) return sellAll(STOP_REASON, 'stop');
+    if (ready && signal.on) return sellAll(EXIT_REASON, 'exit');
+    return out('hold', `평균 매입가에서 ${params.stopPct}% 내려오거나 이탈 신호가 뜨면 모두 팔려고 기다리는 중`);
+  }
   // 신고가 돌파 보유분은 고점 대비 매도뿐이다. 하루 봉과 이탈 신호는 보지 않는다
-  if (!ind.trailDue) return out('hold', `고점에서 ${params.trailPct}% 내려오면 모두 팔려고 기다리는 중`);
-  return canSell(position.qty, price) ? out('sell', TRAIL_REASON, { kind: 'trail' }) : out('hold', TOO_SMALL_MSG);
+  if (ind.rule === BREAKOUT_RULE) return ind.trailDue ? sellAll(TRAIL_REASON, 'trail') : out('hold', `고점에서 ${params.trailPct}% 내려오면 모두 팔려고 기다리는 중`);
+  return evalOld({ bars, price, now, position, cycle, params, ind, signal, out });
 }
 
-/** 신고가 돌파의 매수: 막 마감한 15분봉의 종가가 20일 평균과 그 봉 앞 24시간의 최고가보다 모두 높을 때 */
-function evalBreakout({ bars, now, cycle, ind, signal, out }) {
+/** 눌림목의 매수: 20일 평균 위에서, 앞 15분봉은 그때의 1일 평균과 같거나 아래였고 막 마감한 15분봉이 지금의 1일 평균을 넘었을 때 */
+function evalPullback({ bars, now, cycle, ind, signal, out }) {
   const { wait } = ind;
   if (wait === 'nodata') return out('hold', signal ? '새 하루 봉을 기다리는 중' : `하루 봉 ${ind.maDays}개를 기다리는 중`);
   if (wait === 'signal') return out('hold', '이탈 신호 · 풀릴 때까지 기다리는 중');
@@ -454,11 +509,10 @@ function evalBreakout({ bars, now, cycle, ind, signal, out }) {
   if (ind.signal === 'caution') return out('hold', `이탈 주의 · 지금 ${ind.maDays}일 평균 아래라 새로 사지 않음`);
   const bar = freshBar(bars, now);
   if (!bar || bar.t <= (cycle?.lastBar || 0)) return out('hold', '다음 15분봉을 기다리는 중');
-  const high = highBefore(bars, bar.t);
-  if (high == null) return out('hold', '24시간 치 15분봉이 모자라 사지 않음');
+  if (wait === 'short') return out('hold', '1일 평균을 낼 15분봉이 모자라 사지 않음');
   if (!aboveMa(bar.c, signal.ma)) return out('hold', `15분봉이 ${ind.maDays}일 평균 아래로 마감해 사지 않음`);
-  if (!(bar.c > high)) return out('hold', '15분봉이 24시간 최고가를 넘기를 기다리는 중');
-  return out('buy', BREAKOUT_REASON, { kind: 'round', amount: ind.order, bar: bar.t });
+  if (!ind.recovered) return out('hold', ind.dayAbove ? '15분봉이 1일 평균까지 눌리기를 기다리는 중' : '눌리는 중 · 15분봉이 1일 평균을 넘어 마감하기를 기다리는 중');
+  return out('buy', BUY_REASON, { kind: 'round', amount: ind.order, bar: bar.t });
 }
 
 /**
@@ -492,7 +546,7 @@ const EVAL = { infinite: evalInfinite };
  * @param {{days, bars, price, now, position, cycle, signal, params, maxOrderKrw?, feeRate?}} input
  *   days·bars: 과거→최신, 마감이 확인된 봉만(형성 중인 봉은 넣지 않는다)
  * @returns {{action:'buy'|'sell'|'hold', reason:string, signal:object|null, indicators:object,
- *   kind?:'round'|'trail'|'take'|'exit'|'cut', amount?:number, bar?:number}}
+ *   kind?:'round'|'stop'|'trail'|'take'|'exit'|'cut', amount?:number, bar?:number}}
  *   amount: 매수 주문 금액(원), bar: 이 매수에 쓴 15분봉. 매도는 늘 전량이다
  */
 export function evaluate(strategyId, input) {

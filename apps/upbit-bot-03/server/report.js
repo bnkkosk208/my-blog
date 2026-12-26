@@ -2,7 +2,7 @@
 // 정한 항목만 골라 담는다. 키·토큰·계정·주소·IP와 오류 문장(그런 값이 섞일 수 있음)은 넣지 않는다
 import fs from 'node:fs';
 import path from 'node:path';
-import { reinvestGain, cycleProgress, cutTime, trailState, ruleOf, CYCLE_RULE } from '../lib/strategies.js';
+import { reinvestGain, cycleProgress, cutTime, stopState, trailState, ruleOf, CYCLE_RULE, BREAKOUT_RULE } from '../lib/strategies.js';
 import { activeParams, budgetModeOf } from '../lib/slots.js';
 import { kstDateKey, KST_OFFSET_MS } from '../lib/candles.js';
 
@@ -26,7 +26,8 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
     const p = total ? activeParams(s, st, { mode, slots, states, balance, prices, ...caps }) : s.params?.[s.strategyId] || {};
     const c = st.cycle || null;
     const g = pos && p.budgetKrw ? cycleProgress({ position: pos, cycle: c, params: p }) : null;
-    const isNew = ruleOf(pos, c) === CYCLE_RULE;
+    const rule = ruleOf(pos, c);
+    const stop = stopState({ position: pos, cycle: c, stopPct: p.stopPct, price: price || 0 });
     const t = trailState({ position: pos, cycle: c, trailPct: p.trailPct, price: price || 0 });
     return {
       market: s.market,
@@ -35,9 +36,9 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
       stopped_by_error: !st.running && !!st.error,
       strategy: s.strategyId,
       budgetMode: total ? 'total' : 'fixed',
-      params: { budgetKrw: p.known === false ? null : total ? num(p.budgetKrw) : p.budgetKrw, trailPct: p.trailPct, ...(isNew ? {} : { splits: p.splits, takePct: p.takePct, dropPct: p.dropPct, maDays: p.maDays }) },
-      // rule: breakout(신고가 돌파) | double(2배 물타기) | ''(더 옛 규칙), high·trailLine: 고점과 매도선. round/steps/splits/legacy/cutAt은 옛 규칙 보유분용
-      cycle: { no: c?.no || 1, rule: ruleOf(pos, c), high: num(t?.high, 8), trailLine: num(t?.line, 8), round: g?.round || 0, steps: g?.steps || 0, splits: g?.splits || 1, legacy: !!g?.legacy, cutAt: iso(cutTime(pos, c)), spent: num(g?.spent || 0), left: g ? num(g.left) : null },
+      params: { budgetKrw: p.known === false ? null : total ? num(p.budgetKrw) : p.budgetKrw, ...(rule === CYCLE_RULE ? { stopPct: p.stopPct } : rule === BREAKOUT_RULE ? { trailPct: p.trailPct } : { splits: p.splits, takePct: p.takePct, dropPct: p.dropPct, maDays: p.maDays }) },
+      // rule: pullback(눌림목) | breakout(신고가 돌파) | double(2배 물타기) | ''(더 옛 규칙), stopLine: 손절선, high·trailLine: 신고가 돌파 보유분의 고점과 매도선. round/steps/splits/legacy/cutAt은 옛 규칙 보유분용
+      cycle: { no: c?.no || 1, rule, stopLine: num(stop?.line, 8), high: num(t?.high, 8), trailLine: num(t?.line, 8), round: g?.round || 0, steps: g?.steps || 0, splits: g?.splits || 1, legacy: !!g?.legacy, cutAt: iso(cutTime(pos, c)), spent: num(g?.spent || 0), left: g ? num(g.left) : null },
       signal: st.signal ? { on: !!st.signal.on, since: iso(st.signal.since) } : null, // 이탈 신호(하루 봉 기준)
       reinvested: s.reinvest && !total ? num(reinvestGain(st.reinvest, s.market, p)) : null, // 번 돈 다시 투자: 쓸 돈에 더한 손익(껐으면 null)
       price,

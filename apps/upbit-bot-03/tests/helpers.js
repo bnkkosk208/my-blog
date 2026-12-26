@@ -2,7 +2,7 @@
 import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker } from '../lib/brokers.js';
 import { defaultSettings2, defaultSlot } from '../lib/slots.js';
-import { DOUBLE_RULE, lastBarStart, orderKrwOf } from '../lib/strategies.js';
+import { BREAKOUT_RULE, DOUBLE_RULE, cyclePlan, lastBarStart, orderKrwOf } from '../lib/strategies.js';
 
 export const HOUR = 3600000;
 export const DAY = 86400000;
@@ -39,7 +39,7 @@ export const withToday = (days, skip = false) => {
   const last = days[days.length - 1];
   return skip ? days : [...days, { ...last, t: last.t + DAY }];
 };
-/** 마감된 15분봉 n개(종가 price). rise면 마지막 봉만 price이고 앞의 봉은 1% 낮다(24시간 최고가를 막 넘음) */
+/** 마감된 15분봉 n개(종가 price). rise면 마지막 봉만 price이고 앞의 봉은 1% 낮다(1일 평균과 같다가 막 넘음) */
 export function makeBars(now, { n = 120, price = 100000, rise = false } = {}) {
   const cur = Math.floor(now / BAR) * BAR;
   return Array.from({ length: n }, (_, i) => {
@@ -53,15 +53,25 @@ export function makeBars(now, { n = 120, price = 100000, rise = false } = {}) {
  * 그 뒤의 추가 매수·익절·시간 손절·이탈 매도는 모두 엔진이 한다
  */
 export async function openDouble(e, broker, { now, budget = e.params.budgetKrw, splits = e.config.params.splits } = {}) {
-  const { market } = e.config;
   const unit = budget / splits;
   const krw = orderKrwOf(unit, e.feeRate);
+  await openOld(e, broker, { now, krw, cycle: { budget, unit, splits, rule: DOUBLE_RULE } });
+}
+
+/** v0.6(신고가 돌파)이 쓸 돈을 한 번에 모두 샀을 때의 상태를 만든다. 고점·매도선·재시도는 모두 엔진이 한다 */
+export async function openBreakout(e, broker, { now }) {
+  const plan = { ...cyclePlan(e.params), rule: BREAKOUT_RULE };
+  await openOld(e, broker, { now, krw: orderKrwOf(plan.budget, e.feeRate), cycle: plan });
+}
+
+async function openOld(e, broker, { now, krw, cycle }) {
+  const { market } = e.config;
   const price = e.getPrice(market);
-  e.state.cycle = { ...e.state.cycle, budget, unit, splits, rule: DOUBLE_RULE, lastBar: lastBarStart(now) };
+  e.state.cycle = { ...e.state.cycle, ...cycle, lastBar: lastBarStart(now) };
   const c = (await broker.getBalance()).coins[market.split('-')[1]];
   e.notePending({ side: 'buy', krw, price, coinBefore: (c?.qty || 0) + (c?.locked || 0) });
   try {
-    e.applyBuy(await broker.marketBuy(market, krw, price, { tag: e.slotId }), `매수 체결 (1/${e.progress.steps}단계 매수)`);
+    e.applyBuy(await broker.marketBuy(market, krw, price, { tag: e.slotId }), '매수 체결 (예전 버전)');
   } catch (err) {
     e.onOrderError(err);
   }
@@ -73,8 +83,8 @@ export async function openDouble(e, broker, { now, budget = e.params.budgetKrw, 
  * ctx.dayAt을 주면 일봉이 그때까지만 온다(새 일봉이 늦는 상황). ctx.close를 주면 15분봉 종가가 현재가와 다르다
  * ctx.dip이면 보유 중인 종목의 15분봉이 현재가보다 3% 낮게 마감한다(추가 매수 조건). 체결은 현재가라 평균 매입가는 그대로다
  * ctx.daysOf를 주면 일봉을, ctx.barsOf를 주면 15분봉을 직접 만든다
- * ctx.rise(기본)면 봉이 마감될 때마다 24시간 최고가를 넘는다(신고가 돌파가 산다)
- * old면 v0.5 보유분을 다루는 실험대: ctx.rise가 꺼져 있고 ctx.buy()의 첫 봉이 2배 물타기의 첫 매수를 남긴다(openDouble)
+ * ctx.rise(기본)면 봉이 마감될 때마다 앞 봉은 1일 평균과 같고 막 마감한 봉이 넘는다(눌림목이 산다)
+ * old면 v0.5 보유분을 다루는 실험대: ctx.rise가 꺼져 있고 ctx.buy()의 첫 봉이 2배 물타기의 첫 매수를 남긴다(openDouble). old가 'breakout'이면 v0.6의 매수를 남긴다(openBreakout)
  * ctx.up·ctx.close·ctx.now·ctx.prices를 바꾸고 tick()·bar()·nextDay()로 판단시킨다
  */
 export function bench({ slots, params = {}, account = {}, saved = null, broker = null, krw = 1000000, mode = 'paper', commit, now = T0, reinvest = false, getCaps, budgetMode = 'fixed', old = false } = {}) {
@@ -138,11 +148,11 @@ export function bench({ slots, params = {}, account = {}, saved = null, broker =
     }
     ctx.dip = false;
   };
-  /** 비어 있고 평균 위인 종목마다 v0.5의 첫 매수를 남긴다 */
+  /** 비어 있고 평균 위인 종목마다 옛 버전(old)의 첫 매수를 남긴다 */
   ctx.openIdle = async () => {
     for (const e of ctx.m.engines.values()) {
       const { running, position, pendingOrder, signal, exitOnly, buyBlock } = e.state;
-      if (running && !position && !pendingOrder && signal && !signal.on && ctx.prices[e.config.market] > signal.ma && !exitOnly && !buyBlock && !ctx.m.guard.tripped) await openDouble(e, ctx.broker, { now: ctx.now });
+      if (running && !position && !pendingOrder && signal && !signal.on && ctx.prices[e.config.market] > signal.ma && !exitOnly && !buyBlock && !ctx.m.guard.tripped) await (old === BREAKOUT_RULE ? openBreakout : openDouble)(e, ctx.broker, { now: ctx.now });
     }
   };
   /** 다음 오전 9시(KST) 6초 뒤로. up: 새로 마감된 하루 봉이 20일 평균 위인지 */

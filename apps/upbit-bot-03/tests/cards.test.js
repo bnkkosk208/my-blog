@@ -112,10 +112,9 @@ const P = { budgetKrw: 250000, trailPct: 5, splits: 40, takePct: 5, dropPct: 2, 
 const SPENT = [0, 6250, 18750, 56250, 168750, 250000]; // 단계마다 산 돈의 합
 const sigOf = (on, o = {}) => ({ on, since: NINE, day: NINE - 86400000, ma: 100000000, close: on ? 98000000 : 103000000, maDays: 20, ...o });
 const posOf = (rounds, avgPrice = 100000000) => ({ market: 'KRW-BTC', qty: SPENT[rounds] / 1.0005 / avgPrice, avgPrice, cost: SPENT[rounds], buys: rounds });
-/** 24시간 최고가 104,000,000원 */
-const BARS = Array.from({ length: 120 }, (_, i) => ({ t: Math.floor(NOW / 900000) * 900000 - (120 - i) * 900000, o: 1e8, h: i === 60 ? 104000000 : 1.01e8, l: 1e8, c: 1e8 }));
+const BARS = Array.from({ length: 120 }, (_, i) => ({ t: Math.floor(NOW / 900000) * 900000 - (120 - i) * 900000, o: 1e8, h: 1.01e8, l: 1e8, c: 1e8 }));
 /** 옛 규칙 보유분 안내 */
-const OLD_NOTE = { cls: 'warn', text: '2배 물타기로 산 보유분 · 다 팔릴 때까지 그 규칙대로 하고, 그 뒤 신고가 돌파로 시작해요' };
+const OLD_NOTE = { cls: 'warn', text: '2배 물타기로 산 보유분 · 다 팔릴 때까지 그 규칙대로 하고, 그 뒤 눌림목으로 시작해요' };
 function card({ on = false, price = 103100000, rounds = 0, no = 3, ready = true, signal = sigOf(on), params = P, legacy = false, bars = BARS, fullAt = NOW - 30 * 60000, ...o } = {}) {
   const position = rounds ? posOf(rounds) : null;
   const cycle = { ...freshCycle(), no, ...(rounds ? { budget: 250000, unit: 6250, splits: 40, ...(legacy ? {} : { rule: 'double' }), ...(rounds === 5 ? { fullAt } : {}) } : {}) };
@@ -239,11 +238,11 @@ test('카드: 체결 직후 판단이 옛 단계를 갖고 있어도 지금 보�
   const e = b.e();
   assert.equal(e.lastResult.indicators.round, 0, '판단은 매수 전 값');
   const v = cycleView({ signal: e.lastResult.signal, ready: true, price: 100000, now: b.now, position: e.state.position, cycle: e.state.cycle, params: e.params });
-  assert.deepEqual([v.round, Math.round(v.spent), v.cycleNo, v.high], [1, 100000, 1, e.state.position.avgPrice]);
+  assert.deepEqual([v.round, Math.round(v.spent), v.cycleNo, v.stopLine], [1, 100000, 1, e.state.position.avgPrice * 0.95]);
   await b.tick(95000);
   assert.equal(b.pos(), null);
   const after = cycleView({ signal: e.lastResult.signal, ready: true, price: 106000, now: b.now, position: e.state.position, cycle: e.state.cycle, params: e.params });
-  assert.deepEqual([after.round, after.cycleNo, after.spent, after.trailLine], [0, 2, 0, null]);
+  assert.deepEqual([after.round, after.cycleNo, after.spent, after.stopLine], [0, 2, 0, null]);
 });
 
 test('kstWhen: 오전·오후·분', () => {
@@ -258,5 +257,5 @@ test('설정 창: 수익 보장 없음과 손해여도 모두 판다는 안내�
   assert.ok(at > 0 && at < dlg.indexOf('<details'));
   const text = dlg.slice(at, dlg.indexOf('</p>', at));
   assert.match(text, /수익 보장 없음/);
-  assert.match(text, /최고가에서 정한 만큼 내려오면 손해여도 모두 팔아요/);
+  assert.match(text, /산 가격에서 정한 만큼 내려오거나 하루 봉이 20일 평균 아래로 마감하면 손해여도 모두 팔아요/);
 });

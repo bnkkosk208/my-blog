@@ -228,7 +228,7 @@ export function renderBacktest(container, r) {
     container.append(el('p', { class: 'muted small', text: '체결 가정' }), el('ul', { class: 'muted small bt-assumptions' }, r.assumptions.map((t) => el('li', { text: t }))));
   }
   if (!r.trades.length) {
-    container.append(el('p', { class: 'muted', text: '이 기간에는 산 적이 없어요(20일 평균 위에서 24시간 최고가를 넘을 때만 삼).' }));
+    container.append(el('p', { class: 'muted', text: '이 기간에는 산 적이 없어요(20일 평균 위에서 1일 평균까지 눌렸다가 다시 넘을 때만 삼).' }));
     return;
   }
   const tbody = el('tbody');

@@ -1,5 +1,5 @@
 // 종목 슬롯: 기본값·검증·추가/삭제/복사. DOM 없는 순수 모듈
-import { STRATEGIES, DEFAULT_STRATEGY, validateParams, orderCapError, reinvestedParams, reinvestGain, freshCycle, totalPlan, totalParams, minBudgetKrw, ruleOf, CYCLE_RULE, DOUBLE_RULE, OLD_PARAM_RANGE, BUDGET_MODES } from './strategies.js';
+import { STRATEGIES, DEFAULT_STRATEGY, validateParams, orderCapError, reinvestedParams, reinvestGain, freshCycle, totalPlan, totalParams, minBudgetKrw, ruleOf, isOneShot, DOUBLE_RULE, OLD_PARAM_RANGE, BUDGET_MODES } from './strategies.js';
 import { MIN_ORDER_KRW } from './market-rules.js';
 import { coinOf } from './brokers.js';
 
@@ -411,7 +411,7 @@ export function slotPlan(slot, { mode, slots = [slot], states = {}, balance = nu
   const others = slots.filter((s) => s.id !== slot.id);
   const fixed = others.filter((s) => budgetModeOf(s, mode) !== 'total');
   const fixedKrw = fixed.reduce((a, s) => a + Math.max(0, Number(activeParams(s, states[s.id], { mode, maxOrderKrw, maxMarketKrw }).budgetKrw) || 0), 0);
-  return totalPlan({ total, count: others.length - fixed.length + 1, fixedKrw, freeKrw: freeKrw(slot, { mode, others, states, balance, maxOrderKrw, maxMarketKrw }), trailPct: slot.params[slot.strategyId].trailPct, ...slotCaps(slot, { mode, maxOrderKrw, maxMarketKrw }), feeRate });
+  return totalPlan({ total, count: others.length - fixed.length + 1, fixedKrw, freeKrw: freeKrw(slot, { mode, others, states, balance, maxOrderKrw, maxMarketKrw }), stopPct: slot.params[slot.strategyId].stopPct, ...slotCaps(slot, { mode, maxOrderKrw, maxMarketKrw }), feeRate });
 }
 
 /**
@@ -443,7 +443,7 @@ function freeKrw(slot, { mode, others, states, balance, ...caps }) {
 export function activeParams(slot, state, o = {}) {
   const p = slot.params[slot.strategyId];
   const total = budgetModeOf(slot, o.mode) === 'total';
-  if (state?.position && state.cycle?.unit > 0) return { ...p, budgetKrw: state.cycle.budget, ...(ruleOf(state.position, state.cycle) === CYCLE_RULE ? {} : { splits: state.cycle.splits }), ...(total ? { budgetMode: 'total' } : {}) };
+  if (state?.position && state.cycle?.unit > 0) return { ...p, budgetKrw: state.cycle.budget, ...(isOneShot(ruleOf(state.position, state.cycle)) ? {} : { splits: state.cycle.splits }), ...(total ? { budgetMode: 'total' } : {}) };
   if (total) return state?.position ? { ...p, budgetMode: 'total' } : totalParams(p, slotPlan(slot, o));
   if (!slot.reinvest) return p;
   return reinvestedParams(p, reinvestGain(state?.reinvest, slot.market, p), slotCaps(slot, o), o.feeRate);
