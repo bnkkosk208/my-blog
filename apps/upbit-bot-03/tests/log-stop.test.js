@@ -22,7 +22,7 @@ function fixture({ broker } = {}) {
   const acc = { krw: 1000000, coins: { BTC: { qty: 0.001, avgPrice: 100000000 }, ETH: { qty: 0.001, avgPrice: 100000000 } }, initialKrw: 1000000, createdAt: T0 };
   const b = broker ? broker(acc, prices, () => now) : new PaperBroker({ load: () => acc, getPrice: (m) => prices[m], now: () => now });
   const settings = defaultSettings2();
-  settings.slots = markets.map((m, i) => ({ ...defaultSlot(`s${i + 1}`, m), params: { infinite: { budgetKrw: 1000500, splits: 10, takePct: 5, maDays: 20, trailPct: 5 } } }));
+  settings.slots = markets.map((m, i) => ({ ...defaultSlot(`s${i + 1}`, m), params: { infinite: { budgetKrw: 1000500, splits: 10, takePct: 5, maDays: 20, stopPct: 5 } } }));
   let saved = null;
   const days = { up: true };
   const logs = [];
@@ -146,11 +146,11 @@ test('전 종목 청산 → 전 슬롯 정지·wasRunning 비움', async () => {
   assert.deepEqual(fx.saved.wasRunning, []);
 });
 
-test('시작 로그는 문장: 봇 시작 · 신고가 돌파 · 한도 · 고점 대비', async () => {
+test('시작 로그는 문장: 봇 시작 · 눌림목 · 한도 · 손절', async () => {
   const fx = fixture();
   await fx.manager.startAll(['s1']);
   const start = fx.logs.find((l) => l.msg.startsWith('봇 시작'));
-  assert.equal(start.msg, '봇 시작 · 신고가 돌파 · 한도 1,000,500원 · 고점 대비 5%');
+  assert.equal(start.msg, '봇 시작 · 눌림목 · 한도 1,000,500원 · 손절 5%');
   assert.equal(paramsText({ budgetKrw: 60000, takePct: 6.5 }), '한도 60,000원 · 익절 6.5%');
   assert.equal(paramsText({}), '');
 });

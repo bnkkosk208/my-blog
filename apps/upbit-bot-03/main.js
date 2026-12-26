@@ -1,7 +1,7 @@
 // 엔트리(v2 · 여러 종목): 상태 초기화, 슬롯·매니저 연결, 이벤트 바인딩
 import { createStore, tokenStore } from './lib/store.js';
 import { createPublicClient, createPriceFeed, normalizeMarkets, ORIGIN_INTERVAL_MS, candleKey } from './lib/upbit-public.js';
-import { STRATEGIES, PARAM_SPECS, TREND_UNIT, BAR_UNIT, STRATEGY_UNITS, strategyUnits, strategySummary, evaluate, cycleView, validateParams, reinvestGain, SIGNAL_BUY_MSG, TOTAL_UNKNOWN_MSG, MA_DAYS, CYCLE_RULE, orderKrwOf, poorMsg } from './lib/strategies.js';
+import { STRATEGIES, PARAM_SPECS, TREND_UNIT, BAR_UNIT, STRATEGY_UNITS, strategyUnits, strategySummary, evaluate, cycleView, validateParams, reinvestGain, SIGNAL_BUY_MSG, TOTAL_UNKNOWN_MSG, MA_DAYS, CYCLE_RULE, BREAKOUT_RULE, isOneShot, orderKrwOf, poorMsg } from './lib/strategies.js';
 import { runBacktest } from './lib/backtest.js';
 import { CANDLE_UNITS, confirmedOnly, formatKst } from './lib/candles.js';
 import { liveRsi } from './lib/indicators.js';
@@ -28,11 +28,11 @@ import { createKeysPanel, keysVisible } from './ui/keys.js';
 import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 import { createKakaoSetup } from './ui/kakao-setup.js';
 
-export const APP_VERSION = '0.6.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '0.7.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
-  '앱에 포함된 신고가 돌파 전략과 백테스트 결과는 과거 데이터에 기반한 것으로 미래 수익을 보장하지 않습니다. 과거 시험에서 열 번 중 여섯 번은 손해였고, 연속으로 여섯 번 진 적도 있습니다. 봇은 쓸 돈을 한 번에 모두 사고, 산 뒤 가장 높았던 가격에서 5%(설정) 내려오면 손해여도 모두 팝니다. 급락 때는 그보다 더 낮은 가격에 팔릴 수 있고, 봇이 꺼져 있거나 정지 중이면 팔지 않습니다.',
+  '앱에 포함된 눌림목 전략과 백테스트 결과는 과거 데이터에 기반한 것으로 미래 수익을 보장하지 않습니다. 과거 시험에서 열 번 중 일곱 번쯤은 손해였고, 몇 번의 큰 상승이 수익을 대부분 냈습니다. 솔라나는 최근 약 2년 동안 손해였습니다. 봇은 쓸 돈을 한 번에 모두 사고, 산 가격에서 5%(설정) 내려오거나 하루 봉이 20일 평균 아래로 마감하면 손해여도 모두 팝니다. 급락 때는 그보다 더 낮은 가격에 팔릴 수 있고, 봇이 꺼져 있거나 정지 중이면 팔지 않습니다.',
   '실거래 모드에서 발생하는 모든 주문과 그 결과(손실, 수수료, 프로그램 오류·네트워크 장애·거래소 장애로 인한 손해 포함)에 대한 책임은 전적으로 사용자에게 있습니다.',
   '이 프로그램은 각 사용자가 자기 PC에 직접 설치해 본인 계좌·본인 API 키로 쓰는 도구입니다. 모든 거래는 본인 판단이며 책임도 본인에게 있습니다. 배포자는 사용자의 API 키·자산에 접근하지 않으며, 투자 손실이나 키 관리 소홀로 생긴 손해에 책임지지 않습니다.',
   'API 키는 본인 PC의 server/.env에만 보관하고, 출금 권한을 절대 부여하지 마십시오. 유출이 의심되면 즉시 업비트에서 키를 삭제하십시오.',
@@ -576,9 +576,10 @@ function renderIndicators() {
   const pos = e?.state.position || null;
   const parts = [];
   if (i.ma > 0) parts.push(`${signalText(i, { maDays: i.maDays, held: !!pos, running: !!e?.running })} (평균 ${V.fmtPrice(i.ma)} · 어제 종가 ${V.fmtPrice(i.dayClose)})`);
-  if (i.rule === CYCLE_RULE) {
+  if (isOneShot(i.rule)) {
     parts.push(`${i.cycleNo}번째 사이클 ${pos ? `보유 중 · 쓴 돈 ${V.fmtKrw(i.spent)}` : `기다리는 중 · 쓸 돈 ${i.unknown ? '확인 중' : `${i.auto ? '예상 ' : ''}${V.fmtKrw(Math.round(i.budget))}`}`}`);
-    if (i.dayHigh > 0) parts.push(`24시간 최고가 ${V.fmtPrice(i.dayHigh)}`);
+    if (i.dayMa > 0) parts.push(`1일 평균 ${V.fmtPrice(i.dayMa)}(15분봉이 ${i.dayAbove ? '위' : '아래'})`);
+    if (i.stopLine > 0) parts.push(`산 가격 ${V.fmtPrice(i.avgPrice)} · 손절선 ${V.fmtPrice(i.stopLine)}`);
     if (i.trailLine > 0) parts.push(`산 가격 ${V.fmtPrice(i.avgPrice)} · 고점 ${V.fmtPrice(i.high)} · 매도선 ${V.fmtPrice(i.trailLine)}`);
   } else {
     parts.push(`${i.cycleNo}번째 사이클 ${i.legacy ? '옛 규칙 보유분' : `${i.round}/${i.steps}단계`} · 쓴 돈 ${V.fmtKrw(i.spent)} · 남은 돈 ${V.fmtKrw(Math.round(i.left))}`);
@@ -897,7 +898,7 @@ function renderParamWarn() {
   $('budget-auto').hidden = !total;
   $('reinvest-row').hidden = $('reinvest-note').hidden = total;
   if (total) {
-    const t = totalText({ plan: slotPlan(slot, moneyInput(slot)), count: settings.slots.length, held: !!engineOf(slot.id)?.state.position, live: app.mode === 'live', trailPct: slot.params[slot.strategyId].trailPct });
+    const t = totalText({ plan: slotPlan(slot, moneyInput(slot)), count: settings.slots.length, held: !!engineOf(slot.id)?.state.position, live: app.mode === 'live', stopPct: slot.params[slot.strategyId].stopPct });
     V.setText($('budget-plan'), t.main);
     V.setText($('budget-notes'), t.notes.join(' '));
     const cap = startLimitError(slot, { mode: 'live' });
@@ -963,7 +964,7 @@ function fillForm() {
   validateForm();
 }
 
-const PARAM_SHORT = { budgetKrw: '이 종목에 쓸 돈(원)', trailPct: '고점 대비 매도(%)' };
+const PARAM_SHORT = { budgetKrw: '이 종목에 쓸 돈(원)', stopPct: '손절(%)' };
 const PARAM_RANGE = { budgetKrw: '' }; // 칸이 좁아 아래 금액 안내와 오류 문장으로 알린다
 
 function renderStrategy() {
@@ -1436,15 +1437,16 @@ function slotSummaryLine(slot) {
   const p = slotParams(slot);
   const st = engineOf(slot.id)?.state;
   const who = `${slotName(slot)} ${slot.market}`;
-  const rule = `24시간 최고가를 넘으면 한 번에 모두 사고, 고점에서 ${p.trailPct}% 내려오면 모두 팔아요`;
+  const rule = `1일 평균까지 눌렸다가 다시 넘으면 한 번에 모두 사고, 산 가격에서 ${p.stopPct}% 내려오거나 하루 봉이 ${MA_DAYS}일 평균 아래로 마감하면 모두 팔아요`;
   const i = slotView(slot);
   if (!st?.position) {
     if (p.budgetMode !== 'total') return `${who} · 한 번에 약 ${V.fmtKrw(i.order)} · ${rule}`;
-    const { main, notes } = totalText({ plan: p.plan, count: settings.slots.length, live: app.mode === 'live', trailPct: p.trailPct });
+    const { main, notes } = totalText({ plan: p.plan, count: settings.slots.length, live: app.mode === 'live', stopPct: p.stopPct });
     const extra = p.plan ? notes.slice(0, -1) : ['살 때 총자산을 다시 확인해요.'];
     return `${who} · ${main} · ${rule}. ${extra.join(' ')}`;
   }
-  if (i.rule === CYCLE_RULE) return `${who} · 보유 중 · 산 가격 ${V.fmtPrice(i.avgPrice)}원, 고점 ${V.fmtPrice(i.high)}원 · ${V.fmtPrice(i.trailLine)}원 아래로 내려오면 모두 팔아요`;
+  if (i.rule === CYCLE_RULE) return `${who} · 보유 중 · 산 가격 ${V.fmtPrice(i.avgPrice)}원 · 손절선 ${V.fmtPrice(i.stopLine)}원에 닿거나 하루 봉이 ${MA_DAYS}일 평균 아래로 마감하면 모두 팔아요`;
+  if (i.rule === BREAKOUT_RULE) return `${who} · 신고가 돌파로 산 보유분 · 산 가격 ${V.fmtPrice(i.avgPrice)}원, 고점 ${V.fmtPrice(i.high)}원 · ${V.fmtPrice(i.trailLine)}원 아래로 내려오면 모두 팔아요`;
   if (i.legacy) return `${who} · 옛 규칙으로 산 보유분이라 더 사지 않아요 · 익절 ${p.takePct}% · 이탈 신호가 오전 9시에 확정되면 손해여도 모두 팔아요`;
   return `${who} · 2배 물타기로 산 보유분이라 다 팔릴 때까지 그 규칙대로 해요 · 간격 ${p.dropPct}% · 익절 ${p.takePct}% · 쓸 돈을 다 쓰고 60분이 지나거나 이탈 신호가 오전 9시에 확정되면 손해여도 모두 팔아요`;
 }
@@ -1454,14 +1456,14 @@ function modeLine() {
 }
 
 /** 시작 전에 알리는 손해 보고 파는 규칙 */
-const EXIT_LINE = '고점에서 정한 만큼 내려오면 손해여도 자동으로 팔아요. 과거 시험에서 열 번 중 여섯 번은 졌고, 급락 때는 매도선보다 더 낮은 가격에 팔릴 수 있어요. 수익을 보장하지 않아요.';
-/** 옛 규칙 보유분만 시작할 때는 고점 대비 매도를 하지 않으므로 규칙은 종목 줄에만 적는다 */
+const EXIT_LINE = '산 가격에서 정한 만큼 내려오거나 하루 봉이 20일 평균 아래로 마감하면 손해여도 자동으로 팔아요. 과거 시험에서 열 번 중 일곱 번쯤 졌고, 급락 때는 손절선보다 더 낮은 가격에 팔릴 수 있어요. 수익을 보장하지 않아요.';
+/** 옛 규칙 보유분만 시작할 때는 파는 규칙이 다르므로 규칙은 종목 줄에만 적는다 */
 const exitLine = (slots) => (slots.every((s) => slotView(s).rule !== CYCLE_RULE) ? '손해여도 자동으로 팔 수 있어요. 수익을 보장하지 않아요.' : EXIT_LINE);
 
-/** 시작하자마자 주문이 나가는지: 보유 중이고 이미 매도선 아래면(옛 규칙 보유분은 익절·이탈 매도·시간 손절 때면) 바로 매도 */
+/** 시작하자마자 주문이 나가는지: 보유 중이고 이미 손절선 아래거나 이탈 신호면(옛 규칙 보유분은 그 규칙의 팔 때면) 바로 매도 */
 function startWarning(slot) {
-  const { position = null, cycle = null } = engineOf(slot.id)?.state || {};
-  return startSellWarning({ position, cycle, result: previewResult(slot), price: app.prices[slot.market], trailPct: slot.params[slot.strategyId].trailPct });
+  const { position = null, cycle = null, signal = null } = engineOf(slot.id)?.state || {};
+  return startSellWarning({ position, cycle, signal, result: previewResult(slot), price: app.prices[slot.market], stopPct: slot.params[slot.strategyId].stopPct, trailPct: slot.params[slot.strategyId].trailPct });
 }
 
 /** 한도가 맞지 않아 시작하면 안 되는 까닭(없으면 '') */
@@ -1730,7 +1732,7 @@ function buyModel(slot, openedWithPos) {
     defaultKrw: defaultBuyKrw({ params, position: pos, rule: view.rule, maxOrderKrw, feeRate }),
     limitCheck,
     limitsText,
-    strategyNote: `${view.signal === 'on' ? `⚠ ${SIGNAL_BUY_MSG}. ` : ''}${running ? '봇 실행 중' : '봇을 시작하면'}: ${view.rule === CYCLE_RULE ? `고점에서 ${params.trailPct}% 내려오면 손해여도 모두 팔아요.` : `평균 매입가보다 ${params.takePct}% 오르면 모두 팔아요. ${view.legacy ? '' : '쓸 돈을 다 쓰고 60분 안에 못 팔거나, '}이탈 신호가 오전 9시에 확정되면 손해여도 모두 팔아요.`}`,
+    strategyNote: `${view.signal === 'on' ? `⚠ ${SIGNAL_BUY_MSG}. ` : ''}${running ? '봇 실행 중' : '봇을 시작하면'}: ${view.rule === CYCLE_RULE ? `산 가격에서 ${params.stopPct}% 내려오거나 하루 봉이 ${MA_DAYS}일 평균 아래로 마감하면 손해여도 모두 팔아요.` : view.rule === BREAKOUT_RULE ? `고점에서 ${params.trailPct}% 내려오면 손해여도 모두 팔아요.` : `평균 매입가보다 ${params.takePct}% 오르면 모두 팔아요. ${view.legacy ? '' : '쓸 돈을 다 쓰고 60분 안에 못 팔거나, '}이탈 신호가 오전 9시에 확정되면 손해여도 모두 팔아요.`}`,
     showStartAfter: !running,
     startAfterBlocked,
     live,
@@ -1961,7 +1963,7 @@ async function runBt() {
   const auto = isTotal(slot);
   const plan = auto ? slotPlan(slot, moneyInput(slot)) : null;
   const v = validateParams(slot.strategyId, p, budgetModeOf(slot, app.mode));
-  if (auto && !plan?.ok) { err.textContent = plan ? poorMsg({ budgetMode: 'total', plan, trailPct: p.trailPct }) : TOTAL_UNKNOWN_MSG; return; }
+  if (auto && !plan?.ok) { err.textContent = plan ? poorMsg({ budgetMode: 'total', plan, stopPct: p.stopPct }) : TOTAL_UNKNOWN_MSG; return; }
   if (!slot.market) { err.textContent = '마켓을 먼저 고르세요'; return; }
   if (!v.ok) { err.textContent = v.errors.join(' · '); return; }
   if (!(settings.slippage >= 0 && settings.slippage <= 0.5)) { err.textContent = '체결 차이 설정을 확인하세요'; return; }

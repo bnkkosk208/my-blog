@@ -115,7 +115,7 @@ test('시간 손절: 59분 59초에는 안 팔고 60분에 모두 판다. 다음
   b.prices['KRW-BTC'] = 100000;
   b.rise = true;
   await b.bar();
-  assert.deepEqual([b.pos().buys, b.pos().cost > 99990, b.e().state.cycle.rule], [1, true, 'breakout'], '새 사이클은 신고가 돌파로 한 번에 산다');
+  assert.deepEqual([b.pos().buys, b.pos().cost > 99990, b.e().state.cycle.rule], [1, true, 'pullback'], '새 사이클은 눌림목으로 한 번에 산다');
 });
 
 test('시간 손절: 돈을 다 쓰지 않았으면 몇 시간이 지나도 팔지 않는다', async () => {
@@ -284,7 +284,7 @@ test('옛 규칙 보유분: 더 사지 않고 시간 손절도 하지 않으며,
     b.prices['KRW-BTC'] = 100000;
     b.rise = true;
     if (how === 'exit') await b.nextDay(true); else await b.bar();
-    assert.deepEqual([b.pos().buys, b.e().state.cycle.rule, b.e().state.cycle.no], [1, 'breakout', 6]);
+    assert.deepEqual([b.pos().buys, b.e().state.cycle.rule, b.e().state.cycle.no], [1, 'pullback', 6]);
   }
 });
 
@@ -338,9 +338,9 @@ test('두 종목: 단계와 시간 손절을 따로 센다', async () => {
 // ---------- 설정 이어받기 ----------
 const OLD = { id: 's2', market: 'KRW-ETH', strategyId: 'infinite', params: { infinite: { budgetKrw: 500000, splits: 40, takePct: 1.5, maDays: 20 } }, safety: { maxOrderPaper: 0, maxOrderLive: 70000 }, reinvest: true, budgetMode: 'total' };
 
-test('이어받기: 고점 대비 매도 5%를 넣고 옛 값(1회분·익절·간격)과 한도는 그대로 둔다', () => {
+test('이어받기: 손절 5%와 고점 대비 매도 5%를 넣고 옛 값(1회분·익절·간격)과 한도는 그대로 둔다', () => {
   const p = (slot) => normalizeSlot(slot).params.infinite;
-  assert.deepEqual(p(OLD), { budgetKrw: 500000, splits: 40, takePct: 1.5, dropPct: 2, maDays: 20, trailPct: 5 });
+  assert.deepEqual(p(OLD), { budgetKrw: 500000, splits: 40, takePct: 1.5, dropPct: 2, maDays: 20, trailPct: 5, stopPct: 5 });
   const with5 = structuredClone(OLD);
   with5.params.infinite.takePct = 5;
   assert.equal(p(with5).takePct, 5, '보유분이 산 때의 익절로 끝나야 한다');
@@ -348,8 +348,8 @@ test('이어받기: 고점 대비 매도 5%를 넣고 옛 값(1회분·익절·�
   with3.params.infinite.takePct = 3;
   assert.equal(p(with3).takePct, 3);
   const once = normalizeSlot(with5);
-  once.params.infinite.trailPct = 7; // 사용자가 7%로 정함
-  assert.equal(p(structuredClone(once)).trailPct, 7);
+  Object.assign(once.params.infinite, { trailPct: 7, stopPct: 8 }); // 사용자가 정한 값
+  assert.deepEqual([p(structuredClone(once)).trailPct, p(structuredClone(once)).stopPct], [7, 8]);
   assert.equal(normalizeSlot(OLD).safety.maxOrderLive, 70000);
   const { safety, ...noCap } = OLD;
   assert.equal(normalizeSlot(noCap).safety.maxOrderLive, 70000, '값이 없던 옛 설정의 한도를 몰래 올리지 않는다');
@@ -369,7 +369,7 @@ test('이어받기(실제 서버 상태): 202,298원·1회 최대 70,000원이�
     await b.m.start('s2');
     await b.bar(3);
     const { cycle } = b.e('s2').state;
-    assert.deepEqual([cycle.no, cycle.rule, orders(b)], [2, 'breakout', [krw]]);
+    assert.deepEqual([cycle.no, cycle.rule, orders(b)], [2, 'pullback', [krw]]);
   }
   // v0.5에서 첫 매수까지 한 보유분: 정해 둔 202,298원을 2배씩 끝까지 쓴다
   const b = make(225000, true);

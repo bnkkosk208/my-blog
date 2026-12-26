@@ -2,7 +2,7 @@
 // 외부 데이터는 textContent로만 넣는다. 업비트 공개 API를 직접 부르지 않는다
 import { MIN_ORDER_KRW, FEE_RATE, floor8 } from '../lib/market-rules.js';
 import { mergeBuy } from '../lib/bot.js';
-import { takeLine, trailState, nextSpend, orderKrwOf, minBudgetKrw, CYCLE_RULE, DOUBLE_RULE } from '../lib/strategies.js';
+import { takeLine, stopState, trailState, isOneShot, nextSpend, orderKrwOf, minBudgetKrw, CYCLE_RULE, DOUBLE_RULE } from '../lib/strategies.js';
 
 const won = (n) => (Number.isFinite(n) ? `${Math.round(n).toLocaleString('ko-KR')}원` : '-');
 
@@ -17,7 +17,7 @@ export function minPositive(...xs) {
  * @param {{params:{budgetKrw, splits}, position?:object|null, rule?:string, maxOrderKrw?:number, feeRate?:number}} o rule: 지금 따르는 규칙(strategies.js ruleOf)
  */
 export function defaultBuyKrw({ params = {}, position = null, rule = CYCLE_RULE, maxOrderKrw = 0, feeRate = FEE_RATE }) {
-  const next = rule === CYCLE_RULE ? params.budgetKrw
+  const next = isOneShot(rule) ? params.budgetKrw
     : rule === DOUBLE_RULE ? nextSpend({ budget: params.budgetKrw, unit: params.budgetKrw / params.splits, spent: position?.cost || 0, feeRate }) : params.budgetKrw / params.splits;
   let krw = Math.min(orderKrwOf(next, feeRate), budgetLeft({ params, position, feeRate }));
   if (maxOrderKrw > 0) krw = Math.min(krw, maxOrderKrw);
@@ -30,7 +30,7 @@ export function budgetLeft({ params = {}, position = null, feeRate = FEE_RATE })
 }
 
 /**
- * 매수 미리보기: 예상 수량·수수료·총 차감, 보유 중이면 합친 뒤 평균 매입가와 매도선(옛 규칙 보유분은 익절가)
+ * 매수 미리보기: 예상 수량·수수료·총 차감, 보유 중이면 합친 뒤 평균 매입가와 손절선(옛 규칙 보유분은 매도선이나 익절가)
  * @param {{krw, price, feeRate?, position?, cycle?, rule?, params?}} o
  */
 export function buyPreview({ krw, price, feeRate = FEE_RATE, position = null, cycle = null, rule = CYCLE_RULE, params = {} }) {
@@ -40,9 +40,12 @@ export function buyPreview({ krw, price, feeRate = FEE_RATE, position = null, cy
   const out = { qty: fill.qty, fee, total: krw + fee, after: null, lines: [] };
   const after = mergeBuy(position, fill, 0, '');
   if (position) out.after = { qty: after.qty, avgPrice: after.avgPrice, buys: after.buys };
-  if (rule === CYCLE_RULE) {
-    const t = trailState({ position: after, cycle: { ...(position ? cycle : null), rule }, trailPct: params.trailPct, feeRate });
-    if (t.line > 0) out.lines.push({ kind: 'sell-down', label: '매도선', price: t.line });
+  if (isOneShot(rule)) {
+    const own = { ...(position ? cycle : null), rule };
+    const s = stopState({ position: after, cycle: own, stopPct: params.stopPct, feeRate });
+    if (s?.line > 0) out.lines.push({ kind: 'sell-down', label: '손절선', price: s.line });
+    const t = trailState({ position: after, cycle: own, trailPct: params.trailPct, feeRate });
+    if (t?.line > 0) out.lines.push({ kind: 'sell-down', label: '매도선', price: t.line });
   } else if (params.takePct > 0) out.lines.push({ kind: 'sell-up', label: '익절가', price: takeLine(after.avgPrice, params.takePct) });
   return out;
 }

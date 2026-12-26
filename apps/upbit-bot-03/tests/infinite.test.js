@@ -330,28 +330,28 @@ test('15분봉: 막 마감된 봉이 평균 위일 때만, 봉마다 한 번, 5�
   assert.equal(run({ bars: [] }).action, 'hold');
 });
 
-test('값 검증: 쓸 돈 5,999원은 거부하고 6,000원은 받는다. 매도 기준을 넓히면 판 돈도 5,000원이 넘을 만큼 더 필요하다', () => {
+test('값 검증: 쓸 돈 5,999원은 거부하고 6,000원은 받는다. 손절을 넓히면 판 돈도 5,000원이 넘을 만큼 더 필요하다', () => {
   const v = (o) => validateParams('infinite', { ...P, ...o });
   assert.deepEqual(v({}), { ok: true, errors: [] });
   assert.equal(MIN_UNIT_KRW, 5002.5);
   assert.deepEqual([v({ budgetKrw: 5999 }).ok, v({ budgetKrw: 6000 }).ok], [false, true]);
   assert.match(v({ budgetKrw: 5999 }).errors[0], /6,000~/);
-  assert.deepEqual([1, 5, 15, 16, 20].map((trailPct) => minBudgetKrw({ trailPct })), [6000, 6000, 6000, 6015, 6316]);
-  for (const trailPct of [1, 5, 16, 20]) {
-    const budgetKrw = minBudgetKrw({ trailPct });
-    assert.ok(budgetOk({ budgetKrw, trailPct }) && !budgetOk({ budgetKrw: budgetKrw - 1, trailPct }));
-    assert.ok((Math.floor(budgetKrw / 1.0005) * (100 - trailPct)) / 100 >= 5000 * 1.009, '매도선보다 조금 아래에서 팔아도 최소 주문 이상');
+  assert.deepEqual([1, 5, 15, 16, 20].map((stopPct) => minBudgetKrw({ stopPct })), [6000, 6000, 6000, 6015, 6316]);
+  for (const stopPct of [1, 5, 16, 20]) {
+    const budgetKrw = minBudgetKrw({ stopPct });
+    assert.ok(budgetOk({ budgetKrw, stopPct }) && !budgetOk({ budgetKrw: budgetKrw - 1, stopPct }));
+    assert.ok((Math.floor(budgetKrw / 1.0005) * (100 - stopPct)) / 100 >= 5000 * 1.009, '손절선보다 조금 아래에서 팔아도 최소 주문 이상');
   }
-  for (const bad of [{ trailPct: 0.99 }, { trailPct: 0 }, { trailPct: 20.1 }, { trailPct: 5.123 }, { trailPct: undefined }, { trailPct: NaN }, { budgetKrw: NaN }]) assert.equal(v(bad).ok, false, JSON.stringify(bad));
-  assert.deepEqual(PARAM_SPECS.infinite.map((s) => s.key), ['budgetKrw', 'trailPct']);
-  for (const ok of [{ trailPct: 1 }, { trailPct: 20 }, { trailPct: 5.25 }]) assert.equal(v(ok).ok, true, JSON.stringify(ok));
+  for (const bad of [{ stopPct: 0.99 }, { stopPct: 0 }, { stopPct: 20.1 }, { stopPct: 5.123 }, { stopPct: undefined }, { stopPct: NaN }, { budgetKrw: NaN }]) assert.equal(v(bad).ok, false, JSON.stringify(bad));
+  assert.deepEqual(PARAM_SPECS.infinite.map((s) => s.key), ['budgetKrw', 'stopPct']);
+  for (const ok of [{ stopPct: 1 }, { stopPct: 20 }, { stopPct: 5.25 }]) assert.equal(v(ok).ok, true, JSON.stringify(ok));
   assert.equal(validateParams('trend', P).ok, false);
 });
 
 // ---------- 단계 ----------
 test('단계: 산 돈으로 센다. 5단계에서 끝나고 6단계는 없다', () => {
   const at = (cost) => cycleProgress({ position: { qty: 1, cost, avgPrice: 1 }, cycle: CY, params: P });
-  assert.deepEqual([cycleProgress({ params: P }).round, cycleProgress({ params: P }).steps], [0, 1], '보유가 없으면 신고가 돌파: 한 번에 산다');
+  assert.deepEqual([cycleProgress({ params: P }).round, cycleProgress({ params: P }).steps], [0, 1], '보유가 없으면 눌림목: 한 번에 산다');
   // 250,000원: 6,250 → 12,500 → 37,500 → 112,500 → 81,250
   assert.deepEqual([6250, 18750, 56250, 168750, 250000].map((x) => at(x).round), [1, 2, 3, 4, 5]);
   assert.deepEqual([at(168750).done, at(250000).done, at(250000).order], [false, true, 0]);
@@ -425,7 +425,7 @@ test('사이클 도중에는 쓸 돈과 첫 매수 크기가 고정이고, 바�
   b.rise = true;
   await b.bar();
   const c = b.e().state.cycle;
-  assert.deepEqual([c.rule, c.splits, c.budget, c.unit], ['breakout', 1, Math.floor(250000 + gain), c.budget]);
+  assert.deepEqual([c.rule, c.splits, c.budget, c.unit], ['pullback', 1, Math.floor(250000 + gain), c.budget]);
 });
 
 // ---------- 신호와 매매 ----------
@@ -1015,7 +1015,7 @@ test('요약 파일: 사이클·단계·이탈 신호·새 매수 멈춤을 담�
   assert.equal(r.app, 'upbit-bot-03');
   assert.deepEqual([m.cycle.no, m.cycle.round, m.cycle.steps, m.cycle.splits, m.cycle.legacy, m.cycle.cutAt, m.signal.on, m.buys_blocked], [1, 3, 4, 10, false, null, true, true]);
   near(m.cycle.spent, 90000, 5);
-  assert.deepEqual(m.params, { budgetKrw: 100000, splits: 10, takePct: 5, dropPct: 2, maDays: 20, trailPct: 5 });
+  assert.deepEqual(m.params, { budgetKrw: 100000, splits: 10, takePct: 5, dropPct: 2, maDays: 20 });
 });
 
 test('화면·알림이 쓰는 값: 판단 결과의 indicators에 모두 있다', () => {

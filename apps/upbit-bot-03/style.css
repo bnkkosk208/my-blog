@@ -288,7 +288,7 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 .round-num { font-weight: 700; white-space: nowrap; }
 .round-num strong { font-size: 1.45rem; line-height: 1.2; }
 .round-num.word strong { font-size: 1.1rem; }
-/* 신고가 돌파의 가격선: 넘어야 할 최고가, 고점과 매도선 */
+/* 가격 줄: 1일 평균, 손절선, 20일 평균(신고가 돌파 보유분은 고점과 매도선) */
 .card-main > .card-trail { flex-direction: column; gap: 1px; margin-bottom: 5px; font-size: 0.85rem; color: var(--text-muted); overflow-wrap: anywhere; word-break: keep-all; }
 .card-trail > .main { font-size: 0.95rem; font-weight: 700; color: var(--text); }
 .round-next { margin-left: auto; font-size: 0.87rem; color: var(--text-muted); text-align: right; }

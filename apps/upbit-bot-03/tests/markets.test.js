@@ -133,19 +133,21 @@ async function boot(market, price, allowed) {
     assert.fail(msg);
   };
   const close = async () => { await sleep(30); await new Promise((r) => server.close(r)); fs.rmSync(dir, { recursive: true, force: true }); };
-  return { up, call, start, state, until, close };
+  const seen = () => server.engine.manager.get('s1').getPrice(market);
+  return { up, call, start, state, until, seen, close };
 }
 
 for (const [market, price] of [['KRW-SOL', 250000], ['KRW-BTT', 0.0006], ['KRW-BTC', 1.5e8]]) {
-  test(`ALLOWED_MARKETS=*: ${market}(${price}원)을 실거래로 시작 → 한 번에 매수, 직접 두 번 매수 → 고점 대비 매도로 모두 매도`, async () => {
+  test(`ALLOWED_MARKETS=*: ${market}(${price}원)을 실거래로 시작 → 한 번에 매수, 직접 두 번 매수 → 손절로 모두 매도`, async () => {
     const t = await boot(market, price, '*');
     try {
       assert.deepEqual((await t.start()).results, [{ id: 's1', ok: true }]);
       const nextBar = () => { t.up.clock = (Math.floor(t.up.clock / BAR) + 1) * BAR + 6000; };
       const dropped = async (msg) => {
         t.up.price = price * 1.1;
-        await t.until(async () => (await t.state()).state.cycle.high >= price * 1.0999, `${msg} 고점`);
-        t.up.price = price * 1.1 * 0.945;
+        await t.until(async () => (await t.state()).lastResult.indicators.stopGap < -0.13, `${msg} 오름`);
+        assert.ok((await t.state()).state.position, '올라도 팔지 않는다');
+        t.up.price = price * 0.945;
         await t.until(async () => !(await t.state()).state.position, `${msg} 매도`);
         assert.ok(Number(t.up.coin) / 1e8 * t.up.price < 1);
       };
@@ -154,6 +156,7 @@ for (const [market, price] of [['KRW-SOL', 250000], ['KRW-BTT', 0.0006], ['KRW-B
       await dropped('한 번에 산 것');
       // 직접 두 번 나눠 산 것도 수량을 남기거나 모자라지 않게 한 번에 판다
       t.up.price = price;
+      await t.until(() => t.seen() === price, '새 시세');
       for (const [n, krw] of [[1, 20000], [2, 7000]]) {
         const r = await t.call('POST', '/api/engine/buy', { id: 's1', krw, expectAdd: n > 1, confirmPhrase: CONFIRM_PHRASE });
         assert.equal(r.result?.ok, true, JSON.stringify(r));

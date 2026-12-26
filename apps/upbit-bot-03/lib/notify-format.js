@@ -1,7 +1,7 @@
 // v2.4 카카오톡 매매 알림 문구(순수 함수). 카카오 텍스트 템플릿 한도 200자 이내를 보장한다
 // 값은 로그 항목(price, qty, krw, fee, pnl, pnlPct, manual, avgPrice, dryRun, at, market, msg)에서만 가져온다
 import { formatKst } from './candles.js';
-import { CUT_MS, CYCLE_RULE } from './strategies.js';
+import { CUT_MS, CYCLE_RULE, isOneShot } from './strategies.js';
 import { roundToTick, tickSize, decimalsOf } from './market-rules.js';
 
 export const NOTIFY_MAX_CHARS = 200;
@@ -135,20 +135,22 @@ export function formatTradeText(entry, { modeLabel, korean = '', max = NOTIFY_MA
 const pct1 = (r) => pct(r, 1);
 
 /**
- * 이탈 신호 해제, 고점 대비 매도와 그 실패, 옛 규칙 보유분의 이탈 매도·시간 손절·익절·쓸 돈 소진 알림 문구(bot.js notice). 보내지 않는 종류('signal-on': 매도 결과만 보낸다)와 모르는 종류면 ''
- * @param {object} e 로그 항목 { notice, market, cycle, rule, trailPct, high, round, steps, legacy, done, cutAt, ma, maDays, close, day, held, pnl, pnlPct, halted, at }
+ * 이탈 신호 해제, 손절·이탈 매도와 그 실패, 옛 규칙 보유분의 고점 대비 매도·시간 손절·익절·쓸 돈 소진 알림 문구(bot.js notice). 보내지 않는 종류('signal-on': 매도 결과만 보낸다)와 모르는 종류면 ''
+ * @param {object} e 로그 항목 { notice, market, cycle, rule, stopPct, trailPct, high, round, steps, legacy, done, cutAt, ma, maDays, close, day, held, pnl, pnlPct, halted, at }
  */
 export function formatNoticeText(e, { modeLabel, korean = '', max = NOTIFY_MAX_CHARS } = {}) {
   const label = modeLabel || modeLabelOf(e);
   const who = assetLabel(e.market, korean) || '-';
-  const isNew = e.rule === CYCLE_RULE;
-  const round = isNew ? '보유 중' : e.legacy ? '옛 규칙 보유분' : `${e.round}/${e.steps}단계`;
+  const oneShot = isOneShot(e.rule);
+  const round = oneShot ? '보유 중' : e.legacy ? '옛 규칙 보유분' : `${e.round}/${e.steps}단계`;
   const sold = `${signedKrw(Math.round(e.pnl))}(${pct1(e.pnlPct)}) · ${e.cycle}번째 사이클 끝`;
   const levels = `종가 ${price(e.close)} · ${e.maDays}일 평균 ${price(e.ma)}`;
   const mine = e.held ? `${round}${Number.isFinite(e.pnlPct) ? ` · 손익 ${pct1(e.pnlPct)}` : ''}` : '보유 없음';
   const body = {
-    'signal-off': () => [`이탈 신호 해제 · ${who}`, levels, mine, e.halted ? '손실 한도에 닿아 새 매수는 아직 멈춰 있어요' : e.held && isNew ? `고점에서 ${e.trailPct}% 내려오면 팔아요` : e.held && (e.done || e.legacy) ? '익절을 기다려요' : '다시 사기 시작해요'],
-    trail: () => [`고점 대비 매도 · ${who}`, sold, `고점 ${price(e.high)}에서 ${e.trailPct}% 내려와 모두 팔았어요`, e.halted ? '손실 한도에 닿아 새 매수는 멈춰 있어요' : '24시간 최고가를 넘으면 다시 사요'],
+    'signal-off': () => [`이탈 신호 해제 · ${who}`, levels, mine, e.halted ? '손실 한도에 닿아 새 매수는 아직 멈춰 있어요' : e.held && oneShot ? (e.rule === CYCLE_RULE ? `산 가격에서 ${e.stopPct}% 내려오면 팔아요` : `고점에서 ${e.trailPct}% 내려오면 팔아요`) : e.held && (e.done || e.legacy) ? '익절을 기다려요' : '다시 사기 시작해요'],
+    stop: () => [`손절 · ${who}`, sold, `산 가격에서 ${e.stopPct}% 내려와 모두 팔았어요`, e.halted ? '손실 한도에 닿아 새 매수는 멈춰 있어요' : '다시 눌렸다 1일 평균을 넘으면 사요'],
+    'stop-fail': () => [`⚠ 손절 실패 · ${who}`, `손익 ${pct1(e.pnlPct)}`, '다시 시도하고 있어요. 앱에서 확인하세요'],
+    trail: () => [`고점 대비 매도 · ${who}`, sold, `고점 ${price(e.high)}에서 ${e.trailPct}% 내려와 모두 팔았어요`, e.halted ? '손실 한도에 닿아 새 매수는 멈춰 있어요' : '눌렸다 1일 평균을 넘으면 다시 사요'],
     'trail-fail': () => [`⚠ 고점 대비 매도 실패 · ${who}`, `손익 ${pct1(e.pnlPct)}`, '다시 시도하고 있어요. 앱에서 확인하세요'],
     exit: () => [`이탈 매도 · ${who}`, sold, e.halted ? '손실 한도에 닿아 새 매수는 멈춰 있어요' : '평균 위로 돌아오면 다시 사요'],
     'exit-fail': () => [`⚠ 이탈 매도 실패 · ${who}`, `손익 ${pct1(e.pnlPct)}`, '다시 시도하고 있어요. 앱에서 확인하세요'],
@@ -223,7 +225,7 @@ export function formatDailyText(report, { korean = {}, now = Date.now(), max = 1
       [...(korean[r.market] || coinOf(r.market))].slice(0, 10).join(''),
       r.running ? '' : '⏸정지',
       r.signal?.on ? '⚠이탈' : '',
-      !h ? '보유 없음' : r.cycle?.rule === CYCLE_RULE ? '보유 중' : r.cycle?.legacy ? '옛 규칙' : `${r.cycle?.round ?? 0}/${r.cycle?.steps ?? 0}단계`,
+      !h ? '보유 없음' : isOneShot(r.cycle?.rule) ? '보유 중' : r.cycle?.legacy ? '옛 규칙' : `${r.cycle?.round ?? 0}/${r.cycle?.steps ?? 0}단계`,
       gain,
       sold ? '오늘 매도' : '',
       `어제 ${bought}번 삼`

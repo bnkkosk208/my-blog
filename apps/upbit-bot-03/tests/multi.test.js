@@ -260,7 +260,7 @@ test('9.1-7b 매수·매도 포인트: evaluate가 준 선만 보여 줌, 방향
 
 // ---------- 매니저 픽스처 ----------
 // 20일 평균 위, 1회분 100,050원(주문 100,000원)
-const INF = { budgetKrw: 100050, trailPct: 5 };
+const INF = { budgetKrw: 100050, stopPct: 5 };
 function managerFixture({ krw = 1000000, coins = {}, markets = ['KRW-BTC', 'KRW-ETH'], account = {}, prevClose = 100000000, broker, mode = 'paper' } = {}) {
   let now = T0 + D + 3 * H;
   const prices = Object.fromEntries(markets.map((m) => [m, prevClose]));
@@ -488,7 +488,7 @@ test('9.1-12 슬롯별 안전장치: A는 1회 최대 50,000원이라 100,000원
 // ---------- 13. 저장값 ----------
 const memStore = () => createStore({ storage: null });
 
-test('9.1-13 저장 데이터 없음 → 기본 종목 BTC·ETH(신고가 돌파·50만 원)·하루 400회 / 옛 이름(settings)의 저장값은 읽지 않음', () => {
+test('9.1-13 저장 데이터 없음 → 기본 종목 BTC·ETH(눌림목·50만 원)·하루 400회 / 옛 이름(settings)의 저장값은 읽지 않음', () => {
   const st = memStore();
   st.set('settings', { market: 'KRW-ETH', strategyId: 'dip' });
   const s = loadSlotsSettings(st);
@@ -535,15 +535,15 @@ test('9.1-14 슬롯 규칙: 11번째 추가 거부, 중복 마켓 거부, 보유
   assert.equal(r.ok, true);
   const added = addSlot(s);
   assert.equal(added.slot.id, 's11', '삭제한 ID는 재사용하지 않음');
-  s.slots[0].params.infinite.trailPct = 4.5;
+  s.slots[0].params.infinite.stopPct = 4.5;
   s.slots[0].safety.maxOrderLive = 30000;
   copySlotSettings(s.slots[0], s.slots[1]);
   assert.equal(s.slots[1].market, 'KRW-ETH');
   assert.equal(s.slots[1].strategyId, 'infinite');
-  assert.equal(s.slots[1].params.infinite.trailPct, 4.5);
+  assert.equal(s.slots[1].params.infinite.stopPct, 4.5);
   assert.equal(s.slots[1].safety.maxOrderLive, 30000);
-  s.slots[1].params.infinite.trailPct = 8;
-  assert.equal(s.slots[0].params.infinite.trailPct, 4.5, '깊은 복사');
+  s.slots[1].params.infinite.stopPct = 8;
+  assert.equal(s.slots[0].params.infinite.stopPct, 4.5, '깊은 복사');
 });
 
 test('계좌 요약: 슬롯 마켓은 실시간 가격, 그 외 코인은 평균단가, 가격 없으면 "일부 가격 대기"', () => {
