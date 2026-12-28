@@ -64,7 +64,7 @@ export async function verifyToken(base, token) {
     if (res.ok && d.ok) return { ok: true };
     return { ok: false, message: d.message || '토큰 인증 실패' };
   } catch (e) {
-    return { ok: false, message: '로컬 서버에 연결할 수 없습니다' };
+    return { ok: false, message: '로컬 서버에 연결할 수 없어요' };
   }
 }
 

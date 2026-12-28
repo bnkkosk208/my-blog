@@ -14,7 +14,7 @@ export function acctDiffView({ mode, acctQty = null, botQty = 0, coin = '' } = {
   const q = (n) => new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 8 }).format(n);
   return {
     diff: true,
-    text: `계좌 보유(전체) ${q(acctQty)} ${coin} · 봇 보유 ${q(bq)} ${coin} — 봇은 자기가 산 수량만 매도합니다`,
+    text: `계좌 보유(전체) ${q(acctQty)} ${coin} · 봇 보유 ${q(bq)} ${coin} — 봇은 자기가 산 수량만 매도해요`,
     badge: { text: '계좌≠봇', cls: 'warn', aria: '계좌 보유와 봇 보유가 다름' }
   };
 }
@@ -93,7 +93,7 @@ function updateCard(li, r) {
   if (r.selected) main.setAttribute('aria-current', 'true');
   else main.removeAttribute('aria-current');
   if (main.getAttribute('aria-label') !== r.ariaLabel) main.setAttribute('aria-label', r.ariaLabel);
-  setText(li.querySelector('.slot-name'), r.code);
+  setText(li.querySelector('.slot-name'), r.name ? `${r.name} ${r.code}` : r.code);
 
   // 현재가: 바뀌면 잠깐 색을 깜빡인다
   const priceEl = li.querySelector('.slot-price');
@@ -125,7 +125,7 @@ function updateCard(li, r) {
   updateState(li, r.view);
 
   const t = li.querySelector('.slot-toggle');
-  setText(t, r.running ? '■' : '▶');
+  setText(t, r.running ? '■ 정지' : '▶ 시작');
   t.setAttribute('aria-label', `${r.name || r.code} ${r.running ? '정지' : '시작'}`);
   t.title = r.toggleTitle || '';
   t.disabled = !!r.toggleDisabled;

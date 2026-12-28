@@ -93,7 +93,7 @@ export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = 
       try {
         res = await doFetch(url, { headers: { Accept: 'application/json' } });
       } catch (e) {
-        throw new UpbitError('시세 서버에 연결할 수 없습니다', 0, 'network');
+        throw new UpbitError('시세 서버에 연결할 수 없어요', 0, 'network');
       }
       const rr = parseRemainingReq(res.headers?.get?.('Remaining-Req'));
       if (rr && rr.sec <= 1) pauseUntil = Math.max(pauseUntil, now() + 1000);
@@ -105,9 +105,9 @@ export function createPublicClient({ fetchImpl, base = UPBIT_REST, ratePerSec = 
         // 업비트 요청 제한: 이 요청만이 아니라 뒤에 줄 선 모든 요청을 함께 쉬게 한다(계속 두드리면 제한이 길어지거나 418 차단으로 바뀜)
         pauseUntil = Math.max(pauseUntil, now() + Math.max(minIntervalMs, 1000 * 2 ** Math.min(attempt + 1, 3)));
         if (attempt < 1) continue;
-        throw new UpbitError('요청이 너무 많아 업비트가 잠시 제한했습니다', 429, 'rate_limited');
+        throw new UpbitError('요청이 너무 많아 업비트가 잠시 제한했어요', 429, 'rate_limited');
       }
-      if (res.status === 418) throw new UpbitError('업비트가 요청을 일시 차단했습니다', 418, 'blocked');
+      if (res.status === 418) throw new UpbitError('업비트가 요청을 일시 차단했어요', 418, 'blocked');
       if (!res.ok) {
         let msg = `요청 실패(${res.status})`;
         try {

@@ -43,7 +43,7 @@ export function createEngineApi({ base = '', getToken = () => '', fetchImpl = (.
         signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined
       });
     } catch (e) {
-      return { ok: false, status: 0, code: 'network', message: '로컬 서버에 연결할 수 없습니다' };
+      return { ok: false, status: 0, code: 'network', message: '로컬 서버에 연결할 수 없어요' };
     }
     let d = null;
     try { d = await res.json(); } catch (e) { d = null; }

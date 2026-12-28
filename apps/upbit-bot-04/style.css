@@ -11,13 +11,13 @@
   --header-bg: #b45309;
   --header-text: #ffffff;
   --on-accent: #ffffff;
-  --up: #d63a3a;
+  --up: #b92525;
   --down: #2458d6;
   --live: #c62828;
   --live-btn: #c62828;
-  --warn: #b26a00;
-  --ok: #13915f;
-  --target: #13915f;
+  --warn: #8f5500;
+  --ok: #0f7a4f;
+  --target: #0f7a4f;
   --live-tint: #fff5f5;
   --font-sans: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Malgun Gothic", system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
@@ -108,6 +108,11 @@ h1, h2, h3 { line-height: 1.3; }
 }
 /* 서버가 DRY-RUN이면 실제 주문이 나가지 않으므로 경고색으로 구분 */
 .live-banner.dry { background: var(--warn); color: var(--bg); }
+/* 모의투자 안내: 늘 보인다. 375px에서 한 줄 */
+.live-banner.paper { background: var(--header-bg); color: var(--header-text); font-size: 0.85rem; letter-spacing: 0; padding-inline: 8px; word-break: keep-all; }
+.live-banner { padding-top: calc(6px + env(safe-area-inset-top)); }
+.wake-note { margin: 6px 0 0; word-break: keep-all; }
+.wake-note:empty { display: none; }
 .top { max-width: 640px; margin: 0 auto; padding: 12px var(--gutter) 4px; }
 .top-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .title { font-size: 1.2rem; margin: 0; }
@@ -170,7 +175,7 @@ body:not(.is-live) #server-chip { display: none; }
 html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 .account-card {
   padding: 12px 14px;
-  position: sticky; top: calc(var(--live-banner-h, 0px) + 6px + env(safe-area-inset-top)); z-index: 15; align-self: start;
+  position: sticky; top: calc(var(--live-banner-h, 0px) + 6px); z-index: 15; align-self: start;
   box-shadow: 0 0 0 10px var(--page-bg, var(--bg)), 0 10px 14px -4px rgb(0 0 0 / 0.25);
 }
 /* 펼쳤을 때 화면보다 길면 카드 안에서 스크롤(아래 고지 바에 가리지 않게) */
@@ -234,8 +239,8 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
   font: inherit; text-align: left; cursor: pointer;
 }
 .card-main > span, .card-top > span { display: flex; min-width: 0; }
-/* 오른쪽 위 시작/정지 버튼(44px)이 이름·가격 줄 옆에 놓이므로 그만큼 비운다 */
-.card-main > .card-top { flex-direction: column; gap: 2px; min-height: 50px; padding-right: 52px; }
+/* 오른쪽 위 시작/정지 버튼(72px)이 이름·가격 줄 옆에 놓이므로 그만큼 비운다 */
+.card-main > .card-top { flex-direction: column; gap: 2px; min-height: 50px; padding-right: 80px; }
 .card-main > .card-error { color: var(--live); font-size: 0.85rem; font-weight: 700; overflow-wrap: anywhere; }
 .card-main > .card-big { margin-top: 4px; font-size: 1.1rem; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; word-break: keep-all; }
 .card-main > .card-small { font-size: 0.85rem; color: var(--text-muted); overflow-wrap: anywhere; word-break: keep-all; }
@@ -263,8 +268,8 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 }
 .slot-chg:empty { display: none; }
 .slot-toggle {
-  position: absolute; top: 12px; right: 12px; width: 44px; height: 44px; border-radius: var(--radius);
-  border: 1px solid var(--accent); background: var(--bg); color: var(--accent); font-size: 1rem; cursor: pointer;
+  position: absolute; top: 12px; right: 12px; min-width: 72px; height: 44px; padding: 0 8px; border-radius: var(--radius); font-family: inherit; font-weight: 600; white-space: nowrap;
+  border: 1px solid var(--accent); background: var(--bg); color: var(--accent); font-size: 0.9rem; cursor: pointer;
 }
 .slot-toggle.stop { border-color: var(--text-muted); color: var(--text); }
 .slot-toggle:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -275,8 +280,6 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 .card-actions .card-sell.hot { background: var(--live-btn); border-color: var(--live-btn); color: #fff; }
 .card-actions .btn[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
 
-.slot-safety { margin: 4px 0 10px; border: 1px solid var(--border); border-radius: var(--radius); padding: 0 10px; }
-.slot-safety > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 0.9rem; }
 #slot-server-note:empty, #live-max-warning:empty, #acct-diff:empty, #server-daily-note:empty, #slot-lock-note:empty { display: none; }
 .log-slot { min-width: 0; max-width: 100%; }
 .recent-title { margin-top: 0; }
@@ -405,6 +408,17 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 .dialog h2 { font-size: 1.1rem; margin: 0 0 10px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .confirm-body p { margin: 0 0 6px; overflow-wrap: anywhere; }
+/* 내용이 길어도 버튼은 늘 보이고 본문만 스크롤한다 */
+#confirm-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.confirm-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; word-break: keep-all; }
+#confirm-dialog .dialog-actions { flex: none; }
+/* 규칙 표(설정 창·시작 확인 창) */
+.rule-list { margin: 0 0 10px; font-size: 0.9rem; word-break: keep-all; }
+.rule-list > div { display: grid; grid-template-columns: 6.4em minmax(0, 1fr); gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--border); }
+.rule-list dt { color: var(--text-muted); }
+.rule-list dd { margin: 0; }
+.rule-title { margin-top: 12px; }
+#loss-config { margin-top: 12px; }
 .live-dialog h2 { color: var(--live); }
 .bt-assumptions { margin: 0 0 8px; padding-left: 1.2em; }
 
@@ -692,5 +706,7 @@ body.is-remote .bar-actions { display: flex; gap: 8px; }
 .kakao-copy code { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; user-select: all; }
 .kakao-copy .btn { flex: 0 0 auto; min-height: 44px; }
 
-/* 설정 창: 손실을 막는 장치가 없다는 경고 */
+/* 손해와 수익에 대한 경고(설정 창·시작 확인 창) */
 .no-stop { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--live); border-radius: var(--radius); background: color-mix(in srgb, var(--live) 7%, var(--bg)); word-break: keep-all; }
+ul.no-stop { padding-left: 1.8em; font-size: 0.9rem; font-weight: 600; }
+a.link-btn { display: inline-flex; align-items: center; }

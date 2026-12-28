@@ -334,7 +334,7 @@ test('9.1-10 계좌 합산 횟수: max 10·보유 1·7회 → 산다, 8회 → �
   assert.equal(b.pos('s1'), null, '매수 거부');
   assert.ok(b.m.limits.halted, 'buyHalt 기록');
   assert.ok(['s1', 's2'].every((id) => b.e(id).running && b.st(id).exitOnly), '멈추지 않고 새 매수만 쉼');
-  assert.ok(b.logs.some((l) => l.msg.includes('오늘은 새 매수를 하지 않습니다')));
+  assert.ok(b.logs.some((l) => l.msg.includes('오늘은 새 매수를 하지 않아요')));
   assert.equal(b.day('s1').status, 'passed');
   b.m.limits.state.dailyCount.count = 10;
   await b.tick(OPEN * 0.95, ETH);

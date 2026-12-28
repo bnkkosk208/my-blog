@@ -93,7 +93,7 @@ export class BotEngine extends EventTarget {
   }
 
   configure(cfg) {
-    if (this.state.running) throw new Error('실행 중에는 설정을 바꿀 수 없습니다');
+    if (this.state.running) throw new Error('실행 중에는 설정을 바꿀 수 없어요');
     this.config = cfg;
   }
 
@@ -165,7 +165,7 @@ export class BotEngine extends EventTarget {
 
   // ---------- 시작·정지 ----------
   async start() {
-    if (!this.config) throw new Error('설정이 없습니다');
+    if (!this.config) throw new Error('설정이 없어요');
     if (this.state.running) return;
     await this.orderLock(() => this.resolvePending());
     this.state.error = null;
@@ -229,12 +229,12 @@ export class BotEngine extends EventTarget {
     const { lastBeat } = this.state;
     this.state.lastBeat = now;
     if (lastBeat && Math.abs(now - lastBeat) > GAP_MS) {
-      this.log('warn', `봇이 멈춰 있던 구간 ${formatKst(lastBeat, 'hm')}~${formatKst(now, 'hm')} — 오늘 봉을 다시 확인합니다`);
+      this.log('warn', `봇이 멈춰 있던 구간 ${formatKst(lastBeat, 'hm')}~${formatKst(now, 'hm')} — 오늘 봉을 다시 확인해요`);
       this.recheck();
     }
     if (!quote || quote.since === this.segment) return;
     if (this.segment != null) {
-      this.log('warn', '시세가 끊겼다 돌아왔습니다 — 오늘 봉을 다시 확인합니다');
+      this.log('warn', '시세가 끊겼다 돌아왔어요 — 오늘 봉을 다시 확인해요');
       this.recheck();
     }
     this.segment = quote.since;
@@ -268,16 +268,16 @@ export class BotEngine extends EventTarget {
     if (next.status === 'checking') {
       this.nextCheckAt = this.now() + CHECK_RETRY_MS[Math.min(this.checkTries, CHECK_RETRY_MS.length - 1)];
       this.checkTries += 1;
-      if (next.why && !prev.why) this.log('warn', '하루 봉이 모자라 오늘 살 수 있는 날인지 모릅니다 — 다시 받을 때까지 사지 않습니다');
+      if (next.why && !prev.why) this.log('warn', '하루 봉이 모자라 오늘 살 수 있는 날인지 몰라요 — 다시 받을 때까지 사지 않아요');
     } else if (next !== prev) {
-      this.log('info', { ready: `오늘 목표가 ${won(next.target)}`, passed: '확인했을 때 이미 목표가를 넘어 오늘은 사지 않습니다', rest: '오늘은 쉬는 날입니다(어제 종가가 20일 평균보다 높지 않거나 어제 값이 움직이지 않음)' }[next.status]);
+      this.log('info', { ready: `오늘 목표가 ${won(next.target)}`, passed: '확인했을 때 이미 목표가를 넘어 오늘은 사지 않아요', rest: '오늘은 쉬는 날이에요(어제 종가가 20일 평균보다 높지 않거나 어제 값이 움직이지 않음)' }[next.status]);
     }
     this.setStatus();
     await this.evaluate();
   }
 
   handleDataError(e) {
-    if (e?.status === 418) this.stop('업비트가 요청을 일시 차단했습니다. 잠시 후 다시 시작하세요', 'error');
+    if (e?.status === 418) this.stop('업비트가 요청을 일시 차단했어요. 잠시 후 다시 시작하세요', 'error');
     else {
       // 429는 이 종목만 30초 뒤 다시(요청 줄 전체는 클라이언트가 이미 함께 쉰다)
       const wait = e?.status === 429 ? 30000 : 10000;
@@ -333,8 +333,8 @@ export class BotEngine extends EventTarget {
       this.seenHigh = Math.max(this.seenHigh, price);
       if (position && price) this.latchStop(price);
       const { day } = this.state;
-      if (day.status === 'ready' && day.touchedAt && now - day.touchedAt > BUY_WINDOW_MS) this.closeDay(endDay(day, 'failed'), '5분 안에 매수 주문을 내지 못해 오늘은 사지 않습니다', 'warn');
-      else if (day.status === 'ready' && this.blocked && reached(price, day.target)) this.closeDay(passDay(day, 'blocked'), '목표가에 닿았지만 새로 살 수 없는 상태라 오늘은 사지 않습니다');
+      if (day.status === 'ready' && day.touchedAt && now - day.touchedAt > BUY_WINDOW_MS) this.closeDay(endDay(day, 'failed'), '5분 안에 매수 주문을 내지 못해 오늘은 사지 않아요', 'warn');
+      else if (day.status === 'ready' && this.blocked && reached(price, day.target)) this.closeDay(passDay(day, 'blocked'), '목표가에 닿았지만 새로 살 수 없는 상태라 오늘은 사지 않아요');
       const result = { ...decide({ day: this.state.day, now, price, position }), price, at: now };
       this.lastResult = result;
       this.emit('evaluate', result);
@@ -364,7 +364,7 @@ export class BotEngine extends EventTarget {
     if (!this.state.running || this.state.position !== pos || this.state.pendingOrder || pos.failTold) return;
     pos.failTold = true;
     this.saveNow();
-    this.notice('sell-fail', 'warn', `${sellName(kind)}에 실패했습니다 — 다시 시도합니다`, { dryRun: pos.dryRun });
+    this.notice('sell-fail', 'warn', `${sellName(kind)}에 실패했어요 — 다시 시도해요`, { dryRun: pos.dryRun });
   }
 
   // ---------- 기록 확인 ----------
@@ -375,7 +375,7 @@ export class BotEngine extends EventTarget {
     try {
       const c = (await this.broker.getBalance()).coins[coinOf(pos.market)];
       const have = (c?.qty || 0) + (c?.locked || 0);
-      if (have < pos.qty * 0.999) this.log('warn', `업비트 잔고(${have})가 봇 기록(${pos.qty})보다 적습니다 — 실제 잔고만큼만 매도합니다`);
+      if (have < pos.qty * 0.999) this.log('warn', `업비트 잔고(${have})가 봇 기록(${pos.qty})보다 적어요 — 실제 잔고만큼만 매도해요`);
     } catch (e) {
       // 잔고 확인 실패는 매도 때 다시 확인한다
     }
@@ -397,8 +397,8 @@ export class BotEngine extends EventTarget {
       return; // 다음에 시작할 때 다시 본다
     }
     if (qty == null || this.state.position !== pos || this.state.pendingOrder || Math.abs(qty - this.botQty) <= qtyTolerance(this.botQty)) return;
-    this.state.buyBlock = `서버 장부의 보유 수량(${qty})이 봇 기록(${this.botQty})과 다릅니다`;
-    this.log('error', `${this.state.buyBlock} — 새 매수를 멈췄습니다(매도는 계속). 확인한 뒤 정지했다 다시 시작하세요`);
+    this.state.buyBlock = `서버 장부의 보유 수량(${qty})이 봇 기록(${this.botQty})과 달라요`;
+    this.log('error', `${this.state.buyBlock} — 새 매수를 멈췄어요(매도는 계속). 확인한 뒤 정지했다 다시 시작하세요`);
     this.setStatus();
   }
 
@@ -434,10 +434,10 @@ export class BotEngine extends EventTarget {
     let fill = null;
     const r = p.uuid && this.broker.findFill ? await this.broker.findFill(p.uuid, p.market) : { state: 'unknown' };
     if (r.state !== 'unknown') {
-      if (r.state === 'open') throw new Error(`지난 ${label} 주문이 아직 처리 중입니다. 잠시 뒤 다시 시작하세요`);
+      if (r.state === 'open') throw new Error(`지난 ${label} 주문이 아직 처리 중이에요. 잠시 뒤 다시 시작하세요`);
       fill = r.fill || null;
     } else {
-      if (this.broker.kind === 'live' && this.now() - p.at < PENDING_SETTLE_MS) throw new Error(`지난 ${label} 주문 결과를 확인하는 중입니다. 30초 뒤 다시 시작하세요`);
+      if (this.broker.kind === 'live' && this.now() - p.at < PENDING_SETTLE_MS) throw new Error(`지난 ${label} 주문 결과를 확인하는 중이에요. 30초 뒤 다시 시작하세요`);
       const bal = await this.broker.getBalance();
       const c = bal.coins[coinOf(p.market)];
       const have = (c?.qty || 0) + (c?.locked || 0);
@@ -446,7 +446,7 @@ export class BotEngine extends EventTarget {
         if (p.side === 'buy') {
           // 잔고가 예상보다 많이 늘었으면(직접 산 코인이 섞임) 주문한 만큼만 봇 것으로 본다
           const qty = floor8(Math.min(diff, (p.krw / p.price) * 1.05));
-          if (qty < diff) this.log('warn', `${p.market} 잔고가 주문한 것보다 많이 늘었습니다 — 업비트 주문 내역을 확인하세요`);
+          if (qty < diff) this.log('warn', `${p.market} 잔고가 주문한 것보다 많이 늘었어요 — 업비트 주문 내역을 확인하세요`);
           fill = { id: 'recovered', side: 'buy', market: p.market, price: p.price, qty, krw: p.krw, fee: p.krw * this.feeRate, at: p.at };
         } else {
           const qty = floor8(Math.min(diff, this.botQty));
@@ -457,7 +457,7 @@ export class BotEngine extends EventTarget {
     const note = `지난 ${label} 주문 확인${fill?.id === 'recovered' ? '(잔고 기준, 가격은 추정)' : ''}`;
     if (!fill) {
       this.state.pendingOrder = null;
-      this.log('info', `지난 ${label} 주문은 체결되지 않은 것으로 확인했습니다`);
+      this.log('info', `지난 ${label} 주문은 체결되지 않은 것으로 확인했어요`);
       this.commit();
     } else if (p.side === 'buy') this.applyBuy(fill, note, p.at);
     else if (this.state.position) this.applySell(fill, note, { held: p.held, kind: p.kind });
@@ -471,9 +471,9 @@ export class BotEngine extends EventTarget {
     if (this.state.running) {
       this.pendingCheckAt = this.now() + PENDING_SETTLE_MS;
       this.sellPausedUntil = this.pendingCheckAt;
-      this.log('warn', '주문 결과를 확인하는 동안 사고팔지 않습니다(30초 뒤 다시 확인)');
+      this.log('warn', '주문 결과를 확인하는 동안 사고팔지 않아요(30초 뒤 다시 확인)');
       this.setStatus();
-    } else this.stop('주문 결과를 확인하지 못했습니다 — 다시 시작하면 업비트에서 결과를 확인합니다', 'error');
+    } else this.stop('주문 결과를 확인하지 못했어요 — 다시 시작하면 업비트에서 결과를 확인해요', 'error');
   }
 
   // ---------- 매수 ----------
@@ -489,7 +489,7 @@ export class BotEngine extends EventTarget {
   /** 주문이 거래소에 닿지 않은 것이 확실한 실패: 목표가에 처음 닿은 때부터 5분 안이면 30초 뒤 다시 본다 */
   retryBuy(msg, key) {
     this.buyPausedUntil = this.now() + BUY_RETRY_MS;
-    if (this.skipKey !== key) this.log('warn', `${msg} · 5분 안에서 30초마다 다시 시도합니다`);
+    if (this.skipKey !== key) this.log('warn', `${msg} · 5분 안에서 30초마다 다시 시도해요`);
     this.skipKey = key;
     this.setStatus();
   }
@@ -500,7 +500,7 @@ export class BotEngine extends EventTarget {
     if (!this.canStillBuy()) return;
     const limit = this.limits.canBuy();
     if (!limit.ok) {
-      this.closeDay(passDay(this.state.day, 'blocked'), `계좌 하루 한도로 오늘은 사지 않습니다 — ${limit.reason}`, 'warn');
+      this.closeDay(passDay(this.state.day, 'blocked'), `계좌 하루 한도로 오늘은 사지 않아요 — ${limit.reason}`, 'warn');
       this.onHaltRequest(limit.reason);
       return;
     }
@@ -520,7 +520,7 @@ export class BotEngine extends EventTarget {
     if (!plan.ok) {
       this.state.day = endDay(this.state.day, 'poor');
       this.saveNow();
-      this.notice('poor', 'warn', `${poorMsg(plan)} — 오늘은 사지 않습니다`);
+      this.notice('poor', 'warn', `${poorMsg(plan)} — 오늘은 사지 않아요`);
       return;
     }
     this.limits.noteBase(bal.krw);
@@ -548,7 +548,7 @@ export class BotEngine extends EventTarget {
       if (undelivered(e)) {
         this.state.day = before;
         this.retryBuy(`매수 주문이 나가지 않음: ${e.message}`, 'rate');
-      } else this.closeDay({ ...before, status: 'done', why: 'refused' }, `매수 주문이 거부되어 오늘은 사지 않습니다: ${e.message}`, 'error');
+      } else this.closeDay({ ...before, status: 'done', why: 'refused' }, `매수 주문이 거부되어 오늘은 사지 않아요: ${e.message}`, 'error');
       return;
     }
     this.applyBuy(fill, `매수 체결 (${BUY_REASON})`);
@@ -591,7 +591,7 @@ export class BotEngine extends EventTarget {
   async doSell(by, expect) {
     const pos = this.state.position;
     const fail = (error) => ({ ok: false, error });
-    if (!pos || (expect && pos !== expect)) return fail('그 사이 보유분이 바뀌어 팔지 않았습니다');
+    if (!pos || (expect && pos !== expect)) return fail('그 사이 보유분이 바뀌어 팔지 않았어요');
     const auto = by === 'auto';
     try {
       await this.resolvePending();
@@ -600,7 +600,7 @@ export class BotEngine extends EventTarget {
       this.sellPausedUntil = Math.max(this.now() + SELL_RETRY_MS, this.pendingCheckAt);
       return fail(e.message);
     }
-    if (this.state.position !== pos) return fail('그 사이 보유분이 바뀌어 팔지 않았습니다');
+    if (this.state.position !== pos) return fail('그 사이 보유분이 바뀌어 팔지 않았어요');
     let coin = null;
     if (!pos.dryRun) {
       try {
@@ -610,18 +610,18 @@ export class BotEngine extends EventTarget {
         return fail(e.message);
       }
     }
-    if (auto && !this.state.running) return fail('그 사이 정지해 팔지 않았습니다');
+    if (auto && !this.state.running) return fail('그 사이 정지해 팔지 않았어요');
     // 직접 매도는 시세가 끊겨도 실거래면 낸다(가격은 기록용이다)
     const price = this.quotes.freshPrice(pos.market) || (auto || this.broker.kind === 'paper' ? 0 : this.quotes.price(pos.market));
-    if (!price) return fail('새 시세를 받지 못해 팔 수 없습니다. 시세가 다시 연결되면 하세요');
+    if (!price) return fail('새 시세를 받지 못해 팔 수 없어요. 시세가 다시 연결되면 하세요');
     const kind = auto ? sellKind({ position: pos, now: this.now(), price }) : 'manual';
-    if (!kind) return fail('팔 때가 아닙니다');
+    if (!kind) return fail('팔 때가 아니에요');
     const total = this.botQty;
     const qty = coin ? floor8(Math.min(total, coin.qty || 0)) : total;
     const held = coin ? floor8(Math.min(total, (coin.qty || 0) + (coin.locked || 0))) : total; // 실제로 있는 수량(봇 기록을 넘지 않음)
     if (!canSell(qty, price)) {
       if (canSell(held, price)) {
-        const e = new Error('팔 코인이 업비트의 다른 주문에 묶여 있습니다 — 업비트에서 미체결 주문을 확인하세요');
+        const e = new Error('팔 코인이 업비트의 다른 주문에 묶여 있어요 — 업비트에서 미체결 주문을 확인하세요');
         this.onSellError(e);
         return fail(e.message);
       }
@@ -634,7 +634,7 @@ export class BotEngine extends EventTarget {
           this.notePending({ side: 'sell', market: pos.market, qty, price, held, kind, coinBefore: (coin.qty || 0) + (coin.locked || 0) });
         } catch (e) {
           // 저장이 안 돼도 매도는 한다(사용자가 시켰거나 봇이 팔 때가 됐다)
-          this.log('warn', `상태 저장 실패(${e.message}) — 매도는 계속합니다`);
+          this.log('warn', `상태 저장 실패(${e.message}) — 매도는 계속해요`);
         }
       }
       fill = await this.broker.marketSell(pos.market, qty, price, { tag: this.slotId });
@@ -669,7 +669,7 @@ export class BotEngine extends EventTarget {
     const had = this.botQty;
     if (!(qty > 0 && qty < had) || this.state.position !== pos) return;
     this.keepQty(qty);
-    this.log('warn', `서버 장부의 보유 수량(${qty})이 봇 기록(${had})보다 적어 장부에 맞췄습니다`);
+    this.log('warn', `서버 장부의 보유 수량(${qty})이 봇 기록(${had})보다 적어 장부에 맞췄어요`);
     this.saveNow();
   }
 
@@ -684,12 +684,12 @@ export class BotEngine extends EventTarget {
     this.toDust(held);
     this.endTrade('small', null, 0);
     if (!missing) {
-      this.log('warn', `${TOO_SMALL_MSG} — 자투리로 두었다가 다음에 팔 때 함께 팝니다`, { price, qty: held });
+      this.log('warn', `${TOO_SMALL_MSG} — 자투리로 두었다가 다음에 팔 때 함께 팔아요`, { price, qty: held });
       this.saveNow();
       return TOO_SMALL_MSG;
     }
-    const msg = '업비트 잔고가 봇 기록과 달라 멈췄습니다 — 확인 뒤 다시 시작하세요';
-    this.log('warn', held > 0 ? `업비트에 이 코인이 ${held}개만 있어 봇 기록을 맞췄습니다(직접 파셨을 수 있음)` : '업비트에 이 코인이 없어 봇 기록을 비웠습니다(직접 파셨을 수 있음)', { price });
+    const msg = '업비트 잔고가 봇 기록과 달라 멈췄어요 — 확인 뒤 다시 시작하세요';
+    this.log('warn', held > 0 ? `업비트에 이 코인이 ${held}개만 있어 봇 기록을 맞췄어요(직접 파셨을 수 있음)` : '업비트에 이 코인이 없어 봇 기록을 비웠어요(직접 파셨을 수 있음)', { price });
     if (this.state.running) this.stop(msg, 'error');
     this.saveNow();
     return msg;
@@ -742,7 +742,7 @@ export class BotEngine extends EventTarget {
     this.limits.recordPnl(pnl, soldCost);
     this.saveNow();
     if (part || kind === 'manual') return;
-    this.notice(kind, 'info', kind === 'stop' ? `손절 — 산 가격에서 ${STOP_PCT}% 내려와 모두 팔았습니다. 오늘은 다시 사지 않습니다` : '9시 매도 — 모두 팔았습니다', { trade, pnl: sum.pnl, pnlPct: sum.pnl / sum.cost, dryRun: !!fill.dryRun });
+    this.notice(kind, 'info', kind === 'stop' ? `손절 — 산 가격에서 ${STOP_PCT}% 내려와 모두 팔았어요. 오늘은 다시 사지 않아요` : '9시 매도 — 모두 팔았어요', { trade, pnl: sum.pnl, pnlPct: sum.pnl / sum.cost, dryRun: !!fill.dryRun });
   }
 
   /**
@@ -750,8 +750,8 @@ export class BotEngine extends EventTarget {
    * @returns {Promise<{ok:boolean, error?:string}>}
    */
   async sellPosition() {
-    if (!this.state.position) return { ok: false, error: '보유분이 없습니다' };
-    if (this.busy) return { ok: false, error: '주문을 처리하는 중입니다. 잠시 뒤 다시 누르세요' };
+    if (!this.state.position) return { ok: false, error: '보유분이 없어요' };
+    if (this.busy) return { ok: false, error: '주문을 처리하는 중이에요. 잠시 뒤 다시 누르세요' };
     this.busy = true;
     try {
       return await this.orderLock(() => this.doSell('manual'));

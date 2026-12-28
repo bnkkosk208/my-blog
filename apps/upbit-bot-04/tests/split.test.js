@@ -213,7 +213,7 @@ test('실거래 시작: 1회 최대가 살 수 있는 최소보다 작으면 시
   try {
     await t.call('POST', '/api/engine/import', { mode: 'live', settings2: defaultSettings2() });
     const r = await t.call('POST', '/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작' });
-    assert.match(r.body.results[0].error, /1회 최대 주문금액 5,500원이 너무 작습니다/);
+    assert.match(r.body.results[0].error, /1회 최대 주문금액 5,500원이 너무 작아요/);
     assert.equal(t.server.engine.runningLive, false);
   } finally {
     await t.close();

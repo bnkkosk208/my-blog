@@ -65,7 +65,7 @@ export class PaperBroker {
 
   currentPrice(market) {
     const price = this.getPrice(market);
-    if (!(price > 0)) throw new BrokerError('현재가가 없어 주문할 수 없습니다', 'no_price');
+    if (!(price > 0)) throw new BrokerError('현재가가 없어 주문할 수 없어요', 'no_price');
     return price;
   }
 
@@ -90,7 +90,7 @@ export class PaperBroker {
     const cur = coinOf(market);
     const have = a.coins[cur]?.qty || 0;
     const v = floor8(Math.min(qty, have));
-    if (!(v > 0)) throw new BrokerError('매도할 수량이 없습니다', 'insufficient_funds_ask');
+    if (!(v > 0)) throw new BrokerError('매도할 수량이 없어요', 'insufficient_funds_ask');
     const f = simulateSell({ qty: v, price, feeRate: this.feeRate, slippage: this.slippage });
     a.krw = money(a.krw + f.net);
     const left = floor8(have - v);
@@ -109,23 +109,23 @@ const ERROR_TEXT = {
   under_min_total_ask: '최소 주문금액 미달(매도)',
   invalid_query_payload: '요청 서명(query_hash) 오류',
   jwt_verification: 'API 키 인증 실패(JWT 검증 오류)',
-  expired_access_key: 'API 키가 만료되었습니다',
+  expired_access_key: 'API 키가 만료됐어요',
   nonce_used: '중복 요청(nonce 재사용)',
-  no_authorization_i_p: '허용되지 않은 IP입니다. 업비트에 PC 공인 IP를 등록하세요',
-  out_of_scope: 'API 키 권한이 부족합니다',
+  no_authorization_i_p: '허용되지 않은 IP예요. 업비트에 PC 공인 IP를 등록하세요',
+  out_of_scope: 'API 키 권한이 부족해요',
   validation_error: '요청 값 오류',
   local_token: '로컬 토큰 인증 실패',
-  account_changed: '업비트 계정이 바뀌어 이 화면의 주문은 받지 않습니다 — 화면을 새로고침하세요',
-  switching: '업비트 계정을 바꾸는 중이라 주문을 받지 않습니다',
-  locked: '토큰 인증 실패가 반복되어 잠시 잠겼습니다',
-  key_not_configured: '서버에 API 키가 설정되지 않았습니다',
-  market_not_allowed: '서버 허용 마켓이 아닙니다',
+  account_changed: '업비트 계정이 바뀌어 이 화면의 주문은 받지 않아요 — 화면을 새로고침하세요',
+  switching: '업비트 계정을 바꾸는 중이라 주문을 받지 않아요',
+  locked: '토큰 인증 실패가 반복되어 잠시 잠겼어요',
+  key_not_configured: '서버에 API 키가 설정되지 않았어요',
+  market_not_allowed: '서버 허용 마켓이 아니에요',
   over_max_order: '서버 1회 최대 주문금액 초과',
   over_market_budget: '서버의 종목당 총 투자 한도 초과',
   daily_limit: '서버 일일 최대 주문 횟수 초과',
   duplicate_identifier: '중복 주문 요청',
-  upstream_unreachable: '업비트 서버에 연결할 수 없습니다',
-  network: '로컬 서버에 연결할 수 없습니다'
+  upstream_unreachable: '업비트 서버에 연결할 수 없어요',
+  network: '로컬 서버에 연결할 수 없어요'
 };
 
 export function describeError(code, fallback) {
@@ -222,7 +222,7 @@ export class LiveBroker {
   }
 
   async place(body, estimate, { tag } = {}) {
-    if (this.inFlight) throw new BrokerError('이전 주문이 처리 중입니다', 'in_flight');
+    if (this.inFlight) throw new BrokerError('이전 주문이 처리 중이에요', 'in_flight');
     this.inFlight = true;
     try {
       let d;
@@ -231,7 +231,7 @@ export class LiveBroker {
       } catch (e) {
         // 연결 끊김·업비트 응답 없음은 주문이 실제로 나갔는지 알 수 없다 → 확인 실패로 보고 봇을 멈추게 한다
         if (e.code === 'network' || e.code === 'upstream_unreachable' || e.status >= 500) {
-          throw new BrokerError(`주문 전송 결과를 확인할 수 없습니다(${e.message}) — 업비트에서 주문 내역을 직접 확인하세요`, 'unconfirmed');
+          throw new BrokerError(`주문 전송 결과를 확인할 수 없어요(${e.message}) — 업비트에서 주문 내역을 직접 확인하세요`, 'unconfirmed');
         }
         throw e;
       }
@@ -297,7 +297,7 @@ export class LiveBroker {
       const o = d.data || d;
       const fill = this.fillOf(o, uuid, market);
       if (fill) return fill;
-      if (o.state === 'cancel') throw new BrokerError('주문이 체결 없이 취소되었습니다', 'cancelled');
+      if (o.state === 'cancel') throw new BrokerError('주문이 체결 없이 취소됐어요', 'cancelled');
     }
     throw new BrokerError('체결 확인 시간 초과 — 업비트에서 주문 상태를 직접 확인하세요', 'unconfirmed', { uuid });
   }

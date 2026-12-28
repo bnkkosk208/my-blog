@@ -52,7 +52,8 @@
     "./ui/remote.js": "./ui/remote.js?v=0.1.0",
     "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.1.0",
     "./ui/slots.js": "./ui/slots.js?v=0.1.0",
-    "./ui/views.js": "./ui/views.js?v=0.1.0"
+    "./ui/views.js": "./ui/views.js?v=0.1.0",
+    "./ui/wake-lock.js": "./ui/wake-lock.js?v=0.1.0"
   }
 }
   </script>
@@ -60,6 +61,7 @@
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
+  <div id="paper-banner" class="live-banner paper">모의투자 · 이 화면이 켜져 있을 때만 사고팔아요</div>
 
   <header class="top">
     <div class="top-row">
@@ -67,7 +69,7 @@
       <div class="top-actions">
         <div class="mode-switch" role="radiogroup" aria-label="거래 모드">
           <button type="button" role="radio" aria-checked="true" data-mode="paper" id="mode-paper">모의</button>
-          <button type="button" role="radio" aria-checked="false" data-mode="live" id="mode-live" aria-disabled="true" title="실거래는 PC에서 로컬 서버를 실행한 뒤 사용할 수 있습니다(설명 보기)">실거래</button>
+          <button type="button" role="radio" aria-checked="false" data-mode="live" id="mode-live" aria-disabled="true" title="실거래는 PC에서 로컬 서버를 실행한 뒤 사용할 수 있어요(설명 보기)">실거래</button>
         </div>
         <button type="button" class="icon-btn" id="theme-btn" aria-label="밝은/어두운 테마 전환">◐</button>
       </div>
@@ -77,6 +79,7 @@
       <span class="chip" id="mode-chip" hidden>모의투자 중</span>
       <span class="chip warn" id="storage-chip" hidden>저장 안 됨</span>
     </p>
+    <p class="small muted wake-note" id="wake-note" role="status"></p>
   </header>
 
   <div id="guard-banner" class="banner" role="alert" hidden>
@@ -88,7 +91,7 @@
   </div>
 
   <div id="restore-banner" class="banner" hidden>
-    <span><span id="restore-why"></span>이전에 실행 중이던 종목을 <strong>정지 상태로</strong> 복원했습니다: <span id="restore-list"></span><span id="restore-tip" class="small"></span></span>
+    <span><span id="restore-why"></span>이전에 실행 중이던 종목을 <strong>정지 상태로</strong> 복원했어요: <span id="restore-list"></span><span id="restore-tip" class="small"></span></span>
     <span class="banner-actions">
       <button type="button" class="btn small primary" id="resume-btn">재개</button>
       <button type="button" class="btn small" id="restore-dismiss">닫기</button>
@@ -137,7 +140,7 @@
         <div class="bot-buttons" id="refresh-balance-row">
           <button type="button" class="btn small" id="refresh-balance-btn" hidden>잔고 새로고침</button>
         </div>
-        <p class="muted small hint"><span id="run-hint">탭을 닫으면 멈춰요(다른 탭으로 가도 계속)</span> · "모두 정지"는 매도하지 않아요</p>
+        <p class="muted small hint"><span id="run-hint">탭을 닫거나 휴대폰 화면이 꺼지면 멈춰요</span> · "모두 정지"는 매도하지 않아요</p>
         <details class="bg-help" id="bg-help">
           <summary>백그라운드 실행 설명</summary>
           <p class="small muted">브라우저는 오래 안 본 탭을 정리하거나 멈출 수 있어요. 막으려면 크롬·엣지 설정 &gt; 성능 &gt; <strong>"항상 활성 상태로 유지할 사이트"</strong>에 이 주소를 넣거나 탭을 고정하세요. PC가 절전에 들어가면 봇도 멈춰요.</p>
@@ -168,7 +171,7 @@
       <div role="tabpanel" id="panel-log" aria-labelledby="tab-log" hidden>
         <h3 class="sub-title recent-title">최근 매매 · <span id="recent-name">-</span></h3>
         <ul class="recent-trades" id="recent-trades" aria-label="선택 종목 최근 매매 3건"></ul>
-        <p class="muted small" id="recent-empty">이 종목의 매매 기록이 없습니다.</p>
+        <p class="muted small" id="recent-empty">이 종목의 매매 기록이 없어요.</p>
         <div class="log-tools">
           <div class="seg" id="log-filters" role="group" aria-label="로그 필터">
             <button type="button" data-filter="all" aria-pressed="true">전체</button>
@@ -180,7 +183,7 @@
           <select class="input log-slot" id="log-slot"><option value="all">전체 종목</option></select>
           <button type="button" class="btn small" id="csv-btn">CSV 내보내기</button>
         </div>
-        <p class="muted small" id="log-empty">로그가 없습니다.</p>
+        <p class="muted small" id="log-empty">로그가 없어요.</p>
         <ol class="log-list" id="log-body" aria-label="봇 로그(최신순)"></ol>
       </div>
 
@@ -314,15 +317,10 @@
             </label>
           </div>
           <div class="toggle-row">
-            <label for="max-loss-pct">전체 손실 한도</label>
-            <input class="input num-input short" id="max-loss-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="20" aria-describedby="max-loss-note"><span class="unit">% 손실 시 새 매수 멈춤</span>
-          </div>
-          <p class="muted small" id="max-loss-note">켠 종목이 처음 받은 몫(총자산의 반씩)을 더한 금액에서 이만큼 잃으면(판 손익 + 지금 손익) 새 매수만 멈추고 알려요. 산 것을 파는 일은 계속해요. 화면 위에서 직접 해제하면 다시 사요.</p>
-          <div class="toggle-row">
             <label class="check"><input type="checkbox" id="dl-on"> 하루 손실 한도</label>
             <input class="input num-input short" id="dl-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="5" aria-label="하루 손실 한도(%)"><span class="unit">% 손실 시 신규 매수 중단</span>
           </div>
-          <p class="muted small">하루 횟수나 하루 손실 한도에 닿으면 그날은 새로 사지 않고, 파는 것은 계속해요. 밤 12시에 저절로 풀려요. 종목마다 살 돈은 총자산의 반이에요.</p>
+          <p class="muted small">하루 횟수나 하루 손실 한도에 닿으면 그날은 새로 사지 않고, 파는 것은 계속해요. 밤 12시에 저절로 풀려요. 종목마다 살 돈은 총자산의 반이에요. 전체 손실 한도는 종목 카드의 [⚙ 설정]에 있어요.</p>
           <p class="muted small" id="server-daily-note"></p>
           <p class="error small" id="account-error" role="alert"></p>
         </fieldset>
@@ -336,7 +334,7 @@
         <details class="set-sec" id="sec-server">
         <summary>로컬 서버 연결 (실거래)</summary>
         <p class="small"><a class="link-btn" href="./quickstart.html" target="_blank" rel="noopener">실거래 빠른 시작</a></p>
-        <p class="small">실거래는 각자 자기 PC에 <code>apps/upbit-bot-04</code> 폴더를 내려받아 <code>server</code>를 실행하고, <code>http://127.0.0.1:8787/</code>로 이 앱을 열었을 때만 쓸 수 있습니다. 본인 API 키는 본인 PC의 <code>server/.env</code>에만 넣습니다. 설치 방법은 server 폴더의 README를 보세요.</p>
+        <p class="small">실거래는 각자 자기 PC에 <code>apps/upbit-bot-04</code> 폴더를 내려받아 <code>server</code>를 실행하고, <code>http://127.0.0.1:8787/</code>로 이 앱을 열었을 때만 쓸 수 있어요. 본인 API 키는 본인 PC의 <code>server/.env</code>에만 넣어요. 설치 방법은 server 폴더의 README를 보세요.</p>
         <label class="field pc-only">
           <span class="field-label">서버 주소 (비우면 현재 주소)</span>
           <input class="input" id="server-base" placeholder="http://127.0.0.1:8787" autocomplete="off">
@@ -402,15 +400,15 @@
             <p class="small notify-msg" id="notify-msg" role="status"></p>
             <p class="small muted notify-recent" id="notify-recent"></p>
           </div>
-          <p class="small muted">ⓘ 카카오톡 "나와의 채팅"으로 옵니다. 카카오 정책상 소리·푸시 알림은 울리지 않아요. 매도가 잘 됐는지 하루 한 번은 앱을 보세요.</p>
-          <p class="small muted">ⓘ 알림 내용(종목·가격·수량·금액·손익)이 카카오 서버를 거쳐 내 카톡에 저장됩니다. 설정 방법은 server 폴더 README의 ⑪을 보세요.</p>
+          <p class="small muted">ⓘ 카카오톡 "나와의 채팅"으로 와요. 카카오 정책상 소리·푸시 알림은 울리지 않아요. 매도가 잘 됐는지 하루 한 번은 앱을 보세요.</p>
+          <p class="small muted">ⓘ 알림 내용(종목·가격·수량·금액·손익)이 카카오 서버를 거쳐 내 카톡에 저장돼요. 설정 방법은 server 폴더 README의 ⑪을 보세요.</p>
         </div>
         </details>
 
         <details class="set-sec" id="sec-data">
         <summary>데이터</summary>
         <p class="small muted">앱 버전 <span id="app-version-2"></span></p>
-        <p class="small muted">설정·모의 계좌·로그·봇 상태는 <strong>이 브라우저에만 저장됨</strong>(서버에서 실행으로 옮기면 내 PC의 <code>server/data</code>에 저장) — 외부 서버나 다른 사람에게 전송되지 않으며(카톡 알림을 켜면 체결 내용만 내 PC의 로컬 서버를 거쳐 카카오로 전송), 다른 브라우저·기기와 공유되지 않습니다. API 키는 브라우저에 저장하지 않습니다.</p>
+        <p class="small muted">설정·모의 계좌·로그·봇 상태는 <strong>이 브라우저에만 저장됨</strong>(서버에서 실행으로 옮기면 내 PC의 <code>server/data</code>에 저장) — 외부 서버나 다른 사람에게 전송되지 않으며(카톡 알림을 켜면 체결 내용만 내 PC의 로컬 서버를 거쳐 카카오로 전송), 다른 브라우저·기기와 공유되지 않아요. API 키는 브라우저에 저장하지 않아요.</p>
         <div class="bot-buttons">
           <button type="button" class="btn" id="reset-settings-btn">설정 초기화</button>
           <button type="button" class="btn danger" id="clear-data-btn">저장 데이터 전체 삭제</button>
@@ -439,12 +437,12 @@
     <a class="link-btn wide-only" href="./quickstart.html" target="_blank" rel="noopener">실거래 빠른 시작</a>
     <span class="version wide-only" id="app-version"></span>
   </footer>
-  <p class="file-hint small muted" id="file-hint" hidden>이 페이지는 <code>file://</code>로는 동작하지 않습니다. 로컬에서는 <code>python -m http.server</code> 또는 <code>node server/server.js</code>로 여세요.</p>
+  <p class="file-hint small muted" id="file-hint" hidden>이 페이지는 <code>file://</code>로는 동작하지 않아요. 로컬에서는 <code>python -m http.server</code> 또는 <code>node server/server.js</code>로 여세요.</p>
   <script>
     // 모듈 스크립트는 file://에서 실행되지 않으므로 일반 스크립트로 안내를 띄운다
     if (location.protocol === 'file:') document.getElementById('file-hint').hidden = false;
   </script>
-  <noscript><p class="file-hint">이 앱은 JavaScript가 필요합니다. 로컬에서는 <code>python -m http.server</code> 또는 <code>node server/server.js</code>로 여세요.</p></noscript>
+  <noscript><p class="file-hint">이 앱은 JavaScript가 필요해요. 로컬에서는 <code>python -m http.server</code> 또는 <code>node server/server.js</code>로 여세요.</p></noscript>
 
   <!-- v2.6 종목 설정 창(v2.7: 시트 손잡이·키보드 대응): 카드의 ⚙ 설정으로 연다(넓은 화면은 가운데 창, 479px 이하는 아래에서 올라온 시트). 입력하면 바로 저장 -->
   <dialog id="slot-dialog" class="dialog slot-dialog" aria-labelledby="slot-dialog-title">
@@ -467,27 +465,33 @@
         <p class="muted small" id="acct-diff"></p>
       </div>
       <p class="notice small" id="slot-server-note"></p>
-      <p class="notice small" id="slot-lock-note" role="status"></p>
+      <h3 class="sub-title rule-title">매매 규칙 <span class="muted small">(바꿀 수 없어요)</span></h3>
+      <dl class="rule-list" data-rules></dl>
+      <p class="no-stop small" id="no-stop-note"><strong>수익 보장 없음.</strong> 손해여도 모두 팔아요. 과거 시험에서는 열 번 중 네 번쯤 졌어요. 정지 중이거나 봇이 꺼져 있으면 팔지 않아요.</p>
+      <p class="notice small" id="param-warn"></p>
       <fieldset id="bot-config" class="fieldset">
-        <legend class="sr-only">선택 종목 설정</legend>
-        <p class="muted small" id="strategy-desc">비트코인·이더리움이 어제 움직임만큼 오르면 사고, 다음 날 오전 9시에 모두 팔아요. 산 가격에서 5% 내려오면 바로 손절해요.</p>
-        <p class="no-stop small" id="no-stop-note"><strong>수익 보장 없음.</strong> 손해여도 모두 팔아요. 과거 시험에서는 열 번 중 네 번쯤 졌어요. 정지 중이거나 봇이 꺼져 있으면 팔지 않아요.</p>
-        <p class="notice small" id="param-warn"></p>
-        <details class="slot-safety" id="slot-safety">
-          <summary>1회 최대 주문금액</summary>
-          <div class="grid2">
-            <label class="field">
-              <span class="field-label">모의(원, 0=제한 없음)</span>
-              <input class="input" id="max-order-paper" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="0">
-            </label>
-            <label class="field">
-              <span class="field-label">실거래(원)</span>
-              <input class="input" id="max-order-live" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="500000">
-            </label>
-          </div>
-        </details>
+        <legend class="sub-title">1회 최대 금액 <span class="muted small">(이 종목)</span></legend>
+        <p class="notice small" id="slot-lock-note" role="status"></p>
+        <div class="grid2">
+          <label class="field">
+            <span class="field-label">모의투자(원, 0은 제한 없음)</span>
+            <input class="input" id="max-order-paper" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="0">
+          </label>
+          <label class="field">
+            <span class="field-label">실거래(원)</span>
+            <input class="input" id="max-order-live" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="500000">
+          </label>
+        </div>
         <p class="notice small" id="live-max-warning"></p>
         <p class="error small" id="safety-error" role="alert"></p>
+      </fieldset>
+      <fieldset id="loss-config" class="fieldset">
+        <legend class="sub-title">전체 손실 한도 <span class="muted small">(두 종목 합산)</span></legend>
+        <div class="toggle-row">
+          <input class="input num-input short" id="max-loss-pct" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="20" aria-label="전체 손실 한도(%)" aria-describedby="max-loss-note"><span class="unit">% 잃으면 새로 사지 않아요</span>
+        </div>
+        <p class="muted small" id="max-loss-note">켠 종목이 처음 받은 몫을 더한 금액에서 이만큼 잃으면(판 손익 + 지금 손익) 새 매수만 멈추고 알려요. 산 것을 파는 일은 계속해요. 화면 위에서 직접 해제하면 다시 사요.</p>
+        <p class="error small" id="loss-error" role="alert"></p>
       </fieldset>
     </div>
     <div class="slot-dialog-actions">

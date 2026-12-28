@@ -97,7 +97,7 @@ export function createNotifier({
 
   async function call(method, path, body) {
     const base = getBase();
-    if (base == null) return { ok: false, code: 'no_server', message: '로컬 서버에서만 쓸 수 있습니다', retryable: false };
+    if (base == null) return { ok: false, code: 'no_server', message: '로컬 서버에서만 쓸 수 있어요', retryable: false };
     let res;
     try {
       res = await fetchImpl(`${base}${path}`, {
@@ -109,7 +109,7 @@ export function createNotifier({
         signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : undefined
       });
     } catch (e) {
-      return { ok: false, code: 'network', message: '로컬 서버에 연결할 수 없습니다', retryable: true };
+      return { ok: false, code: 'network', message: '로컬 서버에 연결할 수 없어요', retryable: true };
     }
     let d = null;
     try { d = await res.json(); } catch (e) { d = null; }

@@ -12,7 +12,7 @@ import { createCandleCache } from '../lib/candle-cache.js';
 import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
 import { createPriceBook } from '../lib/price-book.js';
-import { SETTINGS_KEY, START_MARKETS, botKey, normalizeSettings2, validateSlot, validateAccount, freshAccountState, startLimitError, marketAllowed } from '../lib/slots.js';
+import { SETTINGS_KEY, START_MARKETS, MARKET_NAMES, botKey, normalizeSettings2, validateSlot, validateAccount, freshAccountState, startLimitError, marketAllowed } from '../lib/slots.js';
 import { kstStamp, clampText, formatDailyText, dailyWindow } from '../lib/notify-format.js';
 import { kstDateKey } from '../lib/candles.js';
 import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
@@ -150,7 +150,7 @@ export function createEngineHost({
   let quotes = createPriceBook({ now });
   let tickers = {};
   let feedState = { status: '', reason: '' };
-  let korean = {};
+  const korean = { ...MARKET_NAMES };
   let marketsAt = 0;
   let liveBalance = null;
   let liveBalanceAt = 0;

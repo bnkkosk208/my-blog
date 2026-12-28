@@ -437,12 +437,12 @@ export class BotManager extends EventTarget {
   async start(id) {
     const slot = this.slotOf(id);
     const e = this.engines.get(id);
-    if (!slot || !e) throw new Error('슬롯이 없습니다');
+    if (!slot || !e) throw new Error('종목이 없어요');
     if (e.running) return;
     e.configure(slotConfig(slot));
     const halt = this.limits.halted;
     e.state.exitOnly = !!halt;
-    if (halt) e.log('warn', `오늘은 하루 한도로 새 매수를 하지 않습니다(${halt.reason}) — 밤 12시에 풀립니다`);
+    if (halt) e.log('warn', `오늘은 하루 한도로 새 매수를 하지 않아요(${halt.reason}) — 밤 12시에 풀려요`);
     try {
       await e.start();
       this.joinGuard(id);
@@ -487,7 +487,7 @@ export class BotManager extends EventTarget {
         e.setStatus();
       }
     }
-    this.log('warn', '모두 정지 — 전 슬롯을 멈췄습니다(보유분은 그대로)');
+    this.log('warn', '모두 정지 — 모든 종목을 멈췄어요(보유분은 그대로)');
     if (this.broker.kind === 'live') {
       for (const s of this.slots) {
         try {
@@ -503,7 +503,7 @@ export class BotManager extends EventTarget {
 
   /** 전 종목 청산: 전 슬롯 정지 후 보유 슬롯마다 시장가 매도, 순차. 결과 요약 */
   async liquidateAll() {
-    this.stopAll('전 종목 청산 — 슬롯 정지');
+    this.stopAll('전 종목 청산 — 종목 정지');
     const results = [];
     for (const s of this.slots) {
       const e = this.engines.get(s.id);
@@ -520,7 +520,7 @@ export class BotManager extends EventTarget {
   /** 하루 한도 도달: 오늘은 새 매수만 쉰다. 매도는 계속하고 밤 12시(KST)에 저절로 풀린다 */
   haltBuys(reason) {
     if (this.limits.halt(reason)) {
-      this.log('warn', `계좌 일일 한도 도달 — 오늘은 새 매수를 하지 않습니다(${reason})`);
+      this.log('warn', `계좌 일일 한도 도달 — 오늘은 새 매수를 하지 않아요(${reason})`);
       this.emit('halt', { reason });
     }
     this.syncExitOnly();
@@ -532,7 +532,7 @@ export class BotManager extends EventTarget {
     for (const e of this.engines.values()) {
       if (!e.running || !!e.state.exitOnly === halted) continue;
       e.state.exitOnly = halted;
-      if (!halted) e.log('info', '날짜가 바뀌어 새 매수를 다시 합니다');
+      if (!halted) e.log('info', '날짜가 바뀌어 새 매수를 다시 해요');
       e.setStatus();
     }
   }
@@ -597,11 +597,11 @@ export class BotManager extends EventTarget {
     if (!this.guard.tripped) return false;
     const { unrealized, priced } = this.lossView();
     if (!priced) {
-      this.log('warn', '보유 종목의 시세를 아직 받지 못해 손실 한도를 풀지 않았습니다. 잠시 뒤 다시 누르세요');
+      this.log('warn', '보유 종목의 시세를 아직 받지 못해 손실 한도를 풀지 않았어요. 잠시 뒤 다시 누르세요');
       return false;
     }
     Object.assign(this.guard, { realized: 0, base: unrealized, tripped: null, joined: [], basis: {} });
-    this.log('warn', '손실 한도를 해제했습니다 — 새 매수를 다시 하고, 손실은 지금부터 0에서 다시 셉니다');
+    this.log('warn', '손실 한도를 해제했어요 — 새 매수를 다시 하고, 손실은 지금부터 0에서 다시 계산해요');
     this.flush();
     return true;
   }
@@ -616,7 +616,7 @@ export class BotManager extends EventTarget {
     if (this.guard.tripped || !this.runningCount || !v.known || !(v.limit > 0) || v.pnl > -v.limit) return;
     const reason = `전체 손실 한도 −${v.pct}%(${Math.round(v.pnl).toLocaleString('ko-KR')}원)`;
     this.guard.tripped = { at: this.now(), reason };
-    this.log('warn', `${reason} 도달 — 새 매수를 멈췄습니다. 매도는 계속합니다. 다시 사려면 직접 해제하세요`);
+    this.log('warn', `${reason} 도달 — 새 매수를 멈췄어요. 매도는 계속해요. 다시 사려면 직접 해제하세요`);
     this.flush();
     try {
       this.commitFn(); // 바로 꺼져도 한도에 닿았다는 기록이 남게
@@ -628,7 +628,7 @@ export class BotManager extends EventTarget {
 
   onDataError(id, err) {
     if (err && err.status === 418) {
-      this.stopAll('업비트가 요청을 일시 차단해(418) 전 슬롯을 정지했습니다', 'error');
+      this.stopAll('업비트가 요청을 일시 차단해(418) 모든 종목을 정지했어요', 'error');
     }
     this.emit('dataerror', { slotId: id, error: err });
   }
@@ -650,10 +650,10 @@ export class BotManager extends EventTarget {
     const { skewed } = this.quotes;
     if (skewed === this.clockTold || (skewed && !this.runningCount)) return;
     this.clockTold = skewed;
-    if (!skewed) this.log('info', '기기 시계가 다시 맞습니다');
+    if (!skewed) this.log('info', '기기 시계가 다시 맞아요');
     else {
       const min = Math.round(this.quotes.offset() / 60000);
-      this.log('warn', `기기 시계가 업비트보다 ${Math.abs(min)}분쯤 ${min > 0 ? '느립니다' : '빠릅니다'} — 새 매수를 멈췄습니다(파는 것은 업비트 시각으로 계속). 시계를 맞춰 주세요`, { notice: 'clock' });
+      this.log('warn', `기기 시계가 업비트보다 ${Math.abs(min)}분쯤 ${min > 0 ? '느려요' : '빨라요'} — 새 매수를 멈췄어요(파는 것은 업비트 시각으로 계속). 시계를 맞춰 주세요`, { notice: 'clock' });
     }
   }
 

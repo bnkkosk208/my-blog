@@ -7,6 +7,8 @@ export const SETTINGS_KEY = 'settings2';
 export const botKey = (mode) => `bot2:${mode}`;
 /** 이 봇이 사고파는 종목. 더하거나 바꿀 수 없고, 총자산을 이 수로 똑같이 나눈다 */
 export const START_MARKETS = ['KRW-BTC', 'KRW-ETH'];
+/** 업비트의 종목 목록을 받기 전에 쓰는 이름 */
+export const MARKET_NAMES = { 'KRW-BTC': '비트코인', 'KRW-ETH': '이더리움' };
 /**
  * 하루 주문 횟수(매수·매도 합계). 횟수는 밤 12시에, 봇의 하루는 오전 9시에 바뀌어
  * 달력 하루에 종목당 매수 2번·매도 2번, 두 종목이면 8번까지 나올 수 있다. 일부만 팔린 때의 여유로 12번을 둔다
@@ -80,7 +82,7 @@ export function startLimitError(slot, { held = false, ...caps }) {
   const { maxOrderKrw: max } = slotCaps(slot, caps);
   if (held || !(max > 0 && max < MIN_BUDGET_KRW)) return '';
   const w = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
-  return `1회 최대 주문금액 ${w(max)}이 너무 작습니다. ${w(MIN_BUDGET_KRW)} 이상이어야 합니다`;
+  return `1회 최대 주문금액 ${w(max)}이 너무 작아요. ${w(MIN_BUDGET_KRW)} 이상이어야 해요`;
 }
 
 /** 계좌 설정 검증(하루 횟수·손실 한도·슬리피지) */

@@ -29,17 +29,21 @@ test('cards-1 봇 탭 없음, 탭 순서 로그·설정, 패널은 처음엔 접
   assert.match(html, /<div role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden>/);
 });
 
-test('cards-2 종목 설정 창 안에 폼·상태·버튼이 있고 1회 최대 금액은 접는 칸 하나에만', () => {
+test('cards-2 종목 설정 창에는 규칙 설명·1회 최대·전체 손실 한도만 있고 접히지 않는다', () => {
   const start = html.indexOf('<dialog id="slot-dialog"');
   assert.ok(start > 0, '#slot-dialog 없음');
   const dlg = html.slice(start, html.indexOf('</dialog>', start));
   assert.match(dlg, /aria-labelledby="slot-dialog-title"/);
-  for (const id of ['slot-dialog-title', 'slot-edit-name', 'bot-config', 'start-btn', 'stop-btn', 'slot-dialog-close', 'bot-status', 'acct-diff', 'slot-server-note', 'slot-safety', 'live-max-warning']) {
+  for (const id of ['slot-dialog-title', 'slot-edit-name', 'bot-config', 'start-btn', 'stop-btn', 'slot-dialog-close', 'bot-status', 'acct-diff', 'slot-server-note', 'max-order-paper', 'max-loss-pct', 'loss-error', 'live-max-warning']) {
     assert.ok(dlg.includes(`id="${id}"`), `창 안에 ${id} 없음`);
   }
   for (const id of ['remove-slot-btn', 'market-search', 'bot-rsi', 'add-slot-btn', 'buy-dialog', 'copy-from']) assert.ok(!html.includes(`id="${id}"`), `없앤 ${id} 남음`);
-  assert.equal((dlg.match(/<details/g) || []).length, 1);
-  assert.match(dlg, /<details class="slot-safety" id="slot-safety">/, '보이는 접는 칸(처음엔 닫힘)');
+  assert.ok(!dlg.includes('<details'));
+  assert.deepEqual([...dlg.matchAll(/<input[^>]*id="([^"]+)"/g)].map((m) => m[1]), ['max-order-paper', 'max-order-live', 'max-loss-pct'], '바꿀 수 있는 값');
+  assert.equal(html.split('id="max-loss-pct"').length, 2, '전체 손실 한도는 한 곳에만');
+  assert.ok(dlg.includes('data-rules'));
+  // 실행 중에도 파는 규칙을 막지 않는 손실 한도는 바꿀 수 있다: 종목 설정 묶음 밖
+  assert.ok(dlg.indexOf('id="max-loss-pct"') > dlg.indexOf('</fieldset>'));
 });
 
 test('cards-4 acctDiffView: 모의·같은 수량은 없음, 다르면 배지와 문장', () => {
@@ -51,7 +55,7 @@ test('cards-4 acctDiffView: 모의·같은 수량은 없음, 다르면 배지와
   assert.equal(v.badge.text, '계좌≠봇');
   assert.equal(v.badge.cls, 'warn');
   assert.match(v.badge.aria, /계좌 보유와 봇 보유가 다름/);
-  assert.equal(v.text, '계좌 보유(전체) 0.0012 BTC · 봇 보유 0.0007 BTC — 봇은 자기가 산 수량만 매도합니다');
+  assert.equal(v.text, '계좌 보유(전체) 0.0012 BTC · 봇 보유 0.0007 BTC — 봇은 자기가 산 수량만 매도해요');
 });
 
 test('cards-5 설정 문구: 없앤 봇 탭과 매매설정을 가리키지 않는다', () => {
@@ -167,7 +171,7 @@ test('leftText: 분은 올림, 0분 아래로 내려가지 않는다', () => {
 test('설정 창: 수익 보장 없음과 손해여도 모두 판다는 안내가 접히지 않은 채 보인다', () => {
   const dlg = html.slice(html.indexOf('<dialog id="slot-dialog"'));
   const at = dlg.indexOf('id="no-stop-note"');
-  assert.ok(at > 0 && at < dlg.indexOf('<details'));
+  assert.ok(at > 0 && at < dlg.indexOf('<fieldset'));
   const text = dlg.slice(at, dlg.indexOf('</p>', at));
   assert.match(text, /수익 보장 없음/);
   assert.match(text, /손해여도 모두 팔아요/);
