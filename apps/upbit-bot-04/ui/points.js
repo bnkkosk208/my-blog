@@ -1,0 +1,83 @@
+// 종목 카드의 글자. 판단은 하지 않고 strategies.js dayView가 준 값만 보여 준다. DOM·전역 상태·네트워크 없음
+import { dayOf, dayView, poorMsg, sellName } from '../lib/strategies.js';
+import { fmtKrw, fmtPct, fmtPrice, fmtSignedKrw, fmtSignedPct, trendClass } from './views.js';
+
+const signed = (krw, pct) => `${fmtSignedKrw(Math.round(krw)).replace('-', '−')} (${fmtSignedPct(pct)})`;
+
+/** '7시간 20분' */
+export function leftText(ms) {
+  const min = Math.max(0, Math.ceil(ms / 60000));
+  const h = Math.floor(min / 60);
+  return [h ? `${h}시간` : '', min % 60 || !h ? `${min % 60}분` : ''].filter(Boolean).join(' ');
+}
+
+/** 새로 사지 않는 까닭(그날의 상태와 상관없는 것). 없으면 '' */
+function blockText({ halted, state, stale, skewed }) {
+  if (state.buyBlock) return `${state.buyBlock} · 확인한 뒤 정지했다 다시 시작하세요`;
+  if (halted) return '전체 손실 한도에 닿았어요 · 파는 것은 계속해요';
+  if (state.exitOnly) return '하루 한도에 닿았어요 · 밤 12시에 풀려요';
+  if (skewed) return '기기 시계가 업비트와 달라요 · 시계를 맞춰 주세요';
+  return stale ? '시세가 끊겼어요 · 다시 연결되면 확인해요' : '';
+}
+
+function heldText({ state, view, running, stale, now }) {
+  if (!running) return { big: '정지 중 · 팔지 않아요', small: [view.selling ? '시작하면 바로 팔아요' : `산 가격 ${fmtPrice(state.position.avgPrice)}원 · 시작하면 다시 지켜봐요`] };
+  if (view.selling) return { big: `${view.selling === 'manual' ? '매도' : sellName(view.selling)} 중`, small: [state.position.failTold ? '팔지 못했어요 · 다시 시도해요' : stale ? '시세가 끊겼어요 · 다시 연결되면 팔아요' : '모두 파는 중이에요'] };
+  return {
+    big: view.pnl == null ? '보유 중' : signed(view.pnl, view.pnlPct),
+    cls: view.pnl == null ? '' : trendClass(view.pnl),
+    small: [
+      `산 가격 ${fmtPrice(state.position.avgPrice)}원`,
+      `손절가 ${fmtPrice(view.stopLine)}원${view.stopGap == null ? '' : `(지금보다 ${fmtSignedPct(view.stopGap)})`}`,
+      `9시 매도까지 ${leftText(view.sellAt - now)}`,
+      ...(stale ? ['시세가 끊겼어요 · 다시 연결될 때까지 팔지 못해요'] : [])
+    ]
+  };
+}
+
+const NEXT = '다음 오전 9시부터 다시 봐요';
+
+function emptyText({ state, view, plan, running, ...rest }) {
+  const { last } = state;
+  if (!running) return { big: '정지 중', small: ['시작하면 오늘 살 수 있는 날인지 확인해요'] };
+  if (view.status === 'done') {
+    // 9시 매도는 어제 산 것을 판 것이라 오늘의 결과가 아니다
+    if (last && last.kind !== 'day' && last.day === view.day) return { big: `오늘 끝 · ${sellName(last.kind)} ${signed(last.pnl, last.pnlPct)}`, cls: trendClass(last.pnl), small: [NEXT] };
+    if (view.why === 'poor') return { big: '새로 사지 않아요', small: [plan && !plan.ok ? poorMsg(plan) : poorMsg()] };
+    return { big: '오늘은 안 샀어요', small: [NEXT] };
+  }
+  if (view.status === 'rest') return { big: '오늘은 쉬는 날', small: [`${view.why === 'flat' ? '어제 가격이 움직이지 않았어요' : '어제 종가가 20일 평균보다 높지 않아요'} · 내일 오전 9시에 다시 봐요`] };
+  if (view.status === 'passed') return { big: '오늘은 사지 않아요', small: [`${view.why === 'over' ? '확인했을 때 이미 목표가를 넘었어요' : '목표가에 닿았을 때 살 수 없는 상태였어요'} · 늦게 따라 사지 않아요`] };
+  const block = blockText({ state, ...rest });
+  if (block) return { big: '새로 사지 않아요', small: [block] };
+  if (view.status === 'checking') return { big: '오늘 목표가를 확인하는 중', small: ['확인될 때까지 사지 않아요'] };
+  const gap = view.targetGap == null ? '' : ` (${fmtPct(Math.max(0, view.targetGap), 1).replace('+', '')} 남음)`;
+  const buy = !plan ? '' : plan.ok ? ` · 닿으면 약 ${fmtKrw(plan.order)}어치 사요` : ` · ${poorMsg(plan)}`;
+  return { big: `목표가 ${fmtPrice(view.target)}원${gap}`, small: [`오늘 살 수 있는 날${buy}`] };
+}
+
+/**
+ * 종목 카드의 글자(순수 함수)
+ * @param {{state:object, now:number, price?:number, plan?:object|null, running:boolean, feeRate?:number, halted?:boolean, stale?:boolean, skewed?:boolean}} o
+ *   state: 엔진 상태, plan: BotManager.planView 결과, halted: 전체 손실 한도에 닿음, stale: 새 시세가 없음, skewed: 시계 차이가 큼
+ * @returns {{big:string, cls:string, small:string[], alarm:boolean, error:string, aria:string}} alarm: 팔 때인데 봇이 못 팔고 있음(정지 중이거나 매도 실패)
+ */
+export function cardView({ state, now, price = 0, plan = null, running, feeRate, halted = false, stale = false, skewed = false }) {
+  const { position } = state;
+  const view = dayView({ day: state.day, position, now, price, feeRate });
+  const text = state.pendingOrder && !position?.dryRun
+    ? { big: '주문 결과를 확인하는 중', small: [running ? '확인될 때까지 사고팔지 않아요' : '시작하면 업비트에서 결과를 확인해요'] }
+    : (position ? heldText : emptyText)({ state, view, plan, running, halted, stale, skewed, now });
+  const error = state.error && !running ? `오류 · ${state.error}` : '';
+  return { cls: '', ...text, error, alarm: !!position && !!view.selling && (!running || !!position.failTold), aria: [error, text.big, ...text.small].filter(Boolean).join(', ') };
+}
+
+/** 보기 전용 탭의 카드. 이 탭이 읽은 기록은 옛것이라 '정지 중 · 팔지 않아요'로 잘못 보일 수 있다 */
+export const VIEW_ONLY_CARD = { big: '이 탭은 보기 전용', cls: '', small: ['매매 상태는 먼저 연 탭에서 보세요'], alarm: false, error: '', aria: '이 탭은 보기 전용, 매매 상태는 먼저 연 탭에서 보세요' };
+
+/** 보유 중인 종목을 시작하면 바로 팔리는지(아니면 '') */
+export function startSellWarning({ state, now, price = 0 }) {
+  const { selling } = dayView({ day: state.day, position: state.position, now, price });
+  if (!selling) return '';
+  return `⚠ 시작하면 바로 팔아요 · ${selling === 'day' ? `산 날(${new Date(dayOf(state.position.enteredAt) + 9 * 3600000).toISOString().slice(5, 10).replace('-', '/')})이 지났어요` : '이미 손절가에 닿았어요'}. 손해여도 모두 팔아요.`;
+}
