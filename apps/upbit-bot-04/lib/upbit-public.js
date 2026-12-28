@@ -252,9 +252,11 @@ export function normalizeMarkets(list) {
  * onStatus(status, info) — info.reason: 마지막 실패 이유(사람이 읽는 문장)
  */
 export const WS_WATCHDOG_MS = 75000; // 이 시간 동안 아무 메시지(PING 응답 포함)도 없으면 끊긴 것으로 본다
+/** 연결은 살아 있는데(PING에는 답함) 이만큼 시세가 없는 종목이 있으면 REST로 받아 온다. 30초가 넘으면 팔 수 없다(price-book.js FRESH_MS) */
+export const WS_QUIET_MS = 12000;
 export const OFFLINE_AFTER_FAILS = 3; // 폴링이 연속 이만큼 실패해야 '연결 실패'로 표시
 export const RESUBSCRIBE_DEBOUNCE_MS = 1000;
-export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSocketImpl: WS = globalThis.WebSocket, url = UPBIT_WS, pingMs = WS_PING_MS, pollMs = POLL_MS, watchdogMs = WS_WATCHDOG_MS, resubscribeMs = RESUBSCRIBE_DEBOUNCE_MS, now = () => Date.now() }) {
+export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSocketImpl: WS = globalThis.WebSocket, url = UPBIT_WS, pingMs = WS_PING_MS, pollMs = POLL_MS, watchdogMs = WS_WATCHDOG_MS, resubscribeMs = RESUBSCRIBE_DEBOUNCE_MS, quietMs = WS_QUIET_MS, now = () => Date.now() }) {
   // v2: 코드 여러 개를 연결 1개로 구독한다
   let markets = [];
   let marketSet = new Set();
@@ -269,6 +271,10 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
   let status = '';
   let pollFails = 0;
   let lastMsgAt = 0;
+  let quietTimer = null;
+  let quietBusy = false;
+  let openedAt = 0;
+  const tickAt = new Map(); // 종목 → 웹소켓으로 마지막 시세를 받은 시각
   let reason = '';
 
   const setStatus = (s) => {
@@ -366,12 +372,27 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
   function cleanupSocket() {
     clearInterval(pingTimer);
     pingTimer = null;
+    clearInterval(quietTimer);
+    quietTimer = null;
     if (ws) {
       ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
       try { ws.close(); } catch (e) { /* 무시 */ }
     }
     ws = null;
     subscribedKey = '';
+  }
+
+  /** 연결은 됐는데 시세가 오지 않는 종목이 있는지 본다. 잠깐이면 REST로 메우고, 오래면 다시 연결한다 */
+  async function checkQuiet() {
+    const silent = Math.max(0, ...markets.map((m) => now() - Math.max(openedAt, tickAt.get(m) || 0)));
+    if (silent > watchdogMs) {
+      onDrop('시세가 오지 않음(자동 재연결)', { immediate: true });
+      return;
+    }
+    if (silent <= quietMs || quietBusy) return;
+    quietBusy = true;
+    await pollOnce();
+    quietBusy = false;
   }
 
   function onDrop(why, { immediate = false } = {}) {
@@ -414,7 +435,9 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
     ws.onopen = () => {
       backoff = 1000;
       lastMsgAt = now();
+      openedAt = lastMsgAt;
       stopPolling();
+      quietTimer = setInterval(checkQuiet, quietMs / 2);
       subscribe();
       setStatus('live');
       // 무응답 끊김 방지: PING을 보내고, 응답·시세가 오래 없으면 다시 연결한다(공식 문서 확인 필요: idle timeout)
@@ -435,6 +458,7 @@ export function createPriceFeed({ client, onTicker, onStatus = () => {}, WebSock
       try { msg = JSON.parse(text); } catch (e) { return; }
       if (msg.type === 'ticker' && marketSet.has(msg.code || msg.cd)) {
         setStatus('live');
+        tickAt.set(msg.code || msg.cd, lastMsgAt);
         onTicker(normalizeTicker(msg));
       }
     };

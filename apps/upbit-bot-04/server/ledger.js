@@ -155,7 +155,7 @@ export function createLedger(file, { log = () => {} } = {}) {
     },
     snapshot() {
       const fmt = (b) => Object.fromEntries(Object.entries(b).map(([m, u]) => [m, u < 0 ? '알 수 없음' : fromUnits(u)]));
-      return { live: fmt(data.live), dry: fmt(data.dry), pending: Object.keys(data.pending).length };
+      return { live: fmt(data.live), dry: fmt(data.dry), pending: Object.keys(data.pending).length, pendingMarkets: [...new Set(Object.values(data.pending).map((p) => p.market))] };
     }
   };
 }

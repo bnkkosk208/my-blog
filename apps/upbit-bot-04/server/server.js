@@ -14,7 +14,7 @@ import { SWITCH_PHRASE, PENDING_RECENT_MS, hashAccessKey, newEpoch, dataFiles, c
 import { START_MARKETS, marketAllowed } from '../lib/slots.js';
 import { createRemoteAuth, hashPin, weakPin, PIN_RE, deviceCookie, clearDeviceCookie, cleanDeviceName } from './devices.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 // /health로 다른 봇과 구분한다
 export const APP_ID = 'upbit-bot-04';
 // v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속) · v2.8 remote: 휴대폰·외부에서 접속(Tailscale serve)
@@ -37,6 +37,8 @@ const UPSTREAM_TIMEOUT_MS = 10000;
 const TOKEN_MAX_FAIL = 5;
 const TOKEN_LOCK_MS = 60 * 1000;
 // v2.10 화면 키 입력: 본문 1KB, 10분에 5번(채널별)
+/** 결과를 모르는 주문이 이만큼 지나도 업비트에 없으면 접수되지 않은 것으로 본다 */
+const PENDING_LOST_MS = 25 * 1000;
 const KEYS_MAX_BODY = 1024;
 const KEYS_RATE_MAX = 5;
 const KEYS_RATE_MS = 10 * 60 * 1000;
@@ -56,7 +58,8 @@ const KEY_REASON_MSG = {
   invalid_key: '키가 맞지 않아요. 복사할 때 빠진 글자가 없는지 확인하세요. Access와 Secret이 바뀌어 들어가지 않았는지도 보세요.',
   ip_not_allowed: '업비트에 등록한 허용 IP가 이 서버 주소와 달라요. 업비트 Open API 관리에서 허용 IP를 서버 고정 IP(Lightsail › 네트워킹)로 바꾸세요. PC에서 돌리면 PC의 공인 IP입니다.',
   expired: '만료된 키예요. 업비트에서 새로 발급하세요.',
-  no_permission: '"자산조회" 권한이 없어요. 키를 만들 때 자산조회·주문하기를 체크하세요(출금은 절대 체크하지 마세요).',
+  no_order_read: '"주문조회" 권한이 없어요. 체결을 확인하지 못하면 팔 수 없으니 자산조회·주문조회·주문하기를 체크한 키를 넣으세요.',
+  no_permission: '"자산조회" 권한이 없어요. 키를 만들 때 자산조회·주문조회·주문하기를 체크하세요(출금은 절대 체크하지 마세요).',
   unknown: '업비트가 키를 받아 주지 않았어요. 키·권한·허용 IP를 확인하세요.'
 };
 const CLOCK_HINT = ' 서버 시간이 크게 틀리면 인증이 실패할 수 있어요(서버 시계를 맞추세요).';
@@ -203,7 +206,7 @@ export function loadConfig(env, { processEnv = process.env } = {}) {
     keyConfigured,
     // v2.10 키가 어디서 왔는지: 'env'(실행 환경 — .env를 고쳐도 무시됨) / 'file'(.env) / 'none'
     keySource: keysFromProcessEnv(processEnv) ? 'env' : keyConfigured ? 'file' : 'none',
-    maxOrderKrw: Number(env.MAX_ORDER_KRW) || 70000,
+    maxOrderKrw: Number(env.MAX_ORDER_KRW) || 100000,
     // 종목 하나에 묶일 수 있는 돈(수수료 포함). 화면 설정과 별개로 서버가 막는다
     maxMarketKrw: Number(env.MAX_MARKET_KRW) || 500000,
     dailyMaxOrders: Number(env.DAILY_MAX_ORDERS) || 6,
@@ -312,6 +315,7 @@ export function createApp(config, {
     // 복사본이 아니라 같은 객체 — v2.10 화면에서 키를 바꾸면 keyConfigured를 여기서 함께 고친다
     serverInfo,
     getEpoch: () => account.epoch,
+    getAccountWarning: () => accountWarning(),
     now,
     log,
     tickMs: engineTickMs,
@@ -423,6 +427,8 @@ export function createApp(config, {
         body: { ok: false, status: r.status, code: data?.error?.name || `upbit_${r.status}`, message: data?.error?.message || '업비트 요청 실패' }
       };
     }
+    // 받다가 끊긴 답: 잔고가 비었다거나 주문이 잘 됐다고 읽지 않게 결과를 모르는 것으로 본다
+    if (data == null) return { status: 502, headers, body: { ok: false, status: 502, code: 'upstream_unreachable', message: '업비트의 답을 끝까지 받지 못했습니다' } };
     return { status: 200, headers, body: { ok: true, data } };
   }
 
@@ -511,6 +517,14 @@ export function createApp(config, {
     log('경고: 주문 체결을 아직 확인하지 못했습니다 — 다음 매도 때나 서버를 다시 켤 때 다시 확인합니다');
   }
 
+  // 결과를 모르는 주문을 모두 업비트에 다시 묻는다. 묻는 중이면 겹쳐 묻지 않는다
+  let confirming = null;
+  function confirmPending() {
+    if (!config.keyConfigured) return Promise.resolve([]);
+    confirming ||= Promise.all(ledger.pendingList().map((x) => confirmOrder(x.uuid).catch(() => {}))).finally(() => { confirming = null; });
+    return confirming;
+  }
+
   async function dryEstimateUnits(market, krw) {
     try {
       const r = await fetchImpl(`${UPBIT_API}/v1/ticker?markets=${encodeURIComponent(market)}`, {
@@ -532,7 +546,11 @@ export function createApp(config, {
     const key = intentKey(body.identifier);
     if (book === 'live' && body.side === 'ask' && toUnits(body.volume) > ledger.get(book, market)) {
       // 산 것을 아직 장부에 넣지 못했을 수 있다: 확인 중인 주문을 다시 물어본 뒤 판단한다
-      for (const p of ledger.pendingList().filter((x) => x.market === market)) await lookupPending(p.uuid);
+      for (const p of ledger.pendingList().filter((x) => x.market === market)) {
+        const found = await lookupPending(p.uuid);
+        // 오래 지나도 업비트에 없는 주문은 접수되지 않은 것이다. 미리 뺀 매도 수량을 되돌리지 않으면 끝없이 거부된다
+        if (found === 'missing' && isIntent(p.uuid) && now() - (Number(p.at) || 0) >= PENDING_LOST_MS) settle(p.uuid, { executed_volume: '0' });
+      }
     }
     let units = 0;
     // 매수: 보낼 돈(수수료 포함), 매도: 장부에서 뺀 원가
@@ -637,6 +655,7 @@ export function createApp(config, {
       if (!MARKET_RE.test(market || '')) return fail(res, 400, 'validation_error', 'market 형식 오류', cors);
       out = await upbit('GET', OPEN_ORDERS_PATH, { market });
     } else if (route === 'GET /api/positions') {
+      if (q.get('settle')) confirmPending().catch(() => {});
       return send(res, 200, { ok: true, dryRun: config.dryRun, ...ledger.snapshot() }, cors);
     } else if (route === 'POST /api/orders') {
       // 이중 실행 방지: 서버 엔진이 실행 주체인 동안 브라우저(옛 화면 등)의 주문은 받지 않는다
@@ -994,6 +1013,9 @@ export function createApp(config, {
     if (expireAt && Date.parse(expireAt) < now()) return { ok: false, code: 'upbit_rejected', reason: 'expired' };
     const b = await call('/v1/accounts');
     if (!b.ok) return reject(b);
+    // 주문조회 권한이 없으면 산 뒤 체결을 확인하지 못해 팔 수 없다. 그 밖의 오류는 키 문제로 보지 않는다
+    const c = await call(`${OPEN_ORDERS_PATH}`);
+    if (c.name === 'out_of_scope') return { ok: false, code: 'upbit_rejected', reason: 'no_order_read' };
     // 같은 계정의 키 목록에 이 기록의 키가 있으면 같은 계정(업비트에서 옛 키를 지웠으면 안 보일 수 있어 힌트로만)
     return { ok: true, code: 'ok', expireAt, sameAccount: !!account.keyHash && list.some((k) => hashAccessKey(k.access_key) === account.keyHash) };
   }
@@ -1700,7 +1722,7 @@ export function createApp(config, {
   }
   server.engine = engine;
   // 꺼지기 전에 결과를 못 본 주문: 켤 때 업비트에 다시 물어 장부를 맞춘다
-  server.confirmPending = () => (config.keyConfigured ? Promise.all(ledger.pendingList().map((x) => confirmOrder(x.uuid).catch(() => {}))) : Promise.resolve([]));
+  server.confirmPending = confirmPending;
   server.remoteAuth = remoteAuth;
   server.serverInfo = serverInfo;
   server.account = account;
@@ -1758,7 +1780,7 @@ export function start() {
     console.log(`  ${envFile}`);
     console.log('메모장 등으로 .env를 열어 UPBIT_ACCESS_KEY, UPBIT_SECRET_KEY에 본인 키를 넣고 다시 실행하세요.');
     console.log('키를 넣지 않아도 다시 실행하면 모의투자 화면은 쓸 수 있습니다.');
-    console.log('API 키 권한은 "자산조회"와 "주문하기"만 체크하세요. 출금 권한은 절대 체크하지 마세요.');
+    console.log('API 키 권한은 "자산조회"·"주문조회"·"주문하기"만 체크하세요. 출금 권한은 절대 체크하지 마세요.');
     process.exitCode = 0;
     return null;
   }
@@ -1827,7 +1849,7 @@ export function start() {
     server.confirmPending().catch(() => {});
     try {
       const b = await server.engine.boot();
-      if (server.engine.owner === 'server') console.log(`서버 실행 이어서 시작(${server.engine.mode === 'live' ? '실거래 — 종목은 정지 상태, 앱에서 재개' : `모의 — ${b.resumed.length}종목 재개`})`);
+      if (server.engine.owner === 'server') console.log(`서버 실행 이어서 시작(${server.engine.mode === 'live' ? `실거래 — ${b.selling.length}종목은 파는 것만 이어서 함${b.stopped.length ? `, ${b.stopped.length}종목은 정지` : ''}. 다시 사려면 앱에서 [시작]` : `모의 — ${b.resumed.length}종목 재개`})`);
     } catch (e) {
       console.log(`경고: 서버 실행 복원 실패(${e && e.name})`);
     }

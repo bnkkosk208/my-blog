@@ -90,15 +90,49 @@ export class AccountLimits {
     }
   }
 
-  recordOrder() {
+  /** 시험 모드(DRY_RUN)의 기록은 따로도 세어 두었다가 실주문으로 바꿔 켤 때 뺀다(dropDry) */
+  noteDry() {
+    const { date } = this.state.dailyCount;
+    const d = this.state.dry ||= { since: this.now(), date, count: 0, pnl: 0, total: 0 };
+    if (d.date !== date) Object.assign(d, { date, count: 0, pnl: 0 });
+    return d;
+  }
+
+  /** 시험 모드의 횟수와 손익을 빼고, 시험하는 동안 걸린 한도를 푼다(실제 손실이 한도를 넘으면 곧 다시 걸린다) */
+  dropDry() {
     this.roll();
+    const { dry, dailyCount, dailyPnl, guard, perf, buyHalt } = this.state;
+    if (!dry) return false;
+    if (dry.date === dailyCount.date) {
+      dailyCount.count = Math.max(0, dailyCount.count - dry.count);
+      dailyPnl.pnl -= dry.pnl;
+      if (buyHalt?.at >= dry.since) this.state.buyHalt = null;
+    }
+    guard.realized -= dry.total;
+    perf.realized -= dry.total;
+    perf.peak = Math.max(0, perf.realized);
+    perf.maxDrawdown = 0;
+    if (guard.tripped?.at >= dry.since) guard.tripped = null;
+    delete this.state.dry;
+    this.onChange();
+    return true;
+  }
+
+  recordOrder(dry = false) {
+    this.roll();
+    if (dry) this.noteDry().count += 1;
     this.state.dailyCount.count += 1;
     this.onChange();
   }
 
   // soldCost: 이번 매도분 원가. 오늘 매수가 없어 기준 금액이 없으면 v1처럼 그 원가를 기준으로 본다(한도가 꺼지지 않게)
-  recordPnl(pnl, soldCost = 0) {
+  recordPnl(pnl, soldCost = 0, dry = false) {
     this.roll();
+    if (dry) {
+      const d = this.noteDry();
+      d.pnl += pnl;
+      d.total += pnl;
+    }
     this.state.dailyPnl.pnl += pnl;
     this.state.guard.realized += pnl;
     this.state.perf.realized += pnl;
@@ -114,7 +148,7 @@ export class AccountLimits {
   halt(reason) {
     this.roll();
     if (this.state.buyHalt) return false;
-    this.state.buyHalt = { date: this.state.dailyCount.date, reason };
+    this.state.buyHalt = { date: this.state.dailyCount.date, reason, at: this.now() };
     this.onChange();
     return true;
   }
@@ -226,17 +260,19 @@ export class BotManager extends EventTarget {
     this.balance = null; // 마지막에 받은 잔고: 화면의 예상 금액에만 쓴다
     this.shareAt = 0; // 그날의 몫을 정하려고 잔고를 다시 물을 시각
     this.clockTold = false;
+    this.haltSeq = 0; // 모두 정지를 누른 횟수: 시작하는 중이던 종목도 멈춘다
     const saved = load();
     this.data = saved && saved.version === 2
       ? { version: 2, slots: { ...(saved.slots || {}) }, account: { ...freshAccountState(), ...(saved.account || {}) }, wasRunning: [...(saved.wasRunning || [])] }
       : { version: 2, slots: {}, account: freshAccountState(), wasRunning: [] };
-    // 새로고침 전 실행 중이던 종목은 정지 상태로 복원한다. 모의는 부르는 쪽이 restored를 다시 시작하고, 실거래는 사용자가 "재개"를 눌러야 한다
+    // 새로고침 전 실행 중이던 종목은 정지 상태로 복원한다. 부르는 쪽이 restored를 보고 모의는 다시 시작하고, 서버의 실거래는 파는 것만 이어 간다(resumeSelling)
     const was = new Set(this.data.wasRunning);
     for (const [id, st] of Object.entries(this.data.slots)) {
       if (st?.running) {
         was.add(id);
         st.running = false;
       }
+      if (st?.sellOnly) st.sellOnly = '';
     }
     this.restored = [...was];
     this.data.wasRunning = [];
@@ -434,19 +470,25 @@ export class BotManager extends EventTarget {
   }
 
   /** 종목 시작. 하루 한도에 닿은 날이면 새 매수만 쉬고 돈다. 전체 손실 한도로 멈춘 매수는 시작해도 풀리지 않는다(매도는 계속) */
-  async start(id) {
+  async start(id, seq = this.haltSeq) {
     const slot = this.slotOf(id);
     const e = this.engines.get(id);
     if (!slot || !e) throw new Error('종목이 없어요');
-    if (e.running) return;
-    e.configure(slotConfig(slot));
+    if (e.running && !e.state.sellOnly) return;
+    if (!e.running) e.configure(slotConfig(slot));
     const halt = this.limits.halted;
     e.state.exitOnly = !!halt;
     if (halt) e.log('warn', `오늘은 하루 한도로 새 매수를 하지 않아요(${halt.reason}) — 밤 12시에 풀려요`);
     try {
-      await e.start();
+      await e.start({ cancelled: () => seq !== this.haltSeq });
       this.joinGuard(id);
     } catch (err) {
+      if (err.code === 'cancelled') throw err;
+      if (e.running && e.state.sellOnly) {
+        // 다시 사지는 못해도 파는 것은 멈추지 않는다
+        e.log('warn', `시작하지 못해 파는 것만 계속해요: ${err.message}`);
+        throw err;
+      }
       e.stop(`봇 시작 실패: ${err.message}`, 'error');
       throw err;
     }
@@ -454,12 +496,13 @@ export class BotManager extends EventTarget {
 
   /** 여러 슬롯을 슬롯 순서대로 시작(캔들은 요청 줄에서 차례로). onProgress(done, total, id) */
   async startAll(ids, onProgress = () => {}) {
-    const list = (ids || this.slots.map((s) => s.id)).filter((id) => this.engines.get(id) && !this.engines.get(id).running);
+    const list = (ids || this.slots.map((s) => s.id)).filter((id) => this.engines.get(id) && (!this.engines.get(id).running || this.engines.get(id).state.sellOnly));
+    const seq = this.haltSeq;
     const results = [];
     for (let i = 0; i < list.length; i++) {
       onProgress(i, list.length, list[i]);
       try {
-        await this.start(list[i]);
+        await this.start(list[i], seq);
         results.push({ id: list[i], ok: true });
       } catch (err) {
         results.push({ id: list[i], ok: false, error: err.message });
@@ -467,6 +510,36 @@ export class BotManager extends EventTarget {
     }
     onProgress(list.length, list.length, null);
     return results;
+  }
+
+  /** 서버가 다시 켜졌을 때 실거래로 돌던 종목: 새로 사지 않고 파는 것만 이어 간다. why가 있으면(키 없음 등) 팔지 않고 멈춘다 */
+  resumeSelling(ids, why = '') {
+    for (const id of ids) {
+      const e = this.engines.get(id);
+      if (!e || e.running) continue;
+      if (why) e.abortResume(why);
+      else {
+        e.resumeSelling();
+        this.joinGuard(id);
+      }
+    }
+    this.flush();
+  }
+
+  /** 시험 모드(DRY_RUN)로 산 기록과 그 손익·횟수를 비운다. 실제로는 없는 코인이라 실주문 모드에서 팔 수도, 새로 살 수도 없게 된다 */
+  dropDryRun() {
+    if (this.limits.dropDry()) this.log('info', '시험 모드(DRY-RUN)의 손익과 주문 횟수를 실거래 한도에서 뺐어요');
+    for (const e of this.engines.values()) {
+      if (e.state.dryPnl) {
+        e.state.realizedPnl -= e.state.dryPnl;
+        delete e.state.dryPnl;
+      }
+      const dry = ['position', 'dust'].filter((k) => e.state[k]?.dryRun);
+      if (!dry.length) continue;
+      for (const k of dry) e.state[k] = null;
+      e.log('warn', '시험 모드(DRY-RUN)로 산 기록을 비웠어요 — 실제로 산 코인이 아니에요');
+      e.setStatus();
+    }
   }
 
   stop(id, reason = '사용자 정지') {
@@ -481,9 +554,11 @@ export class BotManager extends EventTarget {
 
   /** 모두 정지(긴급): 전 슬롯 정지 + (실거래) 슬롯 마켓마다 미체결 취소, 순차. 자동 매도 없음 */
   async emergencyStop() {
+    this.haltSeq += 1;
     for (const e of this.engines.values()) {
       if (e.running) {
         e.state.running = false;
+        e.state.sellOnly = '';
         e.setStatus();
       }
     }
@@ -627,9 +702,6 @@ export class BotManager extends EventTarget {
   }
 
   onDataError(id, err) {
-    if (err && err.status === 418) {
-      this.stopAll('업비트가 요청을 일시 차단해(418) 모든 종목을 정지했어요', 'error');
-    }
     this.emit('dataerror', { slotId: id, error: err });
   }
 

@@ -22,20 +22,20 @@ export function acctDiffView({ mode, acctQty = null, botQty = 0, coin = '' } = {
 /**
  * 종목 보드. 같은 슬롯 구성이면 카드를 다시 만들지 않고 바뀐 글자만 바꾼다(포커스 유지, 초당 최대 2회 호출)
  * cards: [{ id, name, code, price, changeRate, view: points.js cardView() 결과,
- *   badges:[{text,cls}], running, toggleDisabled, toggleTitle, selected, ariaLabel, sellVisible, sellDisabled, sellTitle }]
+ *   badges:[{text,cls}], running(정지 버튼을 보일지), sellOnly(파는 것만 함: 시작과 정지를 함께 보인다), toggleDisabled, toggleTitle, selected, ariaLabel, sellVisible, sellDisabled, sellTitle }]
  * 매도 버튼은 꺼져도 disabled 대신 aria-disabled(터치로 눌러도 이유가 보이게 — 콜백이 이유 창을 띄운다)
  */
-export function renderBoard(ul, cards, { onSelect, onToggle, onSettings, onSell } = {}) {
+export function renderBoard(ul, cards, { onSelect, onToggle, onSettings, onSell, onStop } = {}) {
   const ids = cards.map((r) => r.id).join(',');
   if (ul.dataset.ids !== ids) {
     clear(ul);
     ul.dataset.ids = ids;
-    for (const r of cards) ul.append(buildCard(r, { onSelect, onToggle, onSettings, onSell }));
+    for (const r of cards) ul.append(buildCard(r, { onSelect, onToggle, onSettings, onSell, onStop }));
   }
   cards.forEach((r, i) => updateCard(ul.children[i], r));
 }
 
-function buildCard(r, { onSelect, onToggle, onSettings, onSell }) {
+function buildCard(r, { onSelect, onToggle, onSettings, onSell, onStop }) {
   const main = el('button', { type: 'button', class: 'card-main', dataset: { id: r.id } }, [
     // 윗부분(이름·가격)은 오른쪽 버튼만큼 자리를 비운다
     el('span', { class: 'card-top' }, [
@@ -72,7 +72,9 @@ function buildCard(r, { onSelect, onToggle, onSettings, onSell }) {
   settingsBtn.addEventListener('click', () => onSettings?.(r.id, settingsBtn));
   const sell = el('button', { type: 'button', class: 'btn small card-sell', text: '매도', hidden: true });
   sell.addEventListener('click', () => onSell?.(r.id, sell));
-  const actions = el('div', { class: 'card-actions' }, [settingsBtn, sell]);
+  const stop = el('button', { type: 'button', class: 'btn small card-stop', text: '정지', hidden: true });
+  stop.addEventListener('click', () => onStop?.(r.id));
+  const actions = el('div', { class: 'card-actions' }, [settingsBtn, stop, sell]);
   return el('li', { class: 'slot-card', dataset: { id: r.id } }, [main, toggle, actions]);
 }
 
@@ -87,7 +89,7 @@ function setClass(node, cls) {
 function updateCard(li, r) {
   if (!li) return;
   li.classList.toggle('selected', !!r.selected);
-  li.classList.toggle('running', !!r.running);
+  li.classList.toggle('running', !!(r.running || r.sellOnly));
   const main = li.querySelector('.card-main');
   main.setAttribute('aria-pressed', String(!!r.selected));
   if (r.selected) main.setAttribute('aria-current', 'true');
@@ -134,6 +136,12 @@ function updateCard(li, r) {
   const who = r.name || r.code;
   const gear = li.querySelector('.card-settings');
   if (gear) setAria(gear, 'aria-label', `${who} 설정 열기`);
+  const stop = li.querySelector('.card-stop');
+  if (stop) {
+    if (stop.hidden !== !r.sellOnly) stop.hidden = !r.sellOnly;
+    stop.disabled = !!r.sellDisabled;
+    setAria(stop, 'aria-label', `${who} 정지(파는 것도 멈춤)`);
+  }
   const sell = li.querySelector('.card-sell');
   if (sell) {
     if (sell.hidden !== !r.sellVisible) sell.hidden = !r.sellVisible;

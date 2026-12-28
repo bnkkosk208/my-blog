@@ -27,6 +27,7 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
     return {
       market: s.market,
       running: !!st.running,
+      sell_only: !!st.running && !!st.sellOnly, // 서버가 다시 켜진 뒤 파는 것만 함
       buys_blocked: !!st.buyBlock,
       stopped_by_error: !st.running && !!st.error,
       strategy: STRATEGY.id,

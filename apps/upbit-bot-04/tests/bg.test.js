@@ -433,7 +433,7 @@ test('서버 재시작: 모의는 자동 재개, 저장 파일에서 상태 복�
   }
 });
 
-test('실거래 서버 실행: 진입 확인(armed) 필요 · DRY-RUN 매수는 기존 /api/orders 경로 · 재시작하면 정지+armed 초기화', async () => {
+test('실거래 서버 실행: 진입 확인(armed) 필요 · DRY-RUN 매수는 기존 /api/orders 경로 · 재시작하면 파는 것만 이어 가고 armed 초기화', async () => {
   FakeWS.all = [];
   const dir = tmpDir();
   const a = await bootServer({ dir, keys: true, dryRun: true });
@@ -462,18 +462,16 @@ test('실거래 서버 실행: 진입 확인(armed) 필요 · DRY-RUN 매수는 
     await b.engine.boot();
     assert.equal(b.engine.owner, 'server');
     assert.equal(b.engine.mode, 'live');
-    assert.equal(b.engine.manager.get('s1').running, false, '실거래는 자동 재개 안 함');
+    assert.deepEqual([b.engine.manager.get('s1').running, b.engine.manager.get('s1').state.sellOnly], [true, 'check'], '파는 것만 이어 간다(확인 전)');
     assert.equal(b.engine.armed, false);
-    assert.deepEqual(b.engine.restored, ['s1']);
     assert.ok(b.engine.manager.get('s1').state.position, '보유분은 그대로');
     const st = await b.call('GET', '/api/engine/state');
-    assert.deepEqual(st.body.restored, ['s1']);
-    assert.match(st.body.restoredWhy, /실거래 진입 확인/);
+    assert.equal(st.body.slots.s1.state.sellOnly, 'check', '화면도 같은 상태를 받는다');
     const no = await b.call('POST', '/api/engine/start', { ids: ['s1'] });
     assert.equal(no.status, 403);
     const yes = await b.call('POST', '/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작' });
     assert.equal(yes.status, 200);
-    assert.equal(b.engine.manager.get('s1').running, true);
+    assert.deepEqual([b.engine.manager.get('s1').running, b.engine.manager.get('s1').state.sellOnly], [true, '']);
     // 실거래 매도는 무장 없이도 가능(위험을 줄이는 방향)
     const halt = await b.call('POST', '/api/engine/halt');
     assert.equal(halt.status, 200);

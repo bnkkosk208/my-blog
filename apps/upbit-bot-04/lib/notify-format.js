@@ -168,7 +168,7 @@ export function formatDailyText(report, { korean = {}, now = Date.now(), max = 1
   const stopped = rows.filter((r) => !r.running).length;
   const warn = report.total?.stoppedByMaxLoss
     ? '⛔ 손실 한도에 닿아 새 매수를 멈췄어요'
-    : stopped === rows.length ? '⚠ 봇이 모두 멈춰 있어요' : stopped ? `⚠ ${stopped}종목이 멈춰 있어요` : '';
+    : stopped === rows.length ? '⚠ 봇이 모두 멈춰 있어요' : stopped ? `⚠ ${stopped}종목이 멈춰 있어요` : rows.some((r) => r.sell_only) ? '⚠ 파는 것만 해요 · 다시 사려면 [시작]' : '';
   const body = rows.map((r) => {
     const name = [...(korean[r.market] || coinOf(r.market))].slice(0, 10).join('');
     // 9시 매도는 새 날에 팔리지만 앞날의 매매다. 어제 9시에 판 것(그제 매매)과 오늘 손절한 것은 넣지 않는다
@@ -176,7 +176,7 @@ export function formatDailyText(report, { korean = {}, now = Date.now(), max = 1
     const sales = (report.trades || []).filter((t) => t.market === r.market && t.side === 'sell' && dayOfSale(t) === today - DAY_MS);
     const last = sales.length ? `어제 ${signedKrw(sales.reduce((a, t) => a + (t.pnl || 0), 0))}` : r.holding ? '보유 중' : '어제 안 삼';
     const plan = { ready: `목표가 ${price(r.day?.target)}`, rest: '오늘 쉬는 날', passed: '오늘 안 삼(목표가 지나감)', done: '오늘 끝' }[r.day?.status] || '오늘 확인 중';
-    return `${name} ${last} · ${r.running ? plan : '정지'}`;
+    return `${name} ${last} · ${!r.running ? '정지' : r.sell_only ? '파는 것만' : plan}`;
   });
   const tail = [`실현 손익 ${signedKrw(report.total?.realized || 0)}`, kstStamp(now)];
   for (let n = body.length; n >= 0; n -= 1) {

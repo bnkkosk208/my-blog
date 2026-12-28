@@ -20,8 +20,12 @@ function blockText({ halted, state, stale, skewed }) {
   return stale ? '시세가 끊겼어요 · 다시 연결되면 확인해요' : '';
 }
 
+/** 서버가 다시 켜진 뒤 파는 것만 하는 상태(서버 실거래) */
+const SELL_ONLY = ['파는 것만 하고 있어요', '다시 사려면 [시작]을 누르세요'];
+
 function heldText({ state, view, running, stale, now }) {
   if (!running) return { big: '정지 중 · 팔지 않아요', small: [view.selling ? '시작하면 바로 팔아요' : `산 가격 ${fmtPrice(state.position.avgPrice)}원 · 시작하면 다시 지켜봐요`] };
+  if (state.sellOnly === 'check') return { big: '산 수량을 확인하는 중', small: ['맞으면 파는 것만 이어서 해요 · 확인될 때까지 팔지 않아요'] };
   if (view.selling) return { big: `${view.selling === 'manual' ? '매도' : sellName(view.selling)} 중`, small: [state.position.failTold ? '팔지 못했어요 · 다시 시도해요' : stale ? '시세가 끊겼어요 · 다시 연결되면 팔아요' : '모두 파는 중이에요'] };
   return {
     big: view.pnl == null ? '보유 중' : signed(view.pnl, view.pnlPct),
@@ -30,6 +34,7 @@ function heldText({ state, view, running, stale, now }) {
       `산 가격 ${fmtPrice(state.position.avgPrice)}원`,
       `손절가 ${fmtPrice(view.stopLine)}원${view.stopGap == null ? '' : `(지금보다 ${fmtSignedPct(view.stopGap)})`}`,
       `9시 매도까지 ${leftText(view.sellAt - now)}`,
+      ...(state.sellOnly ? SELL_ONLY : []),
       ...(stale ? ['시세가 끊겼어요 · 다시 연결될 때까지 팔지 못해요'] : [])
     ]
   };
@@ -40,6 +45,7 @@ const NEXT = '다음 오전 9시부터 다시 봐요';
 function emptyText({ state, view, plan, running, ...rest }) {
   const { last } = state;
   if (!running) return { big: '정지 중', small: ['시작하면 오늘 살 수 있는 날인지 확인해요'] };
+  if (state.sellOnly) return { big: SELL_ONLY[0], small: [SELL_ONLY[1]] };
   if (view.status === 'done') {
     // 9시 매도는 어제 산 것을 판 것이라 오늘의 결과가 아니다
     if (last && last.kind !== 'day' && last.day === view.day) return { big: `오늘 끝 · ${sellName(last.kind)} ${signed(last.pnl, last.pnlPct)}`, cls: trendClass(last.pnl), small: [NEXT] };

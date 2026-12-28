@@ -122,3 +122,25 @@ test('공개 시세 클라이언트: minIntervalMs를 주면 요청을 그 간�
   assert.equal(sentAt.length, 2);
   assert.ok(sentAt[1] - sentAt[0] >= 21000, `간격 ${sentAt[1] - sentAt[0]}ms (중간 reserve 포함 2칸)`);
 });
+
+test('웹소켓은 살아 있는데(PING에 답함) 한 종목의 시세만 안 오면 REST로 받아 오고, 오래가면 다시 연결한다', async () => {
+  let made = 0;
+  class HalfWS {
+    constructor() { made += 1; this.readyState = 0; setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 1); }
+    send(x) {
+      const say = (o) => setTimeout(() => this.onmessage?.({ data: JSON.stringify(o) }), 1);
+      if (x === 'PING') { say({ status: 'UP' }); say({ type: 'ticker', code: 'KRW-ETH', trade_price: 5, timestamp: Date.now() }); }
+    }
+    close() { this.readyState = 3; }
+  }
+  const got = [];
+  const client = { getTickers: async () => [tickerRow] };
+  const feed = createPriceFeed({ client, WebSocketImpl: HalfWS, onTicker: (t) => got.push(t.market), pingMs: 5, quietMs: 20, watchdogMs: 120, pollMs: 1000 });
+  feed.setMarkets(['KRW-BTC', 'KRW-ETH']);
+  await wait(90);
+  assert.ok(got.includes('KRW-BTC'), 'REST로 받은 시세');
+  assert.equal(made, 1);
+  await wait(150);
+  feed.close();
+  assert.ok(made >= 2, '다시 연결');
+});
