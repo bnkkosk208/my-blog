@@ -323,6 +323,8 @@ run('DRY_RUN: 이어 가도 업비트로 주문이 나가지 않는다. 실주�
   w.env.DRY_RUN = 'false';
   await w.restart();
   assert.equal(w.st().position, null);
+  const { guard, perf, dailyPnl, dailyCount } = w.server.engine.manager.data.account;
+  assert.deepEqual([guard.realized, perf.realized, dailyPnl.pnl, dailyCount.count, w.st().realizedPnl].map(Math.round), [0, 0, 0, 0, 0], '시험 손익은 실거래 한도에 남지 않는다');
   await w.checked();
   await w.step(STOP);
   await w.step(STOP, DAY);
@@ -349,6 +351,56 @@ run('돈: 원화가 몫보다 모자라면 수수료까지 있는 만큼만 사�
 run('돈: 총자산이 20만 원을 넘어도 서버 한도 10만 원까지만 산다', { krw: 1000000 }, async (w) => {
   await w.bought();
   assert.equal(w.ex.posts[0].price, '100000');
+});
+
+run('매도가 닿지 않은 채 업비트가 한참 답하지 않아도, 돌아오면 재시작 없이 판다', OTHERS, async (w) => {
+  await w.bought(['s1']);
+  w.ex.fault = () => 'dropped';
+  w.ex.down = false;
+  const sold = w.step(OPEN, D0 + DAY + SEC - w.ex.clock);
+  for (let i = 0; i < 400 && !w.ex.count('ask'); i++) await sleep(5);
+  w.ex.down = true; // 서버가 결과를 확인하다 포기할 때까지
+  await sold;
+  await sleep(100);
+  await w.step(OPEN, 6 * MIN);
+  assert.equal(w.kakao.filter((k) => /팔지 못했어요/.test(k.text)).length, 1, '오래 못 팔면 알린다');
+  await w.step(OPEN, 20 * SEC);
+  Object.assign(w.ex, { fault: null, down: false });
+  for (let i = 0; i < 6; i++) await w.step(OPEN, 30 * SEC);
+  assert.deepEqual([w.st().position, w.st().last.kind, w.ex.count('ask'), w.ex.coins.BTC], [null, 'day', 2, 1234567]);
+});
+
+run('잔고 답이 비어 와도 보유 기록을 지우거나 멈추지 않는다. 체결 목록이 비어 와도 산 가격을 0원으로 적지 않는다', {}, async (w) => {
+  const real = w.ex.handle;
+  w.ex.handle = (m, u, b) => {
+    const r = real(m, u, b);
+    if (w.cut && u.pathname === '/v1/accounts') return { status: 200, body: null };
+    if (w.bare && u.pathname === '/v1/order' && r.status === 200) return { status: 200, body: { ...r.body, trades: [] } };
+    return r;
+  };
+  await w.live(['s1']);
+  w.bare = true;
+  await w.step(TARGET);
+  for (let i = 0; i < 3; i++) await w.step(TARGET, 31 * SEC);
+  w.bare = false;
+  assert.ok(w.st().position.avgPrice > 0.99 * TARGET);
+  w.cut = true;
+  await w.step(STOP);
+  assert.deepEqual([w.st().running, !!w.st().position, w.ex.count('ask')], [true, true, 0]);
+  w.cut = false;
+  await w.step(STOP, 10 * SEC);
+  assert.deepEqual([w.st().position, w.ex.count('ask')], [null, 1]);
+});
+
+run('키에 주문조회 권한이 없으면 실거래를 시작하지 않는다(사고 나서 체결을 확인할 수 없다)', {}, async (w) => {
+  const real = w.ex.handle;
+  w.ex.handle = (m, u, b) => (m === 'GET' && u.pathname.startsWith('/v1/order') ? { status: 403, body: { error: { name: 'out_of_scope', message: 'x' } } } : real(m, u, b));
+  await w.boot();
+  await w.call('POST', '/api/engine/import', { mode: 'live', settings2: defaultSettings2(), confirmPhrase: PHRASE });
+  await w.step();
+  const [r] = (await w.start(['s1'])).body.results;
+  assert.deepEqual([r.ok, w.st().running], [false, false]);
+  assert.match(r.error, /주문조회/);
 });
 
 run('파는 것만 하는 중 일부만 팔리면 나머지도 판다', OTHERS, async (w) => {
@@ -393,6 +445,18 @@ test('다시 사기에 실패해도 파는 것은 멈추지 않는다. 시작하
   assert.deepEqual([c.e().running, c.st().sellOnly], [false, '']);
   await c.tick(90000);
   assert.equal(broker.count('sell'), 0);
+});
+
+test('시세가 끊겨 9시 매도를 못 하면 5분 뒤 한 번 알리고, 시세가 돌아오면 바로 판다', async () => {
+  const { broker, c } = held();
+  await c.start();
+  await c.tick(104000);
+  await c.go(D0 + DAY - 40 * SEC);
+  for (let i = 0; i < 40; i++) await c.beat(20 * SEC, { quiet: [BTC] });
+  assert.deepEqual([c.notices('sell-fail').length, broker.count('sell')], [1, 0]);
+  assert.match(c.notices('sell-fail')[0].msg, /시세/);
+  await c.beat();
+  assert.deepEqual([c.pos(), broker.count('sell')], [null, 1]);
 });
 
 test('카드와 아침 요약: 파는 것만 하는 중', () => {

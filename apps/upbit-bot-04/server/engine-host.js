@@ -30,6 +30,8 @@ export const MAX_LOGS = 2000;
 const MODES = ['paper', 'live'];
 const RETRY_DELAYS_MS = [5000, 30000];
 const LIVE_BALANCE_MS = 30000;
+/** 답 없는 시세 요청 하나가 뒤에 선 요청(시세·재연결)을 몇 분씩 막지 않게 끊는다 */
+const PUBLIC_TIMEOUT_MS = 10000;
 /** 다시 켜진 알림: 확인이 끝나길 기다리는 시간, 같은 내용을 다시 보내지 않는 시간(서버가 켜졌다 꺼지기를 되풀이할 때) */
 const RESUME_WAIT_MS = 60 * 1000;
 const RESUME_REPEAT_MS = 10 * 60 * 1000;
@@ -355,7 +357,7 @@ export function createEngineHost({
     const g = gen;
     meta.mode = mode;
     client = createPublicClient({
-      fetchImpl,
+      fetchImpl: (url, opts = {}) => fetchImpl(url, { ...opts, signal: AbortSignal.timeout(PUBLIC_TIMEOUT_MS) }),
       minIntervalMs: 0,
       originGuard: true,
       onOriginLimit: () => {

@@ -232,7 +232,7 @@ const hold = (b, id, o = {}) => {
   b.broker.account.coins[b.st(id).position.market.split('-')[1]] = { qty: 1, avgPrice: OPEN };
 };
 
-test('9.1-4 하루 봉 429: 그 종목만 30초 뒤 다시 받고 다른 종목은 계속 / 418: 매니저가 전 종목 정지 + 오류 로그', async () => {
+test('9.1-4 하루 봉 429: 그 종목만 30초 뒤 다시 받고 다른 종목은 계속 / 418(일시 차단): 5분 쉬고 다시, 보유 종목은 손절까지 한다', async () => {
   const b = bench();
   const real = b.bars;
   let calls = 0;
@@ -254,9 +254,12 @@ test('9.1-4 하루 봉 429: 그 종목만 30초 뒤 다시 받고 다른 종목�
   err = Object.assign(new Error('차단'), { status: 418 });
   await b.beat(20000);
   await b.beat(20000);
-  assert.equal(b.m.runningCount, 0, '418이면 전 종목 정지');
-  assert.ok(b.logs.some((l) => l.kind === 'error' && l.msg.includes('418')));
-  assert.ok(b.pos('s2'), '보유분은 그대로');
+  const m = calls;
+  await b.beat(20000);
+  await b.beat(20000);
+  assert.deepEqual([b.m.runningCount, calls, b.day('s1').status], [2, m, 'checking'], '멈추지 않고, 바로 다시 묻지도 않는다');
+  await b.tick(TARGET * 0.94, ETH);
+  assert.deepEqual([b.pos('s2'), b.st('s2').last.kind], [null, 'stop']);
 });
 
 test('9.1-8 두 종목이 함께 목표가에 닿아도 저마다의 몫만 쓰고, 원화가 음수가 되지 않는다', async () => {

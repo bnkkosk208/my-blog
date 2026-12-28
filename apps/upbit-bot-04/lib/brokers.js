@@ -174,7 +174,9 @@ export class LiveBroker {
 
   async getBalance() {
     const data = await this.api('GET', '/api/accounts');
-    const list = Array.isArray(data) ? data : data.data || [];
+    const list = Array.isArray(data) ? data : data?.data;
+    // 빈 답을 '코인이 없음'으로 읽으면 보유 기록을 지우고 멈추게 된다
+    if (!Array.isArray(list)) throw new BrokerError('업비트 잔고를 읽지 못했어요', 'balance');
     const out = { krw: 0, krwLocked: 0, coins: {} };
     for (const a of list) {
       if (a.currency === 'KRW') {
@@ -257,19 +259,20 @@ export class LiveBroker {
     }
   }
 
-  /** 업비트 주문 조회 응답 → 체결. 아직이거나 체결 없이 끝났으면 null */
+  /** 업비트 주문 조회 응답 → 체결. 아직이거나 체결 없이 끝났거나 체결 목록이 덜 왔으면 null(산 가격 0원으로 적으면 손절이 안 된다) */
   fillOf(o, uuid, market) {
     const executed = Number(o.executed_volume || 0);
     // 시장가 매수는 체결 후 state가 cancel로 끝날 수 있음 — 공식 문서 확인 필요
     if (!(o.state === 'done' || o.state === 'cancel') || !(executed > 0)) return null;
     const trades = o.trades || [];
     const funds = trades.reduce((s, t) => s + Number(t.funds || 0), 0);
-    const vol = trades.reduce((s, t) => s + Number(t.volume || 0), 0) || executed;
+    const vol = trades.reduce((s, t) => s + Number(t.volume || 0), 0);
+    if (!(funds > 0) || vol < executed * (1 - 1e-6)) return null;
     return {
       id: uuid,
       side: o.side === 'bid' ? 'buy' : 'sell',
       market,
-      price: vol > 0 ? funds / vol : Number(o.price || 0),
+      price: funds / vol,
       qty: vol,
       krw: funds,
       fee: Number(o.paid_fee || 0),
@@ -292,6 +295,7 @@ export class LiveBroker {
     const o = d.data || d;
     const fill = this.fillOf(o, uuid, market);
     if (fill) return { state: 'filled', fill };
+    if (Number(o.executed_volume) > 0 && (o.state === 'done' || o.state === 'cancel')) return { state: 'unknown' }; // 체결 목록이 없다: 잔고로 본다
     return { state: o.state === 'done' || o.state === 'cancel' ? 'none' : 'open' };
   }
 
@@ -308,7 +312,7 @@ export class LiveBroker {
       const o = d.data || d;
       const fill = this.fillOf(o, uuid, market);
       if (fill) return fill;
-      if (o.state === 'cancel') throw new BrokerError('주문이 체결 없이 취소됐어요', 'cancelled');
+      if (o.state === 'cancel' && !(Number(o.executed_volume) > 0)) throw new BrokerError('주문이 체결 없이 취소됐어요', 'cancelled');
     }
     throw new BrokerError('체결 확인 시간 초과 — 업비트에서 주문 상태를 직접 확인하세요', 'unconfirmed', { uuid });
   }

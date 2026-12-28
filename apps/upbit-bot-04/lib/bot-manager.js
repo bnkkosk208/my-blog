@@ -90,15 +90,49 @@ export class AccountLimits {
     }
   }
 
-  recordOrder() {
+  /** 시험 모드(DRY_RUN)의 기록은 따로도 세어 두었다가 실주문으로 바꿔 켤 때 뺀다(dropDry) */
+  noteDry() {
+    const { date } = this.state.dailyCount;
+    const d = this.state.dry ||= { since: this.now(), date, count: 0, pnl: 0, total: 0 };
+    if (d.date !== date) Object.assign(d, { date, count: 0, pnl: 0 });
+    return d;
+  }
+
+  /** 시험 모드의 횟수와 손익을 빼고, 시험하는 동안 걸린 한도를 푼다(실제 손실이 한도를 넘으면 곧 다시 걸린다) */
+  dropDry() {
     this.roll();
+    const { dry, dailyCount, dailyPnl, guard, perf, buyHalt } = this.state;
+    if (!dry) return false;
+    if (dry.date === dailyCount.date) {
+      dailyCount.count = Math.max(0, dailyCount.count - dry.count);
+      dailyPnl.pnl -= dry.pnl;
+      if (buyHalt?.at >= dry.since) this.state.buyHalt = null;
+    }
+    guard.realized -= dry.total;
+    perf.realized -= dry.total;
+    perf.peak = Math.max(0, perf.realized);
+    perf.maxDrawdown = 0;
+    if (guard.tripped?.at >= dry.since) guard.tripped = null;
+    delete this.state.dry;
+    this.onChange();
+    return true;
+  }
+
+  recordOrder(dry = false) {
+    this.roll();
+    if (dry) this.noteDry().count += 1;
     this.state.dailyCount.count += 1;
     this.onChange();
   }
 
   // soldCost: 이번 매도분 원가. 오늘 매수가 없어 기준 금액이 없으면 v1처럼 그 원가를 기준으로 본다(한도가 꺼지지 않게)
-  recordPnl(pnl, soldCost = 0) {
+  recordPnl(pnl, soldCost = 0, dry = false) {
     this.roll();
+    if (dry) {
+      const d = this.noteDry();
+      d.pnl += pnl;
+      d.total += pnl;
+    }
     this.state.dailyPnl.pnl += pnl;
     this.state.guard.realized += pnl;
     this.state.perf.realized += pnl;
@@ -114,7 +148,7 @@ export class AccountLimits {
   halt(reason) {
     this.roll();
     if (this.state.buyHalt) return false;
-    this.state.buyHalt = { date: this.state.dailyCount.date, reason };
+    this.state.buyHalt = { date: this.state.dailyCount.date, reason, at: this.now() };
     this.onChange();
     return true;
   }
@@ -492,9 +526,14 @@ export class BotManager extends EventTarget {
     this.flush();
   }
 
-  /** 시험 모드(DRY_RUN)로 산 기록을 비운다. 실제로는 없는 코인이라 실주문 모드에서 팔 수도, 새로 살 수도 없게 된다 */
+  /** 시험 모드(DRY_RUN)로 산 기록과 그 손익·횟수를 비운다. 실제로는 없는 코인이라 실주문 모드에서 팔 수도, 새로 살 수도 없게 된다 */
   dropDryRun() {
+    if (this.limits.dropDry()) this.log('info', '시험 모드(DRY-RUN)의 손익과 주문 횟수를 실거래 한도에서 뺐어요');
     for (const e of this.engines.values()) {
+      if (e.state.dryPnl) {
+        e.state.realizedPnl -= e.state.dryPnl;
+        delete e.state.dryPnl;
+      }
       const dry = ['position', 'dust'].filter((k) => e.state[k]?.dryRun);
       if (!dry.length) continue;
       for (const k of dry) e.state[k] = null;
@@ -663,9 +702,6 @@ export class BotManager extends EventTarget {
   }
 
   onDataError(id, err) {
-    if (err && err.status === 418) {
-      this.stopAll('업비트가 요청을 일시 차단해(418) 모든 종목을 정지했어요', 'error');
-    }
     this.emit('dataerror', { slotId: id, error: err });
   }
 
