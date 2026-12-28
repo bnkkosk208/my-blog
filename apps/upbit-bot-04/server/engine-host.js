@@ -3,7 +3,7 @@
 // - 저장은 브라우저 localStorage와 같은 키·값(settings2, bot2:<mode>, paper, logs:<mode>)을 server/data/engine.json에
 // - 실행 주체(owner)는 하나: 'server'면 브라우저는 원격 보기만, /api/orders는 서버 엔진(X-Engine-Key)만 받는다(server.js)
 // - 실거래 주문은 기존 /api/orders 루프백(허용 마켓·최대 금액·하루 횟수·DRY_RUN·장부 검사 그대로)
-// - 실거래 "무장(armed)"은 메모리에만: 서버를 다시 켜면 실거래 진입 확인('실거래 시작')을 다시 거쳐야 한다
+// - 실거래 "무장(armed)"은 메모리에만: 서버를 다시 켜면 실거래 진입 확인('실거래 시작')을 다시 거쳐야 산다. 그 전에는 돌던 종목의 매도만 이어 간다
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { createStore } from '../lib/store.js';
@@ -13,7 +13,7 @@ import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
 import { createPriceBook } from '../lib/price-book.js';
 import { SETTINGS_KEY, START_MARKETS, MARKET_NAMES, botKey, normalizeSettings2, validateSlot, validateAccount, freshAccountState, startLimitError, marketAllowed } from '../lib/slots.js';
-import { kstStamp, clampText, formatDailyText, dailyWindow } from '../lib/notify-format.js';
+import { kstStamp, clampText, formatDailyText, dailyWindow, modeLabelOf } from '../lib/notify-format.js';
 import { kstDateKey } from '../lib/candles.js';
 import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
 import { createFileStorage } from './file-storage.js';
@@ -30,6 +30,10 @@ export const MAX_LOGS = 2000;
 const MODES = ['paper', 'live'];
 const RETRY_DELAYS_MS = [5000, 30000];
 const LIVE_BALANCE_MS = 30000;
+/** 다시 켜진 알림: 확인이 끝나길 기다리는 시간, 같은 내용을 다시 보내지 않는 시간(서버가 켜졌다 꺼지기를 되풀이할 때) */
+const RESUME_WAIT_MS = 60 * 1000;
+const RESUME_REPEAT_MS = 10 * 60 * 1000;
+export const RESTART_KEY = 'notify-restart';
 const MARKETS_REFRESH_MS = 24 * 3600 * 1000;
 
 function makeLock() {
@@ -117,6 +121,8 @@ export function createEngineHost({
   serverInfo = { keyConfigured: false, allowedMarkets: [], dryRun: true },
   // v2.17 계정 표시값(초기화할 때마다 바뀜). 옛 계정의 기록·설정을 가진 화면을 가려낸다
   getEpoch = () => '',
+  // 지금 키가 실거래 기록을 만든 계정의 키와 다르면 그 안내, 아니면 ''
+  getAccountWarning = () => '',
   now = () => Date.now(),
   log = console.log,
   tickMs = 1000,
@@ -144,6 +150,7 @@ export function createEngineHost({
   let armed = false;
   let restored = [];
   let restoredWhy = '';
+  let resuming = null; // 다시 켜진 뒤 결과를 알리지 않은 종목 { ids, until, told }
   let seq = 0;
   let recent = [];
   let logs = { paper: [], live: [] };
@@ -332,6 +339,7 @@ export function createEngineHost({
     if (!manager) return;
     try {
       manager.heartbeat();
+      noteResumed();
       reportIfDue();
       loadMarkets();
       refreshLiveBalance();
@@ -384,6 +392,7 @@ export function createEngineHost({
       } catch (e) { /* 무시 */ }
     });
     manager.sync(settings.slots);
+    if (mode === 'live' && !serverInfo.dryRun) manager.dropDryRun();
     feed = createPriceFeed({
       client,
       onTicker,
@@ -410,6 +419,7 @@ export function createEngineHost({
   function stopEngine() {
     if (ticker) clearInterval(ticker);
     ticker = null;
+    resuming = null;
     try { feed?.close(); } catch (e) { /* 무시 */ }
     feed = null;
     if (manager) {
@@ -740,24 +750,56 @@ export function createEngineHost({
     return bad(404, 'not_found', '없는 API입니다');
   }
 
-  /** 서버가 listen한 뒤 부른다: 직전에 서버 실행 중이었으면 이어서 돈다(B5: 모의는 자동 재개, 실거래는 정지) */
+  /** 서버가 listen한 뒤 부른다: 직전에 서버 실행 중이었으면 이어서 돈다(모의는 자동 재개, 실거래는 파는 것만) */
   async function boot() {
-    if (meta.owner !== 'server' || !settings) return { resumed: [] };
+    if (meta.owner !== 'server' || !settings) return { resumed: [], selling: [], stopped: [] };
     startEngine(meta.mode);
     const was = manager.restored.filter((id) => settings.slots.some((s) => s.id === id));
-    if (!was.length) return { resumed: [] };
+    if (!was.length) return { resumed: [], selling: [], stopped: [] };
     if (meta.mode === 'paper') {
       addLog({ at: now(), mode: 'paper', kind: 'info', market: '', msg: `서버 재시작 — 실행 중이던 모의 종목 ${was.length}개를 다시 시작합니다` });
       const results = await lock(() => startIds(was));
-      return { resumed: results.filter((r) => r.ok).map((r) => r.id) };
+      return { resumed: results.filter((r) => r.ok).map((r) => r.id), selling: [], stopped: [] };
     }
-    restored = was;
-    restoredWhy = '서버가 다시 켜져서 실거래 종목은 자동으로 시작하지 않았어요(실거래 진입 확인 후 재개). ';
-    const msg = `서버 재시작 — 실거래 종목 ${was.length}개를 정지 상태로 두었습니다. 그동안 손절과 9시 매도도 하지 않습니다. 앱에서 실거래 진입 확인 후 재개하세요`;
-    addLog({ at: now(), mode: 'live', kind: 'warn', market: '', msg });
-    const s = notifySettings();
-    if (s.on) sendKakao({ id: `live:restart:${bootId}`, text: clampText(`[실거래] ⏸ ${msg} · ${kstStamp(now())}`) });
-    return { resumed: [] };
+    const why = !serverInfo.keyConfigured ? '업비트 키가 없어요' : getAccountWarning() ? '업비트 키가 이 기록을 만든 계정의 키와 달라요' : '';
+    manager.resumeSelling(was, why);
+    storage.flush();
+    addLog({ at: now(), mode: 'live', kind: 'warn', market: '', msg: `서버가 다시 켜졌어요 — 실거래 종목 ${was.length}개를 ${why ? '팔지 않고 멈춰 두었어요' : '새로 사지 않고 파는 것만 이어 가요. 다시 사려면 [시작]을 누르세요'}` });
+    resuming = { ids: was, until: now() + RESUME_WAIT_MS, told: false };
+    noteResumed();
+    return { resumed: [], selling: why ? [] : was, stopped: why ? was : [] };
+  }
+
+  /** 다시 켜진 뒤의 결과를 카톡 하나로 알린다. 확인이 오래 걸리면 먼저 알리고, 끝나면 그 종목만 한 번 더 알린다 */
+  function noteResumed() {
+    if (!resuming) return;
+    const list = resuming.ids.map((id) => ({ id, e: manager.get(id) }));
+    const waiting = list.filter(({ e }) => e.running && e.state.sellOnly === 'check');
+    if (waiting.length && (resuming.told || now() < resuming.until)) return;
+    const name = ({ e }) => korean[e.config.market] || e.config.market;
+    const selling = list.filter(({ e }) => e.running && e.state.sellOnly === 'on');
+    const failed = list.filter(({ e }) => !e.running && e.state.error);
+    if (failed.length) {
+      restored = [...new Set([...restored, ...failed.map((x) => x.id)])];
+      restoredWhy = '서버가 다시 켜졌지만 기록이 맞지 않는 종목은 팔지 않고 멈췄어요(까닭은 카드에 있어요). ';
+    }
+    const text = [
+      selling.length ? '서버가 다시 켜졌어요 · 파는 것은 이어서 하고, 새로 사지는 않아요' : '서버가 다시 켜졌어요',
+      ...failed.map((x) => `⚠ ${name(x)}: ${x.e.state.error}`),
+      ...(waiting.length ? [`⚠ ${waiting.map(name).join(', ')}: 업비트 기록을 확인하는 중이라 아직 팔지 않아요`] : [])
+    ].join('\n');
+    resuming = waiting.length ? { ids: waiting.map((x) => x.id), until: 0, told: true } : null;
+    // 그사이 사용자가 직접 시작하거나 정지했으면 알릴 것이 없다
+    if (!selling.length && !failed.length && !waiting.length) return;
+    const last = store.get(RESTART_KEY);
+    if (!notifySettings().on || (last?.text === text && Math.abs(now() - last.at) < RESUME_REPEAT_MS)) return;
+    store.set(RESTART_KEY, { text, at: now() });
+    try {
+      storage.flush(); // 바로 다시 꺼져도 같은 알림을 되풀이하지 않게
+    } catch (e) {
+      // 다음 저장 때
+    }
+    sendKakao({ id: `live:restart:${bootId}:${waiting.length ? 'wait' : 'done'}`, text: clampText(`${modeLabelOf({ mode: 'live', dryRun: serverInfo.dryRun })} ${text}\n${kstStamp(now())}`) });
   }
 
   /** 종료(Ctrl+C·창 닫기·server.close): 상태를 바로 저장하고 시세·주기 작업을 멈춘다. owner는 그대로(다음 실행 때 이어서) */

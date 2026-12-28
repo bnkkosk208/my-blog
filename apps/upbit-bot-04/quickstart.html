@@ -121,7 +121,7 @@
 <pre>UPBIT_ACCESS_KEY=발급받은 액세스키
 UPBIT_SECRET_KEY=발급받은 시크릿키
 DRY_RUN=true          ← 처음엔 시험 모드
-MAX_ORDER_KRW=500000  ← 1회 최대 50만 원
+MAX_ORDER_KRW=100000  ← 1회 최대 10만 원
 MAX_MARKET_KRW=500000 ← 종목당 총 50만 원
 DAILY_MAX_ORDERS=6    ← 하루 매수 6회
 ALLOWED_MARKETS=KRW-BTC,KRW-ETH</pre>
@@ -144,7 +144,7 @@ ALLOWED_MARKETS=KRW-BTC,KRW-ETH</pre>
         <ol>
           <li>검은 창을 닫아요. <code>.env</code>에서 <code>DRY_RUN=false</code>로 바꾸고 다시 실행해요. 위쪽 띠가 <strong>빨간색</strong>이 되면 실주문 모드예요.</li>
           <li>살 돈은 봇이 정해요. 매일 오전 9시에 총자산(업비트 원화 + 이 봇이 산 코인의 지금 값)을 두 종목에 <strong>반씩</strong> 나눠요. 1회 최대 금액이나 종목당 한도에 걸리면 그 금액까지만 사요.</li>
-          <li>실거래는 서버를 다시 켜면 <strong>정지 상태</strong>로 남아요. 그동안은 9시 매도와 손절도 하지 않으니 바로 다시 시작하세요.</li>
+          <li>서버에서 돌리던 실거래는 서버를 다시 켜면 <strong>파는 것만</strong> 이어서 해요(손절과 9시 매도). 다시 사려면 [시작]을 누르세요.</li>
           <li>종목 보드에서 카드를 눌러 종목을 고른 뒤 <strong>▶ 이 종목 시작</strong>이나 카드의 ▶(여러 종목이면 <strong>전체 시작</strong>)을 눌러요. 체결은 로그 탭과 업비트 앱에서 확인해요.</li>
           <li>바로 정리하려면 종목 카드의 <strong>[매도]</strong>를 눌러요. 예상 금액과 손익을 보여 주고 한 번 더 물어요.</li>
         </ol>
@@ -186,7 +186,7 @@ ALLOWED_MARKETS=KRW-BTC,KRW-ETH</pre>
     <footer>
       탭을 닫아도 계속 돌리려면 앱의 설정 &gt; 실행 위치에서 "서버에서 실행으로 옮기기"를 누르세요. 자동 실행·절전 끄기 방법은 <code>server/README.md</code>의 ⑫에 있어요.<br>
       카톡 알림(매수·9시 매도·손절·매도 실패·아침 요약, 선택, "나와의 채팅"으로 옴·푸시 알림 없음) 설정은 <code>server/README.md</code>의 ⑪을 보세요.<br>
-      자세한 설치 안내는 <code>server/README.md</code>, 면책 고지 전문은 <code>DISCLAIMER.md</code>에 있어요. 앱 버전 v0.1.0 기준.
+      자세한 설치 안내는 <code>server/README.md</code>, 면책 고지 전문은 <code>DISCLAIMER.md</code>에 있어요. 앱 버전 v0.2.0 기준.
     </footer>
   </div>
 </body>

@@ -24,7 +24,7 @@ import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 import { createKakaoSetup } from './ui/kakao-setup.js';
 import { createWakeLock, runNote, wakeNote } from './ui/wake-lock.js';
 
-export const APP_VERSION = '0.1.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '0.2.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -401,6 +401,9 @@ function slotCard(slot) {
   });
 }
 
+/** 사고파는 중인지. 서버가 다시 켜진 뒤 파는 것만 하는 종목은 [시작]을 눌러야 다시 산다 */
+const trading = (e) => !!e?.running && !e.state.sellOnly;
+
 function slotRows() {
   const sel = selected();
   const lock = lockReason();
@@ -427,20 +430,21 @@ function slotRows() {
       changeRate: t?.changeRate,
       view,
       badges,
-      running: e.running,
+      running: trading(e),
+      sellOnly: e.running && !!e.state.sellOnly,
       selected: slot.id === sel.id,
-      toggleDisabled: !!lock || (!e.running && (app.starting || !valid || !allowed)),
+      toggleDisabled: !!lock || (!trading(e) && (app.starting || !valid || !allowed)),
       toggleTitle: lock || (!allowed ? '서버 허용 마켓이 아니에요' : !valid ? '설정 오류를 먼저 고치세요' : ''),
       sellVisible: !!e.state.position,
       sellDisabled: !!lock,
       sellTitle: lock,
-      ariaLabel: `${slotName(slot)}${priceText}, ${e.running ? '실행 중' : '정지'}, ${view.aria}${diff.diff ? `, ${diff.badge.aria}` : ''}${slot.id === sel.id ? ', 선택됨' : ''}`
+      ariaLabel: `${slotName(slot)}${priceText}, ${trading(e) ? '실행 중' : e.running ? '파는 것만 하는 중' : '정지'}, ${view.aria}${diff.diff ? `, ${diff.badge.aria}` : ''}${slot.id === sel.id ? ', 선택됨' : ''}`
     };
   });
 }
 
 function renderRows() {
-  renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, onSettings: openSettings, onSell: sellSlot });
+  renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, onSettings: openSettings, onSell: sellSlot, onStop: (id) => manager.stop(id, '사용자 정지') });
 }
 
 // 슬롯 행 갱신은 묶어서 초당 최대 2회
@@ -471,7 +475,7 @@ function selectSlot(id) {
 async function toggleSlot(id) {
   const e = engineOf(id);
   if (!e) return;
-  if (e.running) {
+  if (trading(e)) {
     manager.stop(id, '사용자 정지');
     return;
   }
@@ -575,6 +579,7 @@ function renderStatus() {
   let text = st === 'error' ? `오류 · ${e.state.error}` : STATUS_TEXT[st];
   if (e.running && e.state.exitOnly) text = '실행 중 · 새 매수 멈춤(하루 한도)';
   if (e.running && e.state.buyBlock) text = `실행 중 · 새 매수 멈춤(${e.state.buyBlock})`;
+  if (e.running && e.state.sellOnly) text = '파는 것만 하고 있어요 · 다시 사려면 [시작]을 누르세요';
   if (st === 'stopped' && e.state.position) text = '정지 · 보유 중(봇이 팔지 않아요)';
   const el = $('bot-status');
   el.textContent = text;
@@ -593,19 +598,20 @@ function updateButtons() {
   $('bot-config').disabled = running || locked;
   $('loss-config').disabled = locked;
   // v2.6 종목 설정 창 아래 줄: 시작/정지 중 하나만, 위쪽에 실행 중·잠금 안내
-  $('start-btn').hidden = running;
+  $('start-btn').hidden = trading(e);
   $('stop-btn').hidden = !running;
-  $('start-btn').disabled = locked || running || app.starting || !formValid() || !serverAllows(slot);
+  $('start-btn').disabled = locked || trading(e) || app.starting || !formValid() || !serverAllows(slot);
   $('start-btn').title = locked ? lockReason() : '';
   $('stop-btn').disabled = locked || !running;
   V.setText($('slot-lock-note'), slotLockNote({ running, lockReason: lockReason() }));
   $('halt-btn').disabled = locked;
   $('resume-btn').disabled = locked;
   $('reset-paper-btn').disabled = locked || anyRunning;
-  $('start-all-btn').disabled = locked || app.starting || !settings.slots.some((s) => !engineOf(s.id)?.running);
+  $('start-all-btn').disabled = locked || app.starting || settings.slots.every((s) => trading(engineOf(s.id)));
   $('stop-all-btn').disabled = locked || !anyRunning;
   $('liquidate-btn').disabled = locked || !settings.slots.some((s) => engineOf(s.id)?.state.position);
-  renderBottomBar(anyRunning);
+  // 파는 것만 하는 종목뿐이면 [전체 시작]을 보인다. 멈추는 것은 [모두 정지]로 한다
+  renderBottomBar(settings.slots.some((s) => trading(engineOf(s.id))));
 }
 
 // v2.7 하단 바(599px 이하): 원래 버튼 상태를 그대로 따라가는 대리 버튼
@@ -955,7 +961,7 @@ async function runStarts(ids) {
 }
 
 async function startAllAction() {
-  const stopped = settings.slots.filter((s) => !engineOf(s.id)?.running);
+  const stopped = settings.slots.filter((s) => !trading(engineOf(s.id)));
   const invalid = stopped.filter((s) => !slotValid(s));
   const disallowed = stopped.filter((s) => slotValid(s) && !serverAllows(s));
   const halt = manager.limits.halted;
@@ -1042,7 +1048,7 @@ async function sellSlot(id) {
   const posMarket = pos.market;
   const price = app.prices[posMarket];
   const net = price > 0 ? pos.qty * price * (1 - (e.feeRate || FEE_RATE)) : 0;
-  const after = e.running ? '오늘은 다시 사지 않고, 다음 오전 9시부터 다시 봐요.' : '이 종목 봇은 정지 상태라, 판 뒤에 다시 사지 않아요.';
+  const after = e.running && e.state.sellOnly ? '판 뒤에는 새로 사지 않아요. 다시 사려면 [시작]을 누르세요.' : e.running ? '오늘은 다시 사지 않고, 다음 오전 9시부터 다시 봐요.' : '이 종목 봇은 정지 상태라, 판 뒤에 다시 사지 않아요.';
   const ok = await confirmDialog('보유분 시장가 매도', [
     `${posMarket} ${V.fmtQty(pos.qty)} ${coinOf(posMarket)}를 시장가로 모두 팔아요.`,
     net ? `예상 금액 약 ${V.fmtKrw(Math.round(net))} · 손익 약 ${V.fmtSignedKrw(Math.round(net - pos.cost)).replace('-', '−')} (${V.fmtSignedPct((net - pos.cost) / pos.cost)}) · 수수료를 뺀 값이고, 팔리는 순간 달라질 수 있어요.` : '현재가를 아직 받지 못해 예상 금액을 계산할 수 없어요.',

@@ -275,7 +275,7 @@ function assertNoKeyText(label, text) {
 
 // ---------- 성공 ----------
 test('버전·기능 이름', () => {
-  assert.equal(VERSION, '0.1.0');
+  assert.equal(VERSION, '0.2.0');
   assert.ok(FEATURES.includes('account-switch'));
 });
 

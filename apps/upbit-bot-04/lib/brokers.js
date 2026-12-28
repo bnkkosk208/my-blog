@@ -196,6 +196,17 @@ export class LiveBroker {
     return Number.isFinite(q) ? q : null;
   }
 
+  /**
+   * 다시 켜진 뒤의 확인용 서버 장부. 결과를 기다리는 주문이 있으면 서버가 업비트에 다시 물어보게 한다
+   * @returns {Promise<{dryRun:boolean, qty:number, pending:boolean}>} pending: 이 종목에 결과를 기다리는 주문이 있음
+   */
+  async ledger(market) {
+    const d = await this.api('GET', '/api/positions?settle=1');
+    const qty = Number(d.live?.[market] || 0);
+    if (!Number.isFinite(qty)) throw new BrokerError('서버 장부를 읽지 못했어요', 'ledger');
+    return { dryRun: !!d.dryRun, qty, pending: !!d.pendingMarkets?.includes(market) };
+  }
+
   async getChance(market) {
     const d = await this.api('GET', `/api/chance?market=${encodeURIComponent(market)}`);
     const c = d.data || d;

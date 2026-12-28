@@ -276,6 +276,7 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 /* v2.6 카드 아래 버튼 줄: ⚙ 설정 · 매도(보유 중일 때만). 매도가 없으면 설정이 가로 전체 */
 .card-actions { display: flex; gap: 8px; padding: 0 14px 12px; min-width: 0; }
 .card-actions .btn { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 0 8px; white-space: nowrap; }
+.card-actions .btn[hidden] { display: none; }
 .card-actions .card-sell { background: var(--bg); border-color: var(--down); color: var(--down); font-weight: 600; }
 .card-actions .card-sell.hot { background: var(--live-btn); border-color: var(--live-btn); color: #fff; }
 .card-actions .btn[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }

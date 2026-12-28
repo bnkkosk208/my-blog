@@ -128,10 +128,11 @@ export const slotConfig = (slot) => ({ market: slot.market });
  * position: { market, qty, avgPrice, cost, enteredAt(주문을 보낸 시각), dryRun, exit(손절선에 닿았거나 일부만 팔려 파는 중 { kind, at }), sold, failTold }
  * dust: 5,000원보다 작아 못 판 나머지 { market, qty, cost, dryRun }, day: 그날의 상태(strategies.js freshDay), tradeNo: 매매 번호
  * last: 마지막 매매 { day, kind, pnl, pnlPct }, buyBlock: 기록이 맞지 않아 새 매수를 멈춘 까닭(다시 시작하면 다시 확인), exitOnly: 하루 한도에 닿아 새 매수만 쉼
+ * sellOnly: 서버가 다시 켜진 뒤 파는 것만 하는 상태. '' 아님 | 'check' 지난 주문과 수량을 확인하는 중(아직 팔지도 않음) | 'on' 파는 것만 함. 사용자가 시작하거나 정지할 때까지 이어진다
  * pendingOrder: 보낸 뒤 결과를 아직 확인하지 못한 주문
  */
 export function freshSlotState() {
-  return { running: false, position: null, dust: null, day: freshDay(), tradeNo: 1, last: null, realizedPnl: 0, lastBeat: null, error: null, buyBlock: '', exitOnly: false, pendingOrder: null };
+  return { running: false, position: null, dust: null, day: freshDay(), tradeNo: 1, last: null, realizedPnl: 0, lastBeat: null, error: null, buyBlock: '', exitOnly: false, sellOnly: '', pendingOrder: null };
 }
 
 /**

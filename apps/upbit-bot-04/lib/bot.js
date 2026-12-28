@@ -24,6 +24,8 @@ const SELL_RETRY_MS = 5 * 1000;
 const SELL_RETRY_MAX_MS = 60 * 1000;
 /** 결과를 모르는 주문은 이만큼 지난 뒤 잔고로 판단한다(아직 처리 중일 수 있어서) */
 export const PENDING_SETTLE_MS = 30 * 1000;
+// 다시 켜진 뒤 지난 주문과 수량을 확인하지 못했을 때 다시 확인하는 간격
+const RESUME_RETRY_MS = [5000, 10000, 20000, 30000, 60000];
 const PRICE_THROTTLE_MS = 1000;
 /** 판단만 하고 바뀐 것이 없을 때(확인 시각만 다름) 저장하는 간격 */
 const QUIET_SAVE_MS = 10 * 1000;
@@ -83,6 +85,9 @@ export class BotEngine extends EventTarget {
     this.buyPausedUntil = 0;
     this.sellPausedUntil = 0;
     this.pendingCheckAt = 0; // 결과를 놓친 주문을 다시 확인할 시각
+    this.resuming = false; // 다시 켜진 뒤의 확인(checkResume)
+    this.resumeTries = 0;
+    this.resumeAt = 0;
     this.lastPriceEval = 0;
     this.busy = false;
     this.orderErrors = 0;
@@ -109,7 +114,7 @@ export class BotEngine extends EventTarget {
   /** 새로 사지 못하게 막는 것이 있는지(돈·시각과 상관없는 것) */
   get blocked() {
     const s = this.state;
-    return !!(s.position || s.pendingOrder || s.exitOnly || s.buyBlock || this.limits.lossHalted || this.quotes.skewed);
+    return !!(s.position || s.pendingOrder || s.exitOnly || s.sellOnly || s.buyBlock || this.limits.lossHalted || this.quotes.skewed);
   }
 
   emit(type, detail) {
@@ -164,9 +169,10 @@ export class BotEngine extends EventTarget {
   }
 
   // ---------- 시작·정지 ----------
-  async start() {
+  /** 사용자가 시작한다. 파는 것만 하던 중이면 다시 사기 시작한다. cancelled: 시작하는 사이 모두 정지를 눌렀는지 */
+  async start({ cancelled = () => false } = {}) {
     if (!this.config) throw new Error('설정이 없어요');
-    if (this.state.running) return;
+    if (this.state.running && !this.state.sellOnly) return;
     await this.orderLock(() => this.resolvePending());
     this.state.error = null;
     this.state.buyBlock = '';
@@ -182,7 +188,9 @@ export class BotEngine extends EventTarget {
     }
     await this.checkHeld();
     await this.checkLedger();
+    if (cancelled()) throw Object.assign(new Error('시작하는 사이 정지했어요'), { code: 'cancelled' });
     this.state.running = true;
+    this.state.sellOnly = '';
     this.state.lastBeat = null;
     this.segment = null;
     this.recheck();
@@ -194,9 +202,72 @@ export class BotEngine extends EventTarget {
   stop(reason = '봇 정지', kind = 'info') {
     if (!this.state.running && kind !== 'error') return;
     this.state.running = false;
+    this.state.sellOnly = '';
     if (kind === 'error') this.state.error = reason;
     this.log(kind, reason);
     this.setStatus();
+  }
+
+  // ---------- 다시 켜졌을 때(실거래) ----------
+  /** 파는 것만 저절로 이어 간다. 지난 주문과 수량을 확인할 때까지는 팔지도 않는다(checkResume) */
+  resumeSelling() {
+    Object.assign(this.state, { running: true, sellOnly: 'check', error: null, lastBeat: null });
+    this.segment = null;
+    this.resumeTries = 0;
+    this.resumeAt = 0;
+    this.recheck();
+    this.setStatus();
+  }
+
+  /** 이어 갈 수 없다: 팔지 않고 정지한 채 까닭을 남긴다(알림은 서버가 한 번에 보낸다) */
+  abortResume(why) {
+    Object.assign(this.state, { running: false, sellOnly: '', error: `${why} — 팔지 않고 멈췄어요. 확인한 뒤 다시 시작하세요` });
+    this.log('warn', this.state.error);
+    this.setStatus();
+  }
+
+  /** 지난 주문의 결과와 수량이 맞으면 파는 것을 시작하고, 맞지 않으면 멈춘다. 확인할 수 없으면 간격을 늘려 다시 본다 */
+  async checkResume() {
+    const checking = () => this.state.running && this.state.sellOnly === 'check';
+    if (!checking() || this.resuming || this.now() < this.resumeAt || !this.quotes.fresh(this.config.market)) return;
+    this.resuming = true;
+    try {
+      const why = await this.orderLock(async () => {
+        if (!checking()) return '';
+        await this.resolvePending();
+        return this.heldMismatch();
+      });
+      if (!checking()) return;
+      if (why) this.abortResume(why);
+      else {
+        this.state.sellOnly = 'on';
+        this.log('info', '파는 것만 이어서 해요 — 다시 사려면 [시작]을 누르세요');
+        this.setStatus();
+      }
+    } catch (e) {
+      if (!this.resumeTries) this.log('warn', `아직 확인하지 못해 팔지 않아요: ${e.message} — 확인될 때까지 다시 봐요`);
+      this.resumeAt = this.now() + RESUME_RETRY_MS[Math.min(this.resumeTries, RESUME_RETRY_MS.length - 1)];
+      this.resumeTries += 1;
+    } finally {
+      this.resuming = false;
+    }
+  }
+
+  /** 봇 기록이 서버 장부, 업비트 잔고와 다르면 그 까닭. 맞으면 ''(1원어치 안 되는 차이는 같다고 본다). 확인할 수 없으면 throw */
+  async heldMismatch() {
+    const { market } = this.config;
+    const book = await this.broker.ledger(market);
+    if (book.dryRun) return this.state.position && !this.state.position.dryRun ? '시험 모드(DRY_RUN)라 실제로 산 코인을 팔 수 없어요' : '';
+    if (book.pending) throw new Error('서버가 지난 주문 결과를 확인하는 중이에요');
+    const mine = this.botQty;
+    const price = this.quotes.freshPrice(market);
+    if (!price) throw new Error('시세가 끊겼어요');
+    const slack = Math.max(qtyTolerance(mine), 1 / price);
+    if (Math.abs(book.qty - mine) > slack) return `서버 장부의 보유 수량(${book.qty})이 봇 기록(${mine})과 달라요`;
+    if (!mine) return '';
+    const c = (await this.broker.getBalance()).coins[coinOf(market)];
+    const have = floor8((c?.qty || 0) + (c?.locked || 0));
+    return have < mine - slack ? `업비트 잔고(${have})가 봇 기록(${mine})보다 적어요` : '';
   }
 
   // ---------- 하루 ----------
@@ -246,7 +317,7 @@ export class BotEngine extends EventTarget {
     const now = this.now();
     const d = this.state.day;
     // 시세를 보고 있어야 받는 사이 목표가를 넘은 것을 알 수 있다
-    if (this.refreshing || d.status !== 'checking' || now < this.nextCheckAt || dayOf(now) !== d.day || now < d.day + CHECK_DELAY_MS || !this.quotes.fresh(market)) return;
+    if (this.state.sellOnly || this.refreshing || d.status !== 'checking' || now < this.nextCheckAt || dayOf(now) !== d.day || now < d.day + CHECK_DELAY_MS || !this.quotes.fresh(market)) return;
     const seq = this.checkSeq;
     this.refreshing = true;
     let list;
@@ -291,6 +362,7 @@ export class BotEngine extends EventTarget {
   /** 1초마다 호출. 시세가 뜸해도 9시와 8시 30분을 놓치지 않는다 */
   async heartbeat() {
     if (!this.state.running) return;
+    await this.checkResume();
     await this.recheckPending();
     await this.evaluate();
     if (this.state.running) await this.refreshDay();
@@ -341,7 +413,7 @@ export class BotEngine extends EventTarget {
       if (result.action === 'buy' && now >= this.buyPausedUntil) {
         if (!day.touchedAt) this.state.day = { ...day, touchedAt: now };
         await this.orderLock(() => this.doBuy());
-      } else if (result.action === 'sell' && now >= this.sellPausedUntil) {
+      } else if (result.action === 'sell' && this.state.sellOnly !== 'check' && now >= this.sellPausedUntil) {
         const r = await this.orderLock(() => this.doSell('auto', position));
         if (!r.ok) this.noteSellFail(position, result.kind);
       } else {

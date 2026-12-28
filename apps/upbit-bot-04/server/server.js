@@ -14,7 +14,7 @@ import { SWITCH_PHRASE, PENDING_RECENT_MS, hashAccessKey, newEpoch, dataFiles, c
 import { START_MARKETS, marketAllowed } from '../lib/slots.js';
 import { createRemoteAuth, hashPin, weakPin, PIN_RE, deviceCookie, clearDeviceCookie, cleanDeviceName } from './devices.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 // /health로 다른 봇과 구분한다
 export const APP_ID = 'upbit-bot-04';
 // v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속) · v2.8 remote: 휴대폰·외부에서 접속(Tailscale serve)
@@ -203,7 +203,7 @@ export function loadConfig(env, { processEnv = process.env } = {}) {
     keyConfigured,
     // v2.10 키가 어디서 왔는지: 'env'(실행 환경 — .env를 고쳐도 무시됨) / 'file'(.env) / 'none'
     keySource: keysFromProcessEnv(processEnv) ? 'env' : keyConfigured ? 'file' : 'none',
-    maxOrderKrw: Number(env.MAX_ORDER_KRW) || 70000,
+    maxOrderKrw: Number(env.MAX_ORDER_KRW) || 100000,
     // 종목 하나에 묶일 수 있는 돈(수수료 포함). 화면 설정과 별개로 서버가 막는다
     maxMarketKrw: Number(env.MAX_MARKET_KRW) || 500000,
     dailyMaxOrders: Number(env.DAILY_MAX_ORDERS) || 6,
@@ -312,6 +312,7 @@ export function createApp(config, {
     // 복사본이 아니라 같은 객체 — v2.10 화면에서 키를 바꾸면 keyConfigured를 여기서 함께 고친다
     serverInfo,
     getEpoch: () => account.epoch,
+    getAccountWarning: () => accountWarning(),
     now,
     log,
     tickMs: engineTickMs,
@@ -511,6 +512,14 @@ export function createApp(config, {
     log('경고: 주문 체결을 아직 확인하지 못했습니다 — 다음 매도 때나 서버를 다시 켤 때 다시 확인합니다');
   }
 
+  // 결과를 모르는 주문을 모두 업비트에 다시 묻는다. 묻는 중이면 겹쳐 묻지 않는다
+  let confirming = null;
+  function confirmPending() {
+    if (!config.keyConfigured) return Promise.resolve([]);
+    confirming ||= Promise.all(ledger.pendingList().map((x) => confirmOrder(x.uuid).catch(() => {}))).finally(() => { confirming = null; });
+    return confirming;
+  }
+
   async function dryEstimateUnits(market, krw) {
     try {
       const r = await fetchImpl(`${UPBIT_API}/v1/ticker?markets=${encodeURIComponent(market)}`, {
@@ -637,6 +646,7 @@ export function createApp(config, {
       if (!MARKET_RE.test(market || '')) return fail(res, 400, 'validation_error', 'market 형식 오류', cors);
       out = await upbit('GET', OPEN_ORDERS_PATH, { market });
     } else if (route === 'GET /api/positions') {
+      if (q.get('settle')) confirmPending().catch(() => {});
       return send(res, 200, { ok: true, dryRun: config.dryRun, ...ledger.snapshot() }, cors);
     } else if (route === 'POST /api/orders') {
       // 이중 실행 방지: 서버 엔진이 실행 주체인 동안 브라우저(옛 화면 등)의 주문은 받지 않는다
@@ -1700,7 +1710,7 @@ export function createApp(config, {
   }
   server.engine = engine;
   // 꺼지기 전에 결과를 못 본 주문: 켤 때 업비트에 다시 물어 장부를 맞춘다
-  server.confirmPending = () => (config.keyConfigured ? Promise.all(ledger.pendingList().map((x) => confirmOrder(x.uuid).catch(() => {}))) : Promise.resolve([]));
+  server.confirmPending = confirmPending;
   server.remoteAuth = remoteAuth;
   server.serverInfo = serverInfo;
   server.account = account;
@@ -1827,7 +1837,7 @@ export function start() {
     server.confirmPending().catch(() => {});
     try {
       const b = await server.engine.boot();
-      if (server.engine.owner === 'server') console.log(`서버 실행 이어서 시작(${server.engine.mode === 'live' ? '실거래 — 종목은 정지 상태, 앱에서 재개' : `모의 — ${b.resumed.length}종목 재개`})`);
+      if (server.engine.owner === 'server') console.log(`서버 실행 이어서 시작(${server.engine.mode === 'live' ? `실거래 — ${b.selling.length}종목은 파는 것만 이어서 함${b.stopped.length ? `, ${b.stopped.length}종목은 정지` : ''}. 다시 사려면 앱에서 [시작]` : `모의 — ${b.resumed.length}종목 재개`})`);
     } catch (e) {
       console.log(`경고: 서버 실행 복원 실패(${e && e.name})`);
     }
