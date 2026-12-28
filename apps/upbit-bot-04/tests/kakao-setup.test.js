@@ -10,6 +10,7 @@ import { createApp, loadConfig } from '../server/server.js';
 import { parseEnv, setKakaoKeys } from '../server/env.js';
 import { defaultSettings2 } from '../lib/slots.js';
 import { formatDailyText, dailyWindow } from '../lib/notify-format.js';
+import { buildReport } from '../server/report.js';
 
 const RH = 'mypc.tail1234.ts.net';
 const ORIGIN = `https://${RH}`;
@@ -261,12 +262,12 @@ test('아침 요약: 9시 10분 뒤 하루 한 번, 실패하면 10분 뒤 다�
 test('아침 요약 문구: 어제 결과·오늘 상태·정지·손실 한도, 종목이 많아도 200자 안', () => {
   const now = NINE + 10 * MIN;
   const row = (market, o = {}) => ({ market, running: true, holding: null, unrealized: 0, day: { status: 'checking', target: 0 }, ...o });
-  const sell = (market, at, pnl) => ({ market, side: 'sell', at: `2026-${at}.000+09:00`, pnl });
+  const sell = (market, at, pnl, kind = 'stop') => ({ market, side: 'sell', at: `2026-${at}.000+09:00`, pnl, sell: kind });
   const report = {
     mode: 'live', dryRun: false, total: { realized: -73 },
     markets: [row('KRW-BTC', { day: { status: 'ready', target: 153400000 } }), row('KRW-ETH', { day: { status: 'rest', target: 5000000 } }), row('KRW-XRP', { running: false })],
     trades: [
-      sell('KRW-ETH', '12-24T09:00:05', -5100), // 어제 산 것을 오늘 9시에 판 것
+      sell('KRW-ETH', '12-24T09:00:05', -5100, 'day'), // 어제 산 것을 오늘 9시에 판 것
       sell('KRW-BTC', '12-23T08:59:59', 99999), // 그제의 매매
       sell('KRW-BTC', '12-23T09:00:01', 1240),
       { market: 'KRW-XRP', side: 'buy', at: '2026-12-23T10:00:00.000+09:00' }
@@ -369,4 +370,15 @@ test('카카오 상태 확인이 예외를 던져도 엔진 주기의 나머지 
   } finally {
     await s.close();
   }
+});
+
+test('아침 요약의 어제 손익: 그제 산 것의 9시 매도와 오늘의 손절은 넣지 않는다', () => {
+  const today = Date.UTC(2026, 11, 24);
+  const H = 3600000;
+  const sale = (at, sell, pnl) => ({ kind: 'sell', market: 'KRW-BTC', at, sell, pnl, pnlPct: 0.01, price: 1, qty: 1, krw: 1, fee: 0, msg: '매도 체결' });
+  const text = (logs) => formatDailyText(buildReport({ mode: 'live', now: today + H, slots: [{ id: 's1', market: 'KRW-BTC' }], states: { s1: { running: true } }, logs }), { now: today + H });
+  const old = sale(today - 24 * H + 1000, 'day', 5000);
+  assert.match(text([old]), /BTC 어제 안 삼/);
+  assert.match(text([old, sale(today + 1000, 'day', 1240)]), /BTC 어제 \+1,240원/);
+  assert.match(text([old, sale(today - 20 * H, 'stop', -900), sale(today + 600000, 'stop', -5000)]), /BTC 어제 −900원/);
 });

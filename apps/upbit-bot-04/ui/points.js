@@ -72,6 +72,9 @@ export function cardView({ state, now, price = 0, plan = null, running, feeRate,
   return { cls: '', ...text, error, alarm: !!position && !!view.selling && (!running || !!position.failTold), aria: [error, text.big, ...text.small].filter(Boolean).join(', ') };
 }
 
+/** 보기 전용 탭의 카드. 이 탭이 읽은 기록은 옛것이라 '정지 중 · 팔지 않아요'로 잘못 보일 수 있다 */
+export const VIEW_ONLY_CARD = { big: '이 탭은 보기 전용', cls: '', small: ['매매 상태는 먼저 연 탭에서 보세요'], alarm: false, error: '', aria: '이 탭은 보기 전용, 매매 상태는 먼저 연 탭에서 보세요' };
+
 /** 보유 중인 종목을 시작하면 바로 팔리는지(아니면 '') */
 export function startSellWarning({ state, now, price = 0 }) {
   const { selling } = dayView({ day: state.day, position: state.position, now, price });

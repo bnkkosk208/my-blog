@@ -13,7 +13,7 @@ import {
   START_MARKETS, MARKET_NAMES, startLimitError, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlot, validateAccount, freshAccountState, normalizeSettings2, defaultSettings2, marketAllowed
 } from './lib/slots.js';
 import * as V from './ui/views.js';
-import { cardView, startSellWarning } from './ui/points.js';
+import { VIEW_ONLY_CARD, cardView, startSellWarning } from './ui/points.js';
 import { renderBoard, renderAccountSummary, acctDiffView, barRunView } from './ui/slots.js';
 import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote, initSheetKeyboard } from './ui/slot-dialog.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog, verifyToken, CONFIRM_PHRASE } from './ui/live-gate.js';
@@ -385,6 +385,7 @@ function renderRecentTrades() {
 
 // ---------- 종목 보드(카드) ----------
 function slotCard(slot) {
+  if (!app.remote && app.tabRole !== 'primary') return VIEW_ONLY_CARD;
   const e = engineOf(slot.id);
   const stale = app.remote ? manager.down || app.feedStatus === 'offline' : !quotes.fresh(slot.market);
   return cardView({
@@ -845,7 +846,8 @@ const DISCARD_TIP = " · 막으려면: 크롬/엣지 설정 > 성능 > '항상 �
 
 function renderRestoreBanner() {
   const list = app.restored || [];
-  $('restore-banner').hidden = !list.length;
+  // 보기 전용 탭에서는 다른 탭의 봇이 돌고 있으므로 '정지 상태로 복원했어요'가 맞지 않는다
+  $('restore-banner').hidden = !list.length || app.tabRole !== 'primary';
   // v2.5 (A) 탭 정리(discard) 뒤 다시 열린 경우 이유와 막는 방법을 함께 보여 준다
   V.setText($('restore-why'), app.discarded ? DISCARD_WHY : app.restoredWhy || '');
   V.setText($('restore-tip'), app.discarded ? DISCARD_TIP : '');

@@ -1,6 +1,6 @@
 // v2.4 카카오톡 매매 알림 문구(순수 함수). 카카오 텍스트 템플릿 한도 200자 이내를 보장한다
 // 값은 로그 항목에서만 가져온다
-import { formatKst } from './candles.js';
+import { DAY_MS, formatKst } from './candles.js';
 import { dayOf, sellName } from './strategies.js';
 import { roundToTick, tickSize, decimalsOf } from './market-rules.js';
 
@@ -171,8 +171,9 @@ export function formatDailyText(report, { korean = {}, now = Date.now(), max = 1
     : stopped === rows.length ? '⚠ 봇이 모두 멈춰 있어요' : stopped ? `⚠ ${stopped}종목이 멈춰 있어요` : '';
   const body = rows.map((r) => {
     const name = [...(korean[r.market] || coinOf(r.market))].slice(0, 10).join('');
-    // 9시 매도는 새 날에 팔리지만 어제의 매매다
-    const sales = (report.trades || []).filter((t) => t.market === r.market && t.side === 'sell' && Date.parse(t.at) >= today - 86400000);
+    // 9시 매도는 새 날에 팔리지만 앞날의 매매다. 어제 9시에 판 것(그제 매매)과 오늘 손절한 것은 넣지 않는다
+    const dayOfSale = (t) => dayOf(Date.parse(t.at)) - (t.sell === 'day' ? DAY_MS : 0);
+    const sales = (report.trades || []).filter((t) => t.market === r.market && t.side === 'sell' && dayOfSale(t) === today - DAY_MS);
     const last = sales.length ? `어제 ${signedKrw(sales.reduce((a, t) => a + (t.pnl || 0), 0))}` : r.holding ? '보유 중' : '어제 안 삼';
     const plan = { ready: `목표가 ${price(r.day?.target)}`, rest: '오늘 쉬는 날', passed: '오늘 안 삼(목표가 지나감)', done: '오늘 끝' }[r.day?.status] || '오늘 확인 중';
     return `${name} ${last} · ${r.running ? plan : '정지'}`;

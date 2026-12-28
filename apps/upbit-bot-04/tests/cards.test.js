@@ -7,10 +7,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acctDiffView } from '../ui/slots.js';
 import { slotLockNote } from '../ui/slot-dialog.js';
-import { cardView, leftText } from '../ui/points.js';
+import { VIEW_ONLY_CARD, cardView, leftText } from '../ui/points.js';
 import { freshDay } from '../lib/strategies.js';
 import { freshSlotState } from '../lib/slots.js';
-import { bench, D0, T0, DAY, MIN, TARGET } from './helpers.js';
+import { bench, fakeLive, orderError, D0, T0, DAY, MIN, SEC, TARGET } from './helpers.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -162,6 +162,30 @@ test('카드는 엔진의 상태를 그대로 보여 준다: 준비됨 → 보�
   assert.match(view().small[1], /^손절가 98,800원/);
   await b.tick(98000);
   assert.match(view().big, /^오늘 끝 · 손절 −5,[\d,]+원 \(−5\.\d%\)$/);
+});
+
+test('카드: 실제 엔진에서 매도 실패와 결과 모르는 주문이 난 때의 글자', async () => {
+  const broker = fakeLive();
+  const b = bench({ mode: 'live', broker });
+  const view = () => cardView({ state: b.st(), now: b.now, price: b.prices['KRW-BTC'], plan: b.m.planView('s1'), running: b.e().running });
+  await b.start(['s1']);
+  await b.tick(TARGET);
+  broker.next.sell = () => { throw orderError({ status: 400 }); };
+  await b.tick(98000);
+  assert.deepEqual([view().big, view().small[0], view().alarm], ['손절 중', '팔지 못했어요 · 다시 시도해요', true]);
+  broker.next.sell = () => { throw orderError({ code: 'unconfirmed' }); };
+  await b.tick(98000, 'KRW-BTC', 6 * SEC);
+  assert.deepEqual([view().big, view().small[0]], ['주문 결과를 확인하는 중', '확인될 때까지 사고팔지 않아요']);
+  await b.go(b.now + MIN);
+  assert.match(view().big, /^오늘 끝 · 손절/, '팔리지 않은 것을 확인하고 다시 팔았다');
+  assert.equal(b.pos(), null);
+});
+
+test('보기 전용 탭: 봇이 도는데 정지했다고 적지 않는다', () => {
+  assert.doesNotMatch(VIEW_ONLY_CARD.aria, /정지|팔지 않아요/);
+  const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+  assert.match(main, /app\.tabRole !== 'primary'\) return VIEW_ONLY_CARD/);
+  assert.match(main, /'restore-banner'\)\.hidden = !list\.length \|\| app\.tabRole !== 'primary'/);
 });
 
 test('leftText: 분은 올림, 0분 아래로 내려가지 않는다', () => {
