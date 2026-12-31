@@ -39,6 +39,7 @@ test('추세 상태마다 글', () => {
   const wait = at({ hist: [[...flat(1040, 51), ...flat(900, 9)], flat(1, 60)] });
   assert.match(wait.title, /^현금 · 50일 기준까지 \+1\.4%, 10일 기준 위$/);
   assert.equal(wait.detail, '둘 다 넘으면 내일 9시에 사요');
+  assert.equal(at({ price: [1100, 1] }).detail, '오늘 이대로 끝나면 내일 9시에 사요');
   assert.equal(at({}, { lock: [true, false] }).title, '10일 평균 때문에 팔았어요 · 최근 10일 최고 종가 1,000원 이상이면 다시 사요');
   assert.match(at({}, { lock: [true, false] }).detail, /50일 기준 1,000원보다도 높아야/);
   assert.equal(at({}, { cash: 9000 }).detail, '돈이 5,000원보다 적어 못 사요');
@@ -52,7 +53,7 @@ test('받기 상태마다 글', () => {
   assert.equal(at({ caughtUp: false, requests: 18, seconds: 180 }, { slots: 2 * SLOTS }).text, '봉을 받는 중 · 약 3분 남음 · 12/30까지 계산했어요');
   assert.equal(at({ caughtUp: false, requests: 4, seconds: 31.5 }, { slots: 0 }).text, '봉을 받는 중 · 약 40초 남음');
   assert.equal(at({ caughtUp: false, requests: 352, seconds: 3700 }, { slots: 0 }).text, '봉을 받는 중 · 약 1시간 2분 남음');
-  assert.equal(at({ net: { kind: 'offline' } }).text, '연결이 끊겨 다시 하고 있어요');
+  assert.equal(at({ net: { kind: 'offline' } }).text, '시세를 받지 못해 다시 하고 있어요');
   assert.equal(at({ net: { kind: 'limit', until: NOW + 41500 } }).text, '업비트가 잠시 쉬라고 했어요. 42초 뒤 다시 받아요');
   assert.equal(at({ net: { kind: 'stopped' } }).retry, true);
   assert.equal(at({}, { slots: 2 * SLOTS }).text, '오늘 첫 봉을 기다려요');
@@ -76,8 +77,8 @@ test('거래 기록과 비교 글', () => {
   assert.equal(ex.logText([0, 0, '반반', -1, '옮김', 1234], DAY).what, '단타 몫 → 추세 몫 1,234원');
   assert.equal(ex.logText([0, 0, '반반', -1, '옮김', -1234], DAY).what, '추세 몫 → 단타 몫 1,234원');
   for (const f of fixtures) for (const x of f.expect.half.log) assert.doesNotMatch(Object.values(ex.logText(x, DAY)).join(), /undefined|NaN/);
-  assert.equal(ex.compareText(203200, 200000), '04호만 했을 때보다 +3,200원 많아요');
-  assert.equal(ex.compareText(200000, 203200), '04호만 했을 때보다 -3,200원 적어요');
+  assert.equal(ex.compareText(203200, 200000), '04호만 했을 때보다 3,200원 많아요');
+  assert.equal(ex.compareText(200000, 203200), '04호만 했을 때보다 3,200원 적어요');
   assert.equal(ex.compareText(200000.2, 200000), '04호만 했을 때와 같아요');
   assert.equal(ex.signedPercent(-0.0001), '0.0%');
 });

@@ -77,6 +77,9 @@ export function createFeed({
   }
 
   function plan() {
+    // 빠르던 기기 시계를 바로잡으면 앞날로 적힌 시각은 버린다
+    for (const c of coins) if (c.at > now()) c.at = null;
+    if (dailyDue - now() > MINUTE) dailyDue = 0;
     if (daily.includes(null) && now() < dailyDue) return [];
     return planRequests({
       startDay: meta.startDay,

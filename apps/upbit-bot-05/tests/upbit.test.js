@@ -179,6 +179,18 @@ test('기기 시계가 늦어도 앞쪽을 건너뛰지 않고, 시계 안내를
   assert.equal(feed.status.clock, true);
 });
 
+test('빠르던 기기 시계를 바로잡으면 기다리지 않고 다시 받는다', async () => {
+  const { clock, make } = setup({ days: 6 });
+  let fast = 3 * 60 * 60000;
+  const feed = make({ now: () => clock.t + fast });
+  feed.start(START_DAY, 200000);
+  await feed.run();
+  fast = 0;
+  assert.equal(feed.status.clock, true);
+  await feed.run();
+  assert.equal(feed.status.clock, false);
+});
+
 test('기기 시계가 빨라 시작일이 앞날이면 계산하지 않는다', async () => {
   const { clock, make } = setup({ days: 1 });
   let n = 0;

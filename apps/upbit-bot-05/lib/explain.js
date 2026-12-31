@@ -101,11 +101,12 @@ export function trendStatus(today, trend, k) {
     };
   }
   const place = (name, level, over) => (over ? `${name} 기준 위` : `${name} 기준까지 ${gap(level)}`);
+  const ready = price > avg50 && price >= avg10;
   const short = Math.min(trend.cash, valueOf(trend, today.price) / 2) < MIN_BUY;
   return {
     held: false,
     title: `현금 · ${place('50일', avg50, price > avg50)}, ${place('10일', avg10, price >= avg10)}`,
-    detail: short ? '돈이 5,000원보다 적어 못 사요' : '둘 다 넘으면 내일 9시에 사요',
+    detail: short ? '돈이 5,000원보다 적어 못 사요' : ready ? '오늘 이대로 끝나면 내일 9시에 사요' : '둘 다 넘으면 내일 9시에 사요',
   };
 }
 
@@ -139,7 +140,7 @@ export function shareResults({ state, today, log }, startKrw) {
 export function compareText(half, only04) {
   const diff = Math.round(half) - Math.round(only04);
   if (!diff) return '04호만 했을 때와 같아요';
-  return `04호만 했을 때보다 ${signedWon(diff)} ${diff > 0 ? '많아요' : '적어요'}`;
+  return `04호만 했을 때보다 ${won(Math.abs(diff))} ${diff > 0 ? '많아요' : '적어요'}`;
 }
 
 function leftText(seconds) {
@@ -160,7 +161,7 @@ export function feedText(status, { startDay, slots, now, elsewhere = false }) {
   if (kind === 'limit') {
     return { text: `업비트가 잠시 쉬라고 했어요. ${Math.max(1, Math.ceil((until - now) / 1000))}초 뒤 다시 받아요`, retry: false };
   }
-  if (kind === 'offline') return { text: '연결이 끊겨 다시 하고 있어요', retry: false };
+  if (kind === 'offline') return { text: '시세를 받지 못해 다시 하고 있어요', retry: false };
   const nextDay = startDay + Math.floor(slots / SLOTS);
   if (status.waitingFirstDay || (status.caughtUp && slots % SLOTS === 0 && dayOf(now) >= nextDay)) {
     return { text: '오늘 첫 봉을 기다려요', retry: false };
