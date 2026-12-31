@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>업비트 봇 05호 (모의투자 · 단타 반, 추세 반)</title>
+  <meta name="description" content="가상 돈의 반은 04호 단타 규칙, 반은 10일·50일 평균 추세 규칙으로 굴려 04호만 했을 때와 나란히 비교하는 모의투자">
+  <script>
+    // 블로그에 저장된 테마를 먼저 반영해 깜빡임을 줄인다
+    try {
+      const savedTheme = localStorage.getItem('theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.setAttribute('data-theme', savedTheme);
+    } catch (e) {
+      // 저장소를 못 읽으면 기기 설정을 따른다
+    }
+  </script>
+  <meta name="theme-color" content="#166534">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css?v=0.1.0">
+  <!-- 옛 스크립트와 섞이지 않게 모든 모듈에 버전을 붙인다(package.json과 같게) -->
+  <script type="importmap">
+{
+  "imports": {
+    "./lib/candles.js": "./lib/candles.js?v=0.1.0",
+    "./lib/explain.js": "./lib/explain.js?v=0.1.0",
+    "./lib/feed.js": "./lib/feed.js?v=0.1.0",
+    "./lib/replay.js": "./lib/replay.js?v=0.1.0",
+    "./lib/store.js": "./lib/store.js?v=0.1.0",
+    "./lib/upbit.js": "./lib/upbit.js?v=0.1.0",
+    "./ui/chart.js": "./ui/chart.js?v=0.1.0",
+    "./ui/view.js": "./ui/view.js?v=0.1.0"
+  }
+}
+  </script>
+  <script type="module" src="./main.js?v=0.1.0"></script>
+</head>
+<body>
+  <div class="paper-band">모의투자 · 실제 돈은 쓰지 않아요</div>
+  <header class="top">
+    <h1>업비트 봇 <span class="badge">05호</span></h1>
+    <p class="muted">반은 04호 단타 규칙, 반은 추세 규칙으로 굴려요</p>
+  </header>
+
+  <main class="layout">
+    <form id="start" class="card" novalidate hidden>
+      <h2><label for="amount">얼마로 시작할까요?</label></h2>
+      <div class="amount-row">
+        <input id="amount" type="text" inputmode="numeric" autocomplete="off" value="200,000" aria-describedby="amount-error start-note">
+        <span>원</span>
+        <button type="submit" class="btn primary">시작</button>
+      </div>
+      <p id="amount-error" class="error" role="alert"></p>
+      <p id="start-note" class="muted small"></p>
+    </form>
+
+    <div id="app" hidden>
+      <section class="card feed" aria-label="받기 상태">
+        <p id="feed-text"></p>
+        <button type="button" class="btn" id="retry" hidden>다시 받기</button>
+        <p id="save-note" class="warn small" hidden>이 브라우저에 저장하지 못했어요. 닫으면 다시 받아야 해요</p>
+        <p id="clock-note" class="warn small" hidden>기기 시계를 확인해 주세요</p>
+      </section>
+
+      <div id="result" hidden>
+        <section class="card" aria-labelledby="total-title">
+          <h2 id="total-title">총 평가금액 <span class="tag" id="today-tag">오늘은 진행 중</span></h2>
+          <p class="total num" id="total"></p>
+          <p class="num" id="total-profit"></p>
+          <p class="compare" id="compare"></p>
+          <p class="muted small num" id="only04"></p>
+          <div id="chart" class="chart"></div>
+        </section>
+        <section class="card" id="swing" aria-labelledby="swing-title">
+          <h2 id="swing-title">단타 몫 <span class="muted small">04호 규칙</span></h2>
+          <p class="num share" data-money></p>
+          <dl data-coins></dl>
+        </section>
+        <section class="card" id="trend" aria-labelledby="trend-title">
+          <h2 id="trend-title">추세 몫 <span class="muted small">오늘 종가까지 넣은 기준</span></h2>
+          <p class="num share" data-money></p>
+          <dl data-coins></dl>
+        </section>
+        <section class="card" aria-labelledby="log-title">
+          <h2 id="log-title">거래 기록</h2>
+          <p id="log-empty" class="muted">아직 거래가 없어요</p>
+          <ol id="log" class="log"></ol>
+          <button type="button" class="btn wide" id="more" hidden>더 보기</button>
+        </section>
+      </div>
+    </div>
+
+    <section class="card folds" aria-label="설명">
+      <details>
+        <summary>어떤 규칙인가요?</summary>
+        <h3>단타 몫 (04호 규칙)</h3>
+        <ul>
+          <li>오늘 9시 값에서 어제 움직인 폭의 60%만큼 오르면 사요. 어제 종가가 20일 평균보다 높을 때만이에요.</li>
+          <li>산 값에서 5% 내리면 바로 팔고 그날은 더 사지 않아요.</li>
+          <li>오전 9시마다 팔아요. 비용을 빼도 이익이고 지난 하루가 올랐으면 하루 더 들어요.</li>
+        </ul>
+        <h3>추세 몫</h3>
+        <ul>
+          <li>하루 종가가 50일 평균보다 높고 10일 평균 이상이면 다음 날 9시에 사요.</li>
+          <li>50일 평균 이하가 되거나 10일 평균보다 낮아지면 다음 날 9시에 팔아요.</li>
+          <li>10일 평균 때문에 팔았으면 앞 10일의 최고 종가 이상으로 올라와야 다시 사요.</li>
+        </ul>
+        <h3>함께</h3>
+        <ul>
+          <li>비트코인과 이더리움만 해요. 사고팔 때마다 0.1%씩 비용을 빼요.</li>
+          <li>30일마다 두 몫을 다시 반반으로 맞춰요. 코인은 팔지 않고 남는 현금만 옮겨요.</li>
+          <li>“04호만”은 04호의 매매 규칙만 같은 값으로 계산한 것이에요. 내 04호 앱 계좌와는 달라요.</li>
+          <li>화면을 켜 두지 않아도 돼요. 다시 열면 지난 시세를 받아 처음부터 계산해요.</li>
+        </ul>
+      </details>
+      <details>
+        <summary>과거 성적</summary>
+        <table>
+          <thead><tr><th scope="col">기간</th><th scope="col">반반(05호)</th><th scope="col">04호만</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">2018~20</th><td>+820% (27%)</td><td>+817% (21%)</td></tr>
+            <tr><th scope="row">2021~22</th><td>+218% (20%)</td><td>+191% (16%)</td></tr>
+            <tr><th scope="row">2023~24</th><td>+160% (12%)</td><td>+119% (21%)</td></tr>
+            <tr><th scope="row">2025~26</th><td>+47% (11%)</td><td>+47% (13%)</td></tr>
+            <tr><th scope="row">2022년만</th><td>0% (12%)</td><td>+12% (12%)</td></tr>
+          </tbody>
+        </table>
+        <p class="muted small">괄호는 가장 많이 빠졌을 때의 손실폭이에요.</p>
+        <p class="small">여러 방법 중 고른 결과라 실제는 더 나쁠 수 있고, 수익을 보장하지 않아요.</p>
+      </details>
+      <details>
+        <summary>약점</summary>
+        <p>2022년 같은 내림장에서는 04호만 한 쪽이 나았어요. 2018~22년에는 더 크게 빠진 때도 있었어요. 값이 오르내리기만 하면 추세 몫이 사고팔기를 되풀이하며 손해가 날 수 있어요. 추세 몫은 하루 한 번만 보므로 낮에 급락해도 바로 팔지 않아요.</p>
+      </details>
+    </section>
+
+    <button type="button" class="btn wide" id="reset" hidden>처음부터 다시</button>
+  </main>
+
+  <dialog id="reset-dialog" aria-labelledby="reset-title">
+    <h2 id="reset-title">처음부터 다시 할까요?</h2>
+    <p>시작 날짜, 시작 금액, 받아 둔 봉이 지워지고 오늘부터 새로 시작해요. 되돌릴 수 없어요</p>
+    <form method="dialog" class="dialog-actions">
+      <button class="btn" value="cancel">취소</button>
+      <button class="btn danger" value="reset">지우고 다시</button>
+    </form>
+  </dialog>
+  <noscript><p class="layout">자바스크립트를 켜야 볼 수 있어요.</p></noscript>
+</body>
+</html>
