@@ -1,0 +1,975 @@
+// v2.5 서버 엔진 호스트(B안): 브라우저 탭을 닫아도 봇이 돌도록 로컬 서버가 기존 엔진(lib/*)을 그대로 돌린다
+// - 엔진 코드는 새로 쓰지 않는다: BotManager·BotEngine·브로커·전략·캔들 캐시·시세 피드를 import해서 얇게 연결만 한다
+// - 저장은 브라우저 localStorage와 같은 키·값(settings2, bot2:<mode>, paper, logs:<mode>)을 server/data/engine.json에
+// - 실행 주체(owner)는 하나: 'server'면 브라우저는 원격 보기만, /api/orders는 서버 엔진(X-Engine-Key)만 받는다(server.js)
+// - 실거래 주문은 기존 /api/orders 루프백(허용 마켓·최대 금액·하루 횟수·DRY_RUN·장부 검사 그대로)
+// - 실거래 "무장(armed)"은 메모리에만: 서버를 다시 켜면 실거래 진입 확인('실거래 시작')을 다시 거쳐야 산다. 그 전에는 돌던 종목의 매도만 이어 간다
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { createStore } from '../lib/store.js';
+import { createPublicClient, createPriceFeed, normalizeMarkets, POLL_MS } from '../lib/upbit-public.js';
+import { createCandleCache } from '../lib/candle-cache.js';
+import { BotManager } from '../lib/bot-manager.js';
+import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
+import { createPriceBook } from '../lib/price-book.js';
+import { PARTS, PART_NAMES, SETTINGS_KEY, START_MARKETS, partOf, MARKET_NAMES, botKey, normalizeSettings2, validateSlot, validateAccount, freshAccountState, startLimitError, marketAllowed } from '../lib/slots.js';
+import { kstStamp, clampText, formatDailyText, dailyWindow, modeLabelOf } from '../lib/notify-format.js';
+import { kstDateKey } from '../lib/candles.js';
+import { normalizeNotifySettings, notifyPlan, haltPlan } from '../ui/notify.js';
+import { createFileStorage } from './file-storage.js';
+import { writeFreshEngine } from './account-switch.js';
+import { buildReport, reportDue, writeReport } from './report.js';
+
+export const CONFIRM_PHRASE = '실거래 시작';
+// v2.8 원격(휴대폰) 확인 문구
+export const LIQUIDATE_PHRASE = '전량 매도';
+export const RESET_PHRASE = '모의 계좌 초기화';
+export const META_KEY = 'engine';
+export const DAILY_KEY = 'notify-daily'; // 마지막으로 아침 요약을 보낸 날(서버를 다시 켜도 하루 한 번)
+export const MAX_LOGS = 2000;
+const MODES = ['paper', 'live'];
+const RETRY_DELAYS_MS = [5000, 30000];
+const LIVE_BALANCE_MS = 30000;
+/** 답 없는 시세 요청 하나가 뒤에 선 요청(시세·재연결)을 몇 분씩 막지 않게 끊는다 */
+const PUBLIC_TIMEOUT_MS = 10000;
+/** 다시 켜진 알림: 확인이 끝나길 기다리는 시간, 같은 내용을 다시 보내지 않는 시간(서버가 켜졌다 꺼지기를 되풀이할 때) */
+const RESUME_WAIT_MS = 60 * 1000;
+const RESUME_REPEAT_MS = 10 * 60 * 1000;
+export const RESTART_KEY = 'notify-restart';
+const MARKETS_REFRESH_MS = 24 * 3600 * 1000;
+
+function makeLock() {
+  let tail = Promise.resolve();
+  return (fn) => {
+    const run = tail.then(fn, fn);
+    tail = run.catch(() => {});
+    return run;
+  };
+}
+
+const res = (status, body) => ({ status, body });
+const ok = (body = {}) => res(200, { ok: true, ...body });
+const bad = (status, code, message, extra = {}) => res(status, { ok: false, status, code, message, ...extra });
+
+/**
+ * v2.8 실거래에서 금액·한도를 늘리는 설정 변경인지(원격이면 PIN을 받는다)
+ * - 계좌: 하루 최대 주문 횟수 증가, 하루 손실 한도 끄기·% 증가, 전체 손실 한도 % 증가
+ * - 종목: 1회 최대 주문금액(실거래, 0=제한 없음) 증가
+ */
+export function raisesLimits(prev, next) {
+  if (!prev || !next) return false;
+  const pa = prev.account || {};
+  const na = next.account || {};
+  const cap = (v) => (Number(v) > 0 ? Number(v) : Infinity); // 0은 제한 없음
+  if (cap(na.dailyMaxOrders) > cap(pa.dailyMaxOrders)) return true;
+  const pl = pa.dailyLossLimit || {};
+  const nl = na.dailyLossLimit || {};
+  if (pl.on && (!nl.on || Number(nl.pct) > Number(pl.pct))) return true;
+  if (Number(na.maxLossPct) > Number(pa.maxLossPct)) return true;
+  return (next.slots || []).some((n) => {
+    const p = (prev.slots || []).find((s) => s.id === n.id);
+    return !!p && cap(n.safety?.maxOrderLive) > cap(p.safety?.maxOrderLive);
+  });
+}
+
+/**
+ * v2.8 원격 요청의 재확인(PIN·확인 문구). 로컬이면 null
+ * @param {object|undefined} ctx { channel, checkPin(pin):'ok'|'unset'|'missing'|'bad'|'locked'|'locked-now', pinConfigured, onPinLocked }
+ */
+export function remoteGate(ctx, body, { pin = false, phrase = null } = {}) {
+  if (!ctx || ctx.channel !== 'remote') return null;
+  if (pin && !ctx.pinConfigured) return bad(403, 'remote_pin_required', '원격 PIN이 설정되지 않아 휴대폰에서는 이 동작을 할 수 없어요(PC에서 하거나 .env에 REMOTE_PIN을 넣고 서버를 다시 켜세요)');
+  const needPhrase = !!phrase && body?.confirmPhrase !== phrase;
+  const pinGiven = typeof body?.pin === 'string' && body.pin !== '';
+  const need = { pin: !!pin, phrase: phrase || null };
+  if (needPhrase || (pin && !pinGiven)) {
+    return bad(403, 'pin_required', pin ? (phrase ? `PIN과 확인 문구 "${phrase}"를 입력해 주세요` : 'PIN을 입력해 주세요') : `확인 문구 "${phrase}"를 입력해 주세요`, { need });
+  }
+  if (!pin) return null;
+  const r = ctx.checkPin(body.pin);
+  if (r === 'ok') return null;
+  if (r === 'locked' || r === 'locked-now') {
+    if (r === 'locked-now') ctx.onPinLocked?.();
+    return bad(429, 'pin_locked', 'PIN을 5번 틀려 원격 위험 동작을 30분간 잠갔어요');
+  }
+  if (r === 'unset') return bad(403, 'remote_pin_required', '원격 PIN이 설정되지 않았어요');
+  return bad(401, 'pin_wrong', 'PIN이 맞지 않아요', { need });
+}
+
+/** 실행 중 종목 비교용(이 값이 바뀌면 실행 중 설정 변경) */
+const slotSig = (s) => JSON.stringify(s.safety);
+
+/**
+ * @param {object} o
+ * @param {string} o.file server/data/engine.json
+ * @param {Function} [o.fetchImpl] 업비트 공개 시세 REST(Node fetch — Origin 헤더 없음)
+ * @param {Function|null} [o.WebSocketImpl] Node 22+ 내장 WebSocket. 없으면 시세를 2초 REST 폴링으로 대체
+ * @param {object|null} [o.kakao] server/kakao.js 인스턴스(서버가 직접 카톡 전송)
+ * @param {()=>string} o.getLiveBase 실거래 주문 루프백 주소(http://127.0.0.1:포트)
+ * @param {string} o.localToken 루프백 요청의 X-Local-Token
+ * @param {string} o.engineKey 루프백 요청의 X-Engine-Key(서버 시작 때 무작위, 메모리에만)
+ * @param {Function} [o.ordersFetch] 루프백 fetch
+ * @param {{keyConfigured:boolean, allowedMarkets:string[], dryRun:boolean}} o.serverInfo 서버가 넘긴 객체를 그대로 쓴다(복사하지 않음) — v2.10 화면에서 키를 바꾸면 server.js가 keyConfigured를 고친다
+ */
+export function createEngineHost({
+  file,
+  fetchImpl = (...a) => globalThis.fetch(...a),
+  WebSocketImpl = globalThis.WebSocket || null,
+  kakao = null,
+  getLiveBase = () => '',
+  localToken = '',
+  engineKey = crypto.randomBytes(24).toString('base64url'),
+  ordersFetch = (...a) => globalThis.fetch(...a),
+  orderPoll = {},
+  serverInfo = { keyConfigured: false, allowedMarkets: [], dryRun: true },
+  // v2.17 계정 표시값(초기화할 때마다 바뀜). 옛 계정의 기록·설정을 가진 화면을 가려낸다
+  getEpoch = () => '',
+  // 지금 키가 실거래 기록을 만든 계정의 키와 다르면 그 안내, 아니면 ''
+  getAccountWarning = () => '',
+  now = () => Date.now(),
+  log = console.log,
+  tickMs = 1000,
+  saveIntervalMs = 1000,
+  pollMs = POLL_MS,
+  setTimer = (fn, ms) => setTimeout(fn, ms),
+  // 하루 요약 파일 폴더(spec 11장)
+  reportDir = path.join(path.dirname(file), 'report'),
+  version = ''
+} = {}) {
+  const storage = createFileStorage(file, { log, minIntervalMs: saveIntervalMs, now });
+  const store = createStore({ storage });
+  let bootId = crypto.randomBytes(6).toString('hex');
+  const lock = makeLock();
+  const alertSeen = new Map();
+  const warnSeen = new Map();
+  let meta = { owner: 'none', mode: 'paper', ...(store.get(META_KEY) || {}) };
+  if (!MODES.includes(meta.mode)) meta.mode = 'paper';
+  let settings = null;
+  let manager = null;
+  let feed = null;
+  let client = null;
+  let cache = null;
+  let ticker = null;
+  let armed = false;
+  let restored = [];
+  let restoredWhy = '';
+  let resuming = null; // 다시 켜진 뒤 결과를 알리지 않은 종목 { ids, until, told }
+  let seq = 0;
+  let recent = [];
+  let logs = { paper: [], live: [] };
+  let quotes = createPriceBook({ now });
+  let tickers = {};
+  let feedState = { status: '', reason: '' };
+  const korean = { ...MARKET_NAMES };
+  let marketsAt = 0;
+  let liveBalance = null;
+  let liveBalanceAt = 0;
+  let liveBalanceBusy = false;
+  let startedAt = null;
+  let starting = false;
+  // v2.17 계정 바꾸기: locked면 조작을 받지 않고, gen이 바뀌면 그 전에 시작한 작업은 저장·로그·알림을 하지 못한다
+  let locked = false;
+  let gen = 0;
+  let dailyBusy = false;
+  let dailyNextAt = 0;
+  let reportTriedAt = 0;
+
+  function loadSettings() {
+    settings = normalizeSettings2(store.get(SETTINGS_KEY));
+    if (settings) settings.notify = normalizeNotifySettings(settings.notify);
+  }
+
+  function loadLogs() {
+    logs = { paper: store.get('logs:paper', []) || [], live: store.get('logs:live', []) || [] };
+  }
+
+  function saveMeta() {
+    store.set(META_KEY, { owner: meta.owner, mode: meta.mode, at: now() });
+  }
+
+  loadSettings();
+  loadLogs();
+  if (meta.owner === 'server' && !settings) meta.owner = 'none';
+
+  // ---------- 로그·알림 ----------
+  function addLog(entry) {
+    const e = { ...entry };
+    const list = logs[e.mode] || logs[meta.mode];
+    list.unshift(e);
+    if (list.length > MAX_LOGS) list.length = MAX_LOGS;
+    store.set(`logs:${e.mode}`, list);
+    seq += 1;
+    recent.push({ ...e, seq });
+    if (recent.length > MAX_LOGS) recent = recent.slice(-MAX_LOGS);
+    notifyLog(e);
+    return e;
+  }
+
+  const notifySettings = () => normalizeNotifySettings(settings?.notify);
+
+  function warnOnce(out) {
+    const key = out.code || 'fail';
+    const t = now();
+    if (t - (warnSeen.get(key) || -Infinity) < 10 * 60 * 1000) return;
+    warnSeen.set(key, t);
+    addLog({ at: t, mode: meta.mode, kind: 'warn', market: '', msg: `카톡 알림 실패: ${out.message || out.code}` });
+  }
+
+  function sendKakao(plan, tries = 0, g = gen) {
+    if (!kakao || !kakao.configured || g !== gen) return;
+    Promise.resolve()
+      .then(() => (g === gen ? kakao.send(plan) : { ok: true }))
+      .then((out) => {
+        if (out?.ok || g !== gen) return;
+        if (out?.retryable && tries < RETRY_DELAYS_MS.length) {
+          setTimer(() => sendKakao(plan, tries + 1, g), RETRY_DELAYS_MS[tries]);
+          return;
+        }
+        warnOnce(out || { code: 'fail' });
+      })
+      .catch(() => {});
+  }
+
+  function notifyLog(entry) {
+    try {
+      if (entry.kind === 'warn' && String(entry.msg).startsWith('카톡 알림 실패')) return;
+      const plan = notifyPlan(entry, notifySettings(), { korean: korean[entry.market] || '', now: now(), alertSeen });
+      if (plan) sendKakao(plan);
+    } catch (e) {
+      // 알림은 매매에 영향을 주지 않는다
+    }
+  }
+
+  // ---------- 엔진 ----------
+  function makeBroker(mode) {
+    const g = gen;
+    if (mode === 'paper') {
+      return new PaperBroker({
+        load: () => store.get('paper'),
+        save: (acc) => { if (g === gen) store.set('paper', acc); },
+        getPrice: quotes.freshPrice,
+        slippage: (settings?.slippage || 0) / 100,
+        initialKrw: PAPER_INITIAL_KRW,
+        now
+      });
+    }
+    // 실거래: 같은 서버의 /api/orders로(기존 검증 그대로). 서버 엔진 요청임을 X-Engine-Key로 알린다
+    return new LiveBroker({
+      baseUrl: getLiveBase(),
+      getToken: () => localToken,
+      botId: 'upbitbot05',
+      now,
+      ...orderPoll,
+      fetchImpl: (url, opts = {}) => ordersFetch(url, { ...opts, headers: { ...(opts.headers || {}), 'X-Engine-Key': engineKey } })
+    });
+  }
+
+  function onTicker(t) {
+    if (!quotes.note(t)) return;
+    tickers[t.market] = { market: t.market, price: t.price, changeRate: t.changeRate, accTradePrice24h: t.accTradePrice24h, ts: t.ts };
+    manager?.onPrice(t.market);
+  }
+
+  function loadMarkets() {
+    if (!client || now() - marketsAt < MARKETS_REFRESH_MS) return;
+    marketsAt = now();
+    client.getMarkets().then((list) => {
+      for (const m of normalizeMarkets(list)) korean[m.market] = m.korean;
+    }).catch(() => { marketsAt = 0; });
+  }
+
+  function refreshLiveBalance(force = false) {
+    if (!manager || manager.mode !== 'live' || liveBalanceBusy) return;
+    if (!force && now() - liveBalanceAt < LIVE_BALANCE_MS) return;
+    liveBalanceBusy = true;
+    liveBalanceAt = now();
+    const g = gen;
+    manager.broker.getBalance().then((b) => {
+      if (g !== gen) return;
+      liveBalance = b;
+      manager?.noteBalance(b);
+    }).catch(() => {}).finally(() => { if (g === gen) liveBalanceBusy = false; });
+  }
+
+  function notePaperBalance() {
+    const m = manager;
+    if (m?.mode === 'paper') m.broker.getBalance().then((b) => m.noteBalance(b)).catch(() => {});
+  }
+
+  /** 하루 한 번(KST 06시 이후) 요약 파일을 만든다. 실패하면 한 시간 뒤 다시 */
+  function reportIfDue() {
+    if (locked || now() - reportTriedAt < 60 * 1000) return;
+    reportTriedAt = now();
+    try {
+      if (reportDue(reportDir, now())) writeReport(reportDir, currentReport(), now());
+    } catch (e) {
+      reportTriedAt = now() + 60 * 60 * 1000;
+      log(`경고: 하루 요약 파일을 만들지 못했습니다(${e.code || e.name})`);
+    }
+  }
+
+  /** v0.6 아침 요약 카톡: 하루 봉 판단 뒤 하루 한 번. 못 보내면 10분 뒤 다시(정오까지) */
+  function dailyNotifyIfDue() {
+    const t = now();
+    const s = notifySettings();
+    if (locked || dailyBusy || t < dailyNextAt || !s.on || !s.daily || !dailyWindow(t)) return;
+    if (meta.mode === 'paper' && !s.paper) return;
+    if (!kakao?.configured || (kakao.status && !kakao.status().connected)) return;
+    const day = kstDateKey(t);
+    if (store.get(DAILY_KEY) === day) return;
+    const g = gen;
+    dailyBusy = true;
+    dailyNextAt = t + 10 * 60 * 1000;
+    Promise.resolve()
+      .then(() => kakao.send({ id: `daily:${meta.mode}:${day}`, text: formatDailyText(currentReport(), { korean, now: t }) }))
+      .then((out) => {
+        if (g !== gen) return;
+        if (out?.ok) store.set(DAILY_KEY, day);
+        else warnOnce(out || { code: 'fail' });
+      })
+      .catch(() => {})
+      .finally(() => { dailyBusy = false; });
+  }
+
+  function currentReport() {
+    return buildReport({
+      mode: manager.mode, version, dryRun: serverInfo.dryRun, now: now(), slots: settings.slots, states: manager.states(), price: quotes.price,
+      plans: Object.fromEntries(settings.slots.map((s) => [s.id, manager.planView(s.id)])),
+      account: manager.data.account, maxLossPct: settings.account.maxLossPct, logs: logs[manager.mode]
+    });
+  }
+
+  function tick() {
+    if (!manager) return;
+    try {
+      manager.heartbeat();
+      noteResumed();
+      reportIfDue();
+      loadMarkets();
+      refreshLiveBalance();
+      notePaperBalance();
+      dailyNotifyIfDue(); // 맨 끝: 여기서 예외가 나도 위의 일은 이미 끝났다(Review)
+    } catch (e) {
+      // 다음 주기에
+    }
+  }
+
+  function startEngine(mode) {
+    stopEngine();
+    const g = gen;
+    meta.mode = mode;
+    client = createPublicClient({
+      fetchImpl: (url, opts = {}) => fetchImpl(url, { ...opts, signal: AbortSignal.timeout(PUBLIC_TIMEOUT_MS) }),
+      minIntervalMs: 0,
+      originGuard: true,
+      onOriginLimit: () => {
+        log('경고: 업비트가 이 서버의 시세 요청에 Origin 한도(10초 1회)를 적용했습니다 — 요청 간격을 10.5초로 늘립니다');
+      }
+    });
+    cache = createCandleCache({ fetchCandles: (unit, market, opts) => client.getCandles(unit, market, 200, undefined, opts), now });
+    quotes = createPriceBook({ now });
+    liveBalance = null;
+    liveBalanceAt = 0;
+    manager = new BotManager({
+      mode,
+      broker: makeBroker(mode),
+      getCandles: (unit, market, opts) => cache.get(unit, market, opts),
+      quotes,
+      load: () => store.get(botKey(mode)),
+      save: (d) => { if (g === gen) store.set(botKey(mode), d); },
+      getAccountSettings: () => settings.account,
+      getCaps: () => (mode === 'live' ? { maxOrderKrw: serverInfo.maxOrderKrw, maxMarketKrw: serverInfo.maxMarketKrw, buysLeft: serverInfo.buysLeft, dryRun: serverInfo.dryRun } : {}),
+      commit: () => { if (g === gen) storage.flush(); }
+    });
+    manager.addEventListener('log', (ev) => {
+      if (g !== gen) return;
+      // 시험 모드(DRY_RUN)의 신호 알림은 보유가 없어도 실제 돈과 헷갈리지 않게 표시한다
+      const dry = mode === 'live' && serverInfo.dryRun && ev.detail.notice;
+      addLog(dry ? { ...ev.detail, dryRun: true } : ev.detail);
+    });
+    manager.addEventListener('fill', () => { if (g === gen) refreshLiveBalance(true); });
+    manager.addEventListener('halt', (ev) => {
+      if (g !== gen) return;
+      try {
+        const plan = haltPlan({ mode, reason: ev.detail.reason, all: ev.detail.all, at: now() }, notifySettings());
+        if (plan) sendKakao(plan);
+      } catch (e) { /* 무시 */ }
+    });
+    manager.sync(settings.slots);
+    if (mode === 'live' && !serverInfo.dryRun) manager.dropDryRun();
+    feed = createPriceFeed({
+      client,
+      onTicker,
+      onStatus: (status, info) => { feedState = { status, reason: info?.reason || '' }; },
+      WebSocketImpl,
+      pollMs
+    });
+    if (!WebSocketImpl) {
+      // createPriceFeed는 WebSocket이 없으면 REST 폴링으로 대체한다(Node 22 미만)
+      feedState = { status: 'polling', reason: 'Node 내장 WebSocket 없음 — 2초 폴링' };
+    }
+    feed.setMarkets(START_MARKETS);
+    if (tickMs > 0) {
+      ticker = setInterval(tick, tickMs);
+      if (typeof ticker.unref === 'function') ticker.unref();
+    }
+    startedAt = now();
+    loadMarkets();
+    refreshLiveBalance(true);
+    notePaperBalance();
+    return manager;
+  }
+
+  function stopEngine() {
+    if (ticker) clearInterval(ticker);
+    ticker = null;
+    resuming = null;
+    try { feed?.close(); } catch (e) { /* 무시 */ }
+    feed = null;
+    if (manager) {
+      manager.flush();
+      manager = null;
+    }
+    tickers = {};
+    feedState = { status: '', reason: '' };
+  }
+
+  // ---------- 상태 ----------
+  async function balanceNow() {
+    if (!manager) return null;
+    if (manager.mode === 'paper') return manager.broker.getBalance();
+    return liveBalance;
+  }
+
+  function slotsView() {
+    const out = {};
+    if (!manager) return out;
+    for (const s of settings.slots) {
+      const e = manager.get(s.id);
+      if (!e) continue;
+      out[s.id] = {
+        state: e.state,
+        running: e.running,
+        status: e.status,
+        lastResult: e.lastResult,
+        barLate: !!e.barLate,
+        feeRate: e.feeRate,
+        plan: manager.planView(s.id),
+        buyNow: manager.buyNowView(s.id)
+      };
+    }
+    return out;
+  }
+
+  async function state(sinceRaw) {
+    const base = {
+      owner: meta.owner,
+      mode: meta.mode,
+      bootId,
+      accountEpoch: getEpoch(),
+      seq,
+      version,
+      broken: storage.broken,
+      lastSave: storage.lastSave
+    };
+    if (meta.owner !== 'server' || !manager) return ok(base);
+    const since = sinceRaw == null || sinceRaw === '' ? null : Number(sinceRaw);
+    const balance = await balanceNow();
+    return ok({
+      ...base,
+      armed,
+      starting,
+      restored,
+      restoredWhy,
+      startedAt,
+      settings2: settings,
+      slots: slotsView(),
+      account: manager.data.account,
+      parts: Object.fromEntries(PARTS.map((part) => [part, manager.partView(part)])),
+      splitWaiting: manager.splitWaiting,
+      halt: manager.limits.halted || null,
+      dailyCount: manager.limits.count,
+      prices: Object.fromEntries(START_MARKETS.map((m) => [m, quotes.price(m)]).filter(([, p]) => p > 0)),
+      tickers,
+      feed: feedState,
+      balance,
+      serverDryRun: !!serverInfo.dryRun,
+      logs: since == null || !Number.isFinite(since) ? [] : recent.filter((x) => x.seq > since),
+      // since가 없으면 저장된 로그 전체(처음 열 때)
+      logsAll: since == null || !Number.isFinite(since) ? logs : undefined
+    });
+  }
+
+  function exportData() {
+    return {
+      mode: meta.mode,
+      settings2: store.get(SETTINGS_KEY),
+      bot2: { paper: store.get(botKey('paper')), live: store.get(botKey('live')) },
+      paper: store.get('paper'),
+      logs: { paper: store.get('logs:paper', []) || [], live: store.get('logs:live', []) || [] }
+    };
+  }
+
+  // ---------- 검사 ----------
+  function needArm(phrase) {
+    if (manager?.mode !== 'live' && meta.mode !== 'live') return null;
+    if (!serverInfo.keyConfigured) return bad(409, 'key_not_configured', '.env에 API 키가 설정되지 않았습니다');
+    if (armed) return null;
+    if (phrase === CONFIRM_PHRASE) {
+      armed = true;
+      return null;
+    }
+    return bad(403, 'not_armed', '실거래 진입 확인이 필요합니다(서버를 다시 켜면 다시 확인해요)');
+  }
+
+  function cleanLogs(list) {
+    return (Array.isArray(list) ? list : []).filter((x) => x && typeof x === 'object' && typeof x.msg === 'string').slice(0, MAX_LOGS);
+  }
+
+  const isObj = (x) => x && typeof x === 'object' && !Array.isArray(x);
+
+  const readSettings = (raw) => (isObj(raw) && Array.isArray(raw.slots) ? normalizeSettings2(raw) : null);
+
+  /** v2.17 계정을 바꾼 뒤에는 그 계정의 표시값을 함께 보낸 요청만 기록·설정을 넣을 수 있다 */
+  const staleEpoch = (b) => String(b?.accountEpoch ?? '') !== getEpoch();
+
+  // ---------- API ----------
+  async function doImport(b) {
+    if (!isObj(b)) return bad(400, 'validation_error', '바디가 올바르지 않습니다');
+    if (staleEpoch(b)) return bad(409, 'account_changed', '이 브라우저의 기록은 다른 업비트 계정의 것이라 서버로 옮길 수 없어요. 화면을 새로고침하고 이 브라우저 기록을 지워 주세요');
+    if (meta.owner === 'server' && !b.force) return bad(409, 'engine_running', '이미 서버에서 실행 중입니다');
+    const mode = b.mode;
+    if (!MODES.includes(mode)) return bad(400, 'validation_error', 'mode는 paper 또는 live');
+    const s2 = readSettings(b.settings2);
+    if (!s2) return bad(400, 'validation_error', '설정 형식 오류');
+    const resume = (Array.isArray(b.resume) ? b.resume : []).filter((id) => s2.slots.some((s) => s.id === id));
+    if (mode === 'live') {
+      if (!serverInfo.keyConfigured) return bad(409, 'key_not_configured', '.env에 API 키가 설정되지 않았습니다');
+      if (resume.length && b.confirmPhrase !== CONFIRM_PHRASE) return bad(403, 'not_armed', '실거래 진입 확인이 필요합니다');
+    }
+    // 바꾸기 전에 지금 엔진을 멈춘다(force)
+    if (manager) {
+      manager.stopAll('서버 실행 다시 옮기기 — 정지');
+      stopEngine();
+    }
+    store.set(SETTINGS_KEY, s2);
+    // 브라우저 값이 기준: 보내지 않은 키는 지운다(예전 서버 실행 때 남은 값과 섞이지 않게)
+    for (const m of MODES) {
+      const v = b.bot2?.[m];
+      if (isObj(v) && v.version === 2) store.set(botKey(m), { ...v, wasRunning: [] });
+      else store.remove(botKey(m));
+    }
+    if (isObj(b.paper) && Number.isFinite(b.paper.krw)) store.set('paper', b.paper);
+    else store.remove('paper');
+    for (const m of MODES) {
+      if (Array.isArray(b.logs?.[m])) store.set(`logs:${m}`, cleanLogs(b.logs[m]));
+    }
+    loadSettings();
+    loadLogs();
+    if (mode === 'live' && b.confirmPhrase === CONFIRM_PHRASE) armed = true;
+    meta.owner = 'server';
+    meta.mode = mode;
+    restored = [];
+    restoredWhy = '';
+    saveMeta();
+    startEngine(mode);
+    addLog({ at: now(), mode, kind: 'info', market: '', msg: '서버에서 실행 시작 — 탭·브라우저를 닫아도 계속돼요(PC가 켜져 있고 절전하지 않는 동안)' });
+    storage.flush();
+    const results = resume.length ? await startIds(resume) : [];
+    storage.flush();
+    return ok({ owner: 'server', mode, results });
+  }
+
+  /** 화면 설정이 1회 최대나 서버(.env) 한도와 맞지 않으면 시작 전에 알린다 */
+  function serverLimitError(slot) {
+    return startLimitError(slot, { mode: manager.mode, maxOrderKrw: serverInfo.maxOrderKrw, maxMarketKrw: serverInfo.maxMarketKrw, held: !!manager.get(slot.id)?.state.position });
+  }
+
+  async function startIds(ids) {
+    const okIds = [];
+    const results = [];
+    const accErr = validateAccount(settings);
+    for (const id of ids) {
+      const slot = settings.slots.find((s) => s.id === id);
+      if (!slot) { results.push({ id, ok: false, error: '종목이 없습니다' }); continue; }
+      if (accErr.length) { results.push({ id, ok: false, error: accErr.join(', ') }); continue; }
+      const errs = validateSlot(slot);
+      if (errs.length) { results.push({ id, ok: false, error: errs.join(', ') }); continue; }
+      if (manager.mode === 'live' && !marketAllowed(serverInfo.allowedMarkets, slot.market)) { results.push({ id, ok: false, error: '서버 허용 마켓이 아닙니다' }); continue; }
+      const le = serverLimitError(slot);
+      if (le) { results.push({ id, ok: false, error: le }); continue; }
+      okIds.push(id);
+    }
+    starting = true;
+    try {
+      results.push(...await manager.startAll(okIds));
+    } finally {
+      starting = false;
+    }
+    restored = restored.filter((x) => !ids.includes(x));
+    return results;
+  }
+
+  async function doRelease() {
+    if (meta.owner !== 'server' || !manager) return ok({ owner: 'none', data: exportData() });
+    const running = settings.slots.filter((s) => manager.get(s.id)?.running).map((s) => s.id);
+    manager.stopAll('서버 실행 종료 — 브라우저로 되돌림(보유분은 그대로)');
+    manager.flush();
+    const mode = manager.mode;
+    stopEngine();
+    meta.owner = 'none';
+    armed = false;
+    restored = [];
+    saveMeta();
+    storage.flush();
+    const data = exportData();
+    // 브라우저가 "재개" 배너로 보여 주도록 직전 실행 슬롯을 넘긴다
+    if (data.bot2[mode]) data.bot2[mode] = { ...data.bot2[mode], wasRunning: running };
+    return ok({ owner: 'none', data });
+  }
+
+  function applySettings(next) {
+    settings = next;
+    settings.notify = normalizeNotifySettings(settings.notify);
+    store.set(SETTINGS_KEY, settings);
+    manager.sync(settings.slots);
+    if (manager.broker.kind === 'paper' && settings.slippage >= 0 && settings.slippage <= 0.5) manager.broker.slippage = settings.slippage / 100;
+  }
+
+  async function putSettings(b) {
+    if (staleEpoch(b)) return bad(409, 'account_changed', '업비트 계정이 바뀌었어요. 화면을 새로고침한 뒤 다시 해 주세요');
+    const next = readSettings(b?.settings2);
+    if (!next) return bad(400, 'validation_error', '설정 형식 오류');
+    // 돌고 있는 중에도 바로 쓰이는 값이라, 한도를 끄게 되는 값(0·음수·글자)은 저장하지 않는다
+    const accErr = validateAccount(next);
+    if (accErr.length) return bad(400, 'validation_error', accErr.join(', '));
+    for (const s of settings.slots) {
+      if (manager.get(s.id)?.running && slotSig(next.slots.find((x) => x.id === s.id)) !== slotSig(s)) return bad(400, 'running_slot', '실행 중인 종목의 설정은 바꿀 수 없습니다(먼저 정지)');
+    }
+    applySettings(next);
+    return ok({ settings2: settings });
+  }
+
+  async function doStart(b) {
+    const ids = Array.isArray(b?.ids) ? b.ids.filter((x) => typeof x === 'string') : settings.slots.map((s) => s.id);
+    const arm = needArm(b?.confirmPhrase);
+    if (arm) return arm;
+    return ok({ results: await startIds(ids) });
+  }
+
+  async function doStop(b) {
+    if (b?.all) manager.stopAll(typeof b.reason === 'string' ? b.reason.slice(0, 80) : '전체 정지(보유 유지)');
+    else for (const id of Array.isArray(b?.ids) ? b.ids : []) manager.stop(id, '사용자 정지');
+    return ok();
+  }
+
+  async function doSell(b) {
+    const e = manager.get(b?.id);
+    if (!e?.state.position) return bad(400, 'validation_error', '보유분이 없습니다');
+    // 확인 창에서 본 모드·매매 번호와 다르거나 빠졌으면(옛 화면) 팔지 않는다
+    const r = await manager.sell(b.id, { mode: b.mode, id: b.id, tradeNo: b.tradeNo });
+    if (!r.ok) return bad(409, r.code || 'not_sold', r.error);
+    return ok({ position: e.state.position });
+  }
+
+  /** 전 종목 매도: 확인 창에서 본 보유 목록이 지금과 똑같을 때만 */
+  async function doSellAll(b) {
+    const r = await manager.sellAll({ mode: b?.mode, items: b?.items });
+    return r.ok ? ok({ results: r.results }) : bad(409, r.code, r.error);
+  }
+
+  /** 추세 새로 사기 켜고 끄기. 다시 켜는 것은 돈이 나가는 일이라 원격 실거래면 PIN을 묻는다 */
+  function doTrendBuy(b) {
+    if (typeof b?.on !== 'boolean') return bad(400, 'validation_error', 'on은 true 또는 false');
+    manager.setTrendBuy(b.on);
+    return ok({ trendBuy: manager.data.account.trendBuy });
+  }
+
+  /** 코인이 모자랄 때 사용자가 고른 몫에서 뺀다 */
+  async function doFixShort(b) {
+    if (!START_MARKETS.includes(b?.market) || !PARTS.includes(b?.part)) return bad(400, 'validation_error', '종목이나 몫이 올바르지 않습니다');
+    const r = await manager.fixShort(b.market, b.part);
+    return r.ok ? ok({ short: manager.data.account.short }) : bad(409, 'not_fixed', r.error);
+  }
+
+  async function doBuyNow(b) {
+    const e = manager.get(b?.id);
+    if (!e) return bad(400, 'validation_error', '종목이 없습니다');
+    if (b.mode !== manager.mode) return bad(409, 'mode_changed', '모의투자와 실거래가 바뀌어 사지 않았어요. 확인한 뒤 다시 누르세요');
+    const r = await e.buyNow(b.price);
+    if (!r.ok) return bad(409, r.code || 'not_bought', r.error, r.price ? { price: r.price, buyNow: manager.buyNowView(b.id) } : {});
+    return ok({ position: e.state.position });
+  }
+
+  async function doPaperReset() {
+    if (manager.mode === 'paper' && manager.runningCount) return bad(409, 'running', '실행 중인 종목을 모두 정지한 뒤에 초기화할 수 있습니다');
+    const broker = manager.broker.kind === 'paper' ? manager.broker : makeBroker('paper');
+    broker.reset();
+    if (manager.mode === 'paper') manager.resetAll();
+    else store.set(botKey('paper'), { version: 2, slots: {}, account: freshAccountState(), wasRunning: [] });
+    addLog({ at: now(), mode: 'paper', kind: 'info', market: '', msg: '모의 계좌 초기화' });
+    return ok();
+  }
+
+  async function doMode(b) {
+    const mode = b?.mode;
+    if (!MODES.includes(mode)) return bad(400, 'validation_error', 'mode는 paper 또는 live');
+    if (mode === manager.mode) return ok({ mode });
+    if (manager.runningCount) return bad(409, 'running', '실행 중인 종목을 모두 정지한 뒤에 모드를 바꿀 수 있습니다');
+    if (mode === 'live') {
+      if (!serverInfo.keyConfigured) return bad(409, 'key_not_configured', '.env에 API 키가 설정되지 않았습니다');
+      if (!armed && b.confirmPhrase !== CONFIRM_PHRASE) return bad(403, 'not_armed', '실거래 진입 확인이 필요합니다');
+      armed = true;
+    }
+    restored = [];
+    startEngine(mode);
+    saveMeta();
+    return ok({ mode });
+  }
+
+  /**
+   * /api/engine/* 처리(토큰·출처 검사는 server.js가 먼저 한다)
+   * @returns {Promise<{status:number, body:object}>}
+   */
+  async function handle(method, pathname, body, query, ctx = { channel: 'local' }) {
+    const route = `${method} ${pathname}`;
+    const remote = ctx?.channel === 'remote';
+    // v2.8 원격(휴대폰)은 실행 위치를 옮기지 못한다(휴대폰 브라우저가 실행 주체가 되면 안 됨)
+    if (remote && (route === 'POST /api/engine/import' || route === 'POST /api/engine/release')) {
+      return bad(403, 'remote_forbidden', '실행 위치 옮기기는 PC 화면(http://localhost)에서만 할 수 있어요');
+    }
+    if (route === 'GET /api/engine/status') {
+      return ok({
+        owner: meta.owner,
+        mode: meta.mode,
+        running: manager ? settings.slots.filter((s) => manager.get(s.id)?.running).map((s) => s.id) : [],
+        startedAt,
+        lastSave: storage.lastSave,
+        armed,
+        version
+      });
+    }
+    if (route === 'GET /api/engine/state') return state(query?.get?.('since'));
+    if (locked) return bad(409, 'switching', '업비트 계정을 바꾸는 중이라 조작할 수 없어요');
+    if (route === 'GET /api/engine/export') return lock(async () => { manager?.flush(); storage.flush(); return ok({ data: exportData() }); });
+    if (route === 'POST /api/engine/import') return lock(() => doImport(body));
+    if (route === 'POST /api/engine/release') return lock(doRelease);
+    if (meta.owner !== 'server' || !manager) return bad(409, 'engine_not_running', '서버에서 실행 중이 아닙니다');
+    if (route === 'PUT /api/engine/settings') {
+      return lock(() => {
+        if (remote && manager.mode === 'live' && raisesLimits(settings, readSettings(body?.settings2))) {
+          const g = remoteGate(ctx, body, { pin: true });
+          if (g) return g;
+        }
+        return putSettings(body);
+      });
+    }
+    if (route === 'POST /api/engine/start') {
+      // v2.15 오라버니 요청: 원격 실거래 시작은 PIN만 묻는다("실거래 시작" 문구는 화면이 자동으로 붙여 무장)
+      return lock(() => remoteGate(ctx, body, manager.mode === 'live' ? { pin: true } : {}) || doStart(body));
+    }
+    if (route === 'POST /api/engine/stop') return lock(() => doStop(body));
+    // "모두 정지"는 줄을 서지 않는다(시작 중이어도 바로 멈춘다). 주문 자체는 매니저 orderLock이 직렬화한다
+    if (route === 'POST /api/engine/halt') { await manager.emergencyStop(); return ok(); }
+    if (route === 'POST /api/engine/liquidate') {
+      return lock(async () => remoteGate(ctx, body, { pin: manager.mode === 'live', phrase: LIQUIDATE_PHRASE }) || doSellAll(body));
+    }
+    // v2.15 오라버니 요청: 원격 실거래 매도·바로 매수·전량 매도·실거래 시작·전환은 PIN을 묻는다(문구는 전량 매도만)
+    if (route === 'POST /api/engine/sell') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' }) || doSell(body));
+    if (route === 'POST /api/engine/buy') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' }) || doBuyNow(body));
+    if (route === 'POST /api/engine/trend-buy') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' && body?.on === true }) || doTrendBuy(body));
+    if (route === 'POST /api/engine/short') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' }) || doFixShort(body));
+    // 손실 한도 해제: 막아 둔 새 매수를 다시 여는 일이라 원격 실거래는 PIN을 묻는다
+    if (route === 'POST /api/engine/guard/release') {
+      return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' })
+        || (manager.releaseGuard() ? ok() : bad(409, 'not_released', manager.guard.tripped ? '보유 종목의 시세를 아직 받지 못했어요. 잠시 뒤 다시 누르세요' : '손실 한도로 멈춘 상태가 아닙니다')));
+    }
+    if (route === 'POST /api/engine/paper/reset') return lock(() => remoteGate(ctx, body, { phrase: RESET_PHRASE }) || doPaperReset());
+    if (route === 'POST /api/engine/mode') {
+      return lock(() => remoteGate(ctx, body, body?.mode === 'live' && manager.mode !== 'live' ? { pin: true } : {}) || doMode(body));
+    }
+    return bad(404, 'not_found', '없는 API입니다');
+  }
+
+  /** 서버가 listen한 뒤 부른다: 직전에 서버 실행 중이었으면 이어서 돈다(모의는 자동 재개, 실거래는 파는 것만) */
+  async function boot() {
+    if (meta.owner !== 'server' || !settings) return { resumed: [], selling: [], stopped: [] };
+    startEngine(meta.mode);
+    const was = manager.restored.filter((id) => settings.slots.some((s) => s.id === id));
+    if (!was.length) return { resumed: [], selling: [], stopped: [] };
+    if (meta.mode === 'paper') {
+      addLog({ at: now(), mode: 'paper', kind: 'info', market: '', msg: `서버 재시작 — 실행 중이던 모의 종목 ${was.length}개를 다시 시작합니다` });
+      const results = await lock(() => startIds(was));
+      return { resumed: results.filter((r) => r.ok).map((r) => r.id), selling: [], stopped: [] };
+    }
+    const why = !serverInfo.keyConfigured ? '업비트 키가 없어요' : getAccountWarning() ? '업비트 키가 이 기록을 만든 계정의 키와 달라요' : '';
+    manager.resumeSelling(was, why);
+    storage.flush();
+    addLog({ at: now(), mode: 'live', kind: 'warn', market: '', msg: `서버가 다시 켜졌어요 — 실거래 종목 ${was.length}개를 ${why ? '팔지 않고 멈춰 두었어요' : '새로 사지 않고 파는 것만 이어 가요. 다시 사려면 [시작]을 누르세요'}` });
+    resuming = { ids: was, until: now() + RESUME_WAIT_MS, told: false };
+    noteResumed();
+    return { resumed: [], selling: why ? [] : was, stopped: why ? was : [] };
+  }
+
+  /** 다시 켜진 뒤의 결과를 카톡 하나로 알린다. 확인이 오래 걸리면 먼저 알리고, 끝나면 그 종목만 한 번 더 알린다 */
+  function noteResumed() {
+    if (!resuming) return;
+    const list = resuming.ids.map((id) => ({ id, e: manager.get(id) }));
+    const waiting = list.filter(({ e }) => e.running && e.state.sellOnly === 'check');
+    if (waiting.length && (resuming.told || now() < resuming.until)) return;
+    const name = ({ id, e }) => `${PART_NAMES[partOf(id)]} ${korean[e.config.market] || e.config.market}`;
+    const selling = list.filter(({ e }) => e.running && e.state.sellOnly === 'on');
+    const failed = list.filter(({ e }) => !e.running && e.state.error);
+    if (failed.length) {
+      restored = [...new Set([...restored, ...failed.map((x) => x.id)])];
+      restoredWhy = '서버가 다시 켜졌지만 기록이 맞지 않는 종목은 팔지 않고 멈췄어요(까닭은 카드에 있어요). ';
+    }
+    const text = [
+      selling.length ? '서버가 다시 켜졌어요 · 파는 것은 이어서 하고, 새로 사지는 않아요' : '서버가 다시 켜졌어요',
+      ...failed.map((x) => `⚠ ${name(x)}: ${x.e.state.error}`),
+      ...(waiting.length ? [`⚠ ${waiting.map(name).join(', ')}: 업비트 기록을 확인하는 중이라 아직 팔지 않아요`] : [])
+    ].join('\n');
+    resuming = waiting.length ? { ids: waiting.map((x) => x.id), until: 0, told: true } : null;
+    // 그사이 사용자가 직접 시작하거나 정지했으면 알릴 것이 없다
+    if (!selling.length && !failed.length && !waiting.length) return;
+    const last = store.get(RESTART_KEY);
+    if (!notifySettings().on || (last?.text === text && Math.abs(now() - last.at) < RESUME_REPEAT_MS)) return;
+    store.set(RESTART_KEY, { text, at: now() });
+    try {
+      storage.flush(); // 바로 다시 꺼져도 같은 알림을 되풀이하지 않게
+    } catch (e) {
+      // 다음 저장 때
+    }
+    sendKakao({ id: `live:restart:${bootId}:${waiting.length ? 'wait' : 'done'}`, text: clampText(`${modeLabelOf({ mode: 'live', dryRun: serverInfo.dryRun })} ${text}\n${kstStamp(now())}`) });
+  }
+
+  /** 종료(Ctrl+C·창 닫기·server.close): 상태를 바로 저장하고 시세·주기 작업을 멈춘다. owner는 그대로(다음 실행 때 이어서) */
+  function shutdown() {
+    try {
+      stopEngine();
+      storage.flush();
+    } catch (e) {
+      // 무시
+    }
+  }
+
+  /** v2.8 원격 접속 알림(새 기기 등록·원격 실거래 시작 등). 알림을 켰을 때만 */
+  function notifyText(id, text) {
+    if (!notifySettings().on) return false;
+    sendKakao({ id, text: clampText(`${text} · ${kstStamp(now())}`) });
+    return true;
+  }
+
+  /** v2.10 업비트 키를 바꾸거나 지우면 실거래 진입 확인을 다시 받는다 */
+  function disarm() {
+    armed = false;
+  }
+
+  // ---------- v2.17 계정 바꾸기 ----------
+  /** 이미 받은 조작과 주문 줄이 끝날 때까지 기다린다. 시간 안에 안 끝나면 false */
+  async function whenIdle(ms) {
+    let timer = null;
+    const done = lock(() => (manager ? manager.lock(() => null) : null)).then(() => true, () => true);
+    const late = new Promise((r) => { timer = setTimeout(() => r(false), ms); });
+    const out = await Promise.race([done, late]);
+    clearTimeout(timer);
+    return out;
+  }
+
+  /** 봇 기록 요약: held = 보유(모드·종목·수량), trades = 매매·손익 흔적이 있는 모드 */
+  function records() {
+    const held = [];
+    const trades = { paper: false, live: false };
+    for (const m of MODES) {
+      const slots = manager?.mode === m ? { ...(store.get(botKey(m))?.slots || {}), ...manager.states() } : store.get(botKey(m))?.slots || {};
+      for (const [id, st] of Object.entries(slots)) {
+        if (Number(st?.realizedPnl)) trades[m] = true;
+        const p = st?.position;
+        if (!p || !(p.qty > 0)) continue;
+        trades[m] = true;
+        held.push({ mode: m, id, market: p.market, qty: p.qty, dryRun: !!p.dryRun });
+      }
+      if (logs[m].some((e) => e.kind === 'buy' || e.kind === 'sell')) trades[m] = true;
+    }
+    return { held, trades };
+  }
+
+  /** 기록을 모두 비우고 처음 상태(모의·기본 종목·정지)를 파일에 쓴다. 엔진은 startFresh에서 켠다. 저장 실패는 throw */
+  function resetForNewAccount(owner) {
+    // 먼저 세대를 올린다: 멈추면서 하는 마지막 저장(flush)과 늦게 끝난 작업이 옛 기록을 다시 쓰지 못한다
+    gen += 1;
+    stopEngine();
+    storage.clear();
+    store.clearAll();
+    alertSeen.clear();
+    warnSeen.clear();
+    armed = false;
+    restored = [];
+    restoredWhy = '';
+    starting = false;
+    seq = 0;
+    recent = [];
+    liveBalance = null;
+    liveBalanceAt = 0;
+    liveBalanceBusy = false;
+    startedAt = null;
+    meta = { owner: owner === 'server' ? 'server' : 'none', mode: 'paper' };
+    writeFreshEngine(store, meta.owner, now());
+    loadSettings();
+    loadLogs();
+    // 열려 있는 화면이 새 상태를 처음부터 다시 받게 한다
+    bootId = crypto.randomBytes(6).toString('hex');
+    storage.flush();
+  }
+
+  function startFresh() {
+    if (meta.owner !== 'server' || !settings || manager) return;
+    startEngine('paper');
+    addLog({ at: now(), mode: 'paper', kind: 'info', market: '', msg: '새 업비트 계정으로 시작 — 기록을 모두 초기화했어요(모의 모드·전부 정지)' });
+    storage.flush();
+  }
+
+  /** 알림을 켰을 때만 보내고 끝나길 기다린다(최대 ms). 실패해도 넘어간다 */
+  async function notifyAndWait(id, text, ms) {
+    if (!notifySettings().on || !kakao?.configured) return;
+    let timer = null;
+    const late = new Promise((r) => { timer = setTimeout(r, ms); });
+    await Promise.race([Promise.resolve().then(() => kakao.send({ id, text: clampText(`${text} · ${kstStamp(now())}`) })).catch(() => {}), late]);
+    clearTimeout(timer);
+  }
+
+  return {
+    handle,
+    boot,
+    whenIdle,
+    records,
+    resetForNewAccount,
+    startFresh,
+    notifyAndWait,
+    setLocked(v) { locked = !!v; },
+    /** 옛 키를 비운 뒤: 옛 기록을 더는 파일에 쓰지 않는다(resetForNewAccount가 푼다) */
+    freezeStorage() { storage.freeze(); },
+    /** 지금 도는 종목(모의·실거래) */
+    get runningMarkets() {
+      return manager && settings ? [...new Set(settings.slots.filter((s) => manager.get(s.id)?.running).map((s) => s.market))] : [];
+    },
+    notifyText,
+    disarm,
+    shutdown,
+    tick,
+    get owner() { return meta.owner; },
+    get mode() { return meta.mode; },
+    get engineKey() { return engineKey; },
+    get armed() { return armed; },
+    /** v2.10 서버에서 실거래 종목이 돌고 있는지(키 변경·삭제 거부용) */
+    get runningLive() {
+      return meta.owner === 'server' && !!manager && manager.mode === 'live' && !!settings && settings.slots.some((s) => manager.get(s.id)?.running);
+    },
+    get manager() { return manager; },
+    get client() { return client; },
+    get storage() { return storage; },
+    /** 하루 요약을 지금 만들어 본다(시험·점검용) */
+    report() { return manager ? currentReport() : null; },
+    get restored() { return restored; }
+  };
+}

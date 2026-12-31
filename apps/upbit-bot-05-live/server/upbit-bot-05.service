@@ -1,0 +1,22 @@
+# 서버에 설치할 때: <…>를 채워 /etc/systemd/system/upbit-bot-05.service로 복사한 뒤 sudo systemctl daemon-reload
+# 재부팅 뒤에도 켜지게: sudo systemctl disable --now upbit-bot-04(켜 둔 다른 봇도) 한 뒤 sudo systemctl enable --now upbit-bot-05
+# 다른 봇이 enable된 채로 남아 있으면 재부팅 때 둘 중 어느 것이 켜질지 알 수 없다. 확인: systemctl is-enabled upbit-bot-04 upbit-bot-05
+# 01~04호와 한 번에 하나만 켠다. Conflicts=가 다른 봇을 끄고, 포트(8787)도 같아 두 개가 함께 돌 수 없다
+# Environment=DRY_RUN=…이나 다른 봇의 .env를 가리키는 EnvironmentFile=은 넣지 않는다(이 폴더의 .env보다 우선한다)
+[Unit]
+Description=Upbit bot 05 (live)
+Wants=network-online.target
+After=network-online.target upbit-bot.service upbit-bot-02.service upbit-bot-03.service upbit-bot-04.service
+Conflicts=upbit-bot.service upbit-bot-02.service upbit-bot-03.service upbit-bot-04.service
+# 보유 중에 꺼진 채로 남으면 손절과 9시 판단을 못 하므로 몇 번 실패해도 계속 다시 켠다
+StartLimitIntervalSec=0
+
+[Service]
+User=<다른 봇과 같은 계정>
+WorkingDirectory=<설치 폴더>/apps/upbit-bot-05-live/server
+ExecStart=<node 경로> server.js
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
