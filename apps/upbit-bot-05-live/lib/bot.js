@@ -29,7 +29,7 @@ export const PENDING_SETTLE_MS = 30 * 1000;
 export const PENDING_LOST_MS = 60 * 1000;
 /** 잔고가 체결을 아직 따라오지 못한 것 같을 때 다시 받는 간격 */
 const BALANCE_RETRY_MS = 2 * 1000;
-export const BALANCE_WAIT_MSG = '업비트 잔고가 아직 기록과 달라요 · 다시 확인하고 있어요';
+export const BALANCE_WAIT_MSG = '업비트 잔고가 아직 기록과 달라요 · 다시 확인하고 있어요. 직접 [매도]를 누르셨으면 몇 초 뒤 다시 눌러 주세요';
 /** 서버 장부(positions.json)가 사라졌거나 깨진 몫: 서버가 모든 매도를 거부한다 */
 export const LEDGER_LOST_MSG = '봇으로는 팔 수 없으니 업비트 앱에서 수량을 확인하고 직접 파세요';
 export const CHANGED_MSG = '확인하는 사이 바뀌었어요 · 다시 눌러 주세요';
