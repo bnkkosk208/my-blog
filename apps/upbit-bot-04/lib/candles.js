@@ -23,7 +23,7 @@ function toMs(utcText) {
   return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(utcText) ? utcText : `${utcText}Z`);
 }
 
-// 업비트 응답(최신순) → [{t,o,h,l,c,v}] 과거→최신
+// 업비트 응답(최신순) → [{t,o,h,l,c,v}] 과거→최신. 하루 봉에는 업비트가 적은 앞날의 종가(prev)도 있다
 export function normalizeCandles(raw) {
   const list = (raw || []).map((x) => {
     if (typeof x.t === 'number') return { t: x.t, o: x.o, h: x.h, l: x.l, c: x.c, v: x.v ?? 0 };
@@ -33,7 +33,8 @@ export function normalizeCandles(raw) {
       h: x.high_price,
       l: x.low_price,
       c: x.trade_price,
-      v: x.candle_acc_trade_volume ?? 0
+      v: x.candle_acc_trade_volume ?? 0,
+      ...(x.prev_closing_price > 0 ? { prev: x.prev_closing_price } : {})
     };
   });
   list.sort((a, b) => a.t - b.t);

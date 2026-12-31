@@ -1,6 +1,6 @@
 // v2.4 카카오톡 매매 알림 문구(순수 함수). 카카오 텍스트 템플릿 한도 200자 이내를 보장한다
 // 값은 로그 항목에서만 가져온다
-import { DAY_MS, formatKst } from './candles.js';
+import { DAY_MS, formatKst, kstDateKey } from './candles.js';
 import { dayOf, sellName } from './strategies.js';
 import { roundToTick, tickSize, decimalsOf } from './market-rules.js';
 
@@ -82,6 +82,8 @@ function joinWithin(lines, dropIndex, max) {
 }
 
 const pct1 = (r) => pct(r, 1);
+/** 그 오전 9시를 at에 말할 때의 이름. 밤 12시가 지났으면 '오늘'이다 */
+const nineText = (nine, at) => (Number.isFinite(nine) && Number.isFinite(at) ? `${kstDateKey(nine) > kstDateKey(at) ? '내일' : '오늘'} 오전 9시` : '다음 오전 9시');
 
 /**
  * 매수, 일부 매도, 직접 매도 알림 문구(9시 매도와 손절은 formatNoticeText)
@@ -93,13 +95,13 @@ export function formatTradeText(entry, { modeLabel, korean = '', max = NOTIFY_MA
   const who = assetLabel(entry.market, korean) || '-';
   const deal = `가격 ${price(entry.price)} · 금액 ${krw(entry.krw)}`;
   const lines = entry.kind === 'buy'
-    ? [`${label} 매수 · ${who}`, deal, `손절가 ${price(entry.stopLine)} · ${entry.sellAt > dayOf(entry.at) ? '내일' : '오늘'} 오전 9시에 팔아요`]
+    ? [`${label} 매수 · ${who}`, deal, `손절가 ${price(entry.stopLine)} · ${nineText(entry.sellAt, entry.at)}에 팔지 정해요`]
     : [`${label} ${sellName(entry.sell)}${entry.part ? '(일부)' : ''} · ${who}`, deal, `${signedKrw(entry.pnl)}(${pct1(entry.pnlPct)})`, entry.part ? '나머지도 계속 팔아요' : null];
   return joinWithin([...lines, kstStamp(entry.at || Date.now())], -1, max);
 }
 
 /**
- * 9시 매도·손절·매도 실패·돈 부족·시계 차이 알림 문구(bot.js·bot-manager.js notice). 모르는 종류면 ''
+ * 9시 매도·손절·하루 더·매도 실패·돈 부족·시계 차이 알림 문구(bot.js·bot-manager.js notice). 모르는 종류면 ''
  * @param {object} e 로그 항목 { notice, market, trade, pnl, pnlPct, msg, at }
  */
 export function formatNoticeText(e, { modeLabel, korean = '', max = NOTIFY_MAX_CHARS } = {}) {
@@ -107,7 +109,8 @@ export function formatNoticeText(e, { modeLabel, korean = '', max = NOTIFY_MAX_C
   const who = assetLabel(e.market, korean) || '-';
   const sold = `${signedKrw(Math.round(e.pnl))}(${pct1(e.pnlPct)})`;
   const body = {
-    day: () => [`9시 매도 · ${who}`, sold],
+    day: () => [`9시 매도 · ${who}`, sold, ...(e.why ? [e.why] : [])],
+    keep: () => [`하루 더 들고 가요 · ${who}`, sold, `손절가 ${price(e.stopLine)} · ${nineText(e.reviewAt, e.at)}에 다시 정해요`],
     stop: () => [`손절 · ${who}`, sold, '오늘은 다시 사지 않아요'],
     'sell-fail': () => [`⚠ ${who}`, '팔지 못했어요 · 다시 시도하고 있어요'],
     poor: () => [`돈이 모자라 사지 않았어요 · ${who}`, e.msg],
@@ -118,10 +121,10 @@ export function formatNoticeText(e, { modeLabel, korean = '', max = NOTIFY_MAX_C
   return joinWithin([`${label} ${title}`, ...rest, kstStamp(e.at || Date.now())], rest.length, max);
 }
 
-/** 매매마다 하나(매도 실패는 매매가 끝날 때까지 한 번), 돈 부족과 시계는 하루에 하나 */
+/** 매매마다 하나(매도 실패는 매매가 끝나거나 하루 더로 정할 때까지 한 번), 하루 더·돈 부족·시계는 하루에 하나 */
 export function noticeId(e) {
   const day = dayOf(e.at || 0);
-  const key = e.notice === 'sell-fail' ? e.trade : e.trade && e.notice !== 'poor' ? `${e.trade}:${Math.round(e.at || 0)}` : day;
+  const key = e.notice === 'sell-fail' ? [e.trade, ...(e.kept ? [e.kept] : [])].join(':') : e.notice === 'keep' ? `${e.trade}:${day}` : e.trade && e.notice !== 'poor' ? `${e.trade}:${Math.round(e.at || 0)}` : day;
   return [e.mode || 'x', e.slotId || '', e.market || '', e.notice, key].join(':').replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 100);
 }
 
@@ -174,9 +177,10 @@ export function formatDailyText(report, { korean = {}, now = Date.now(), max = 1
     // 9시 매도는 새 날에 팔리지만 앞날의 매매다. 어제 9시에 판 것(그제 매매)과 오늘 손절한 것은 넣지 않는다
     const dayOfSale = (t) => dayOf(Date.parse(t.at)) - (t.sell === 'day' ? DAY_MS : 0);
     const sales = (report.trades || []).filter((t) => t.market === r.market && t.side === 'sell' && dayOfSale(t) === today - DAY_MS);
-    const last = sales.length ? `어제 ${signedKrw(sales.reduce((a, t) => a + (t.pnl || 0), 0))}` : r.holding ? '보유 중' : '어제 안 삼';
+    const last = sales.length ? `어제 ${signedKrw(sales.reduce((a, t) => a + (t.pnl || 0), 0))}` : !r.holding ? '어제 안 삼' : r.holding.kept ? `${r.holding.days}일째 보유 ${pct1(r.holding.pnlPct == null ? null : r.holding.pnlPct / 100)}` : '보유 중';
     const plan = { ready: `목표가 ${price(r.day?.target)}`, rest: '오늘 쉬는 날', passed: '오늘 안 삼(목표가 지나감)', done: '오늘 끝' }[r.day?.status] || '오늘 확인 중';
-    return `${name} ${last} · ${!r.running ? '정지' : r.sell_only ? '파는 것만' : plan}`;
+    const kept = r.holding?.kept ? '하루 더 들고 가요' : '';
+    return `${name} ${last} · ${!r.running ? '정지' : [kept, r.sell_only ? '파는 것만' : kept ? '' : plan].filter(Boolean).join(' · ')}`;
   });
   const tail = [`실현 손익 ${signedKrw(report.total?.realized || 0)}`, kstStamp(now)];
   for (let n = body.length; n >= 0; n -= 1) {

@@ -8,7 +8,7 @@ Description=Upbit bot 04
 Wants=network-online.target
 After=network-online.target upbit-bot.service upbit-bot-02.service upbit-bot-03.service
 Conflicts=upbit-bot.service upbit-bot-02.service upbit-bot-03.service
-# 보유 중에 꺼진 채로 남으면 손절과 9시 매도를 못 하므로 몇 번 실패해도 계속 다시 켠다
+# 보유 중에 꺼진 채로 남으면 손절과 9시 판단을 못 하므로 몇 번 실패해도 계속 다시 켠다
 StartLimitIntervalSec=0
 
 [Service]

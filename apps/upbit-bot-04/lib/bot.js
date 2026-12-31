@@ -1,9 +1,9 @@
 // BotEngine: 종목 하나의 판단 → 주문 → 기록. 규칙은 strategies.js의 순수 함수로만 정하고, 브로커 종류를 모른다
 // 주문을 보내기 전에 산 날과 pendingOrder를 저장해 다시 켜도 두 번 사지 않는다. 결과를 모르는 주문이 있으면 새 주문을 내지 않는다
-// 자동 매도는 손절과 9시 매도뿐이다. 손실 한도와 하루 횟수는 새 매수만 막는다
+// 자동 매도는 손절과 9시 매도(오전 9시 판단에서 팔기로 정한 것)뿐이다. 손실 한도와 하루 횟수는 새 매수만 막는다
 import {
-  STRATEGY, TREND_UNIT, GAP_MS, BUY_WINDOW_MS, STOP_PCT, BUY_REASON, TOTAL_UNKNOWN_MSG, TOO_SMALL_MSG,
-  canBuyAt, checkDay, daySellAt, decide, endDay, dayOf, dayOver, passDay, poorMsg, reached, recheckDay, rollDay, sellKind, sellName, splitDays, stopHit, stopLine
+  STRATEGY, TREND_UNIT, GAP_MS, BUY_WINDOW_MS, REVIEW_WAIT_MS, STOP_PCT, BUY_REASON, NO_BAR_REASON, TOTAL_UNKNOWN_MSG, TOO_SMALL_MSG,
+  canBuyAt, checkDay, decide, endDay, dayOf, heldDays, nextReviewAt, passDay, poorMsg, reached, recheckDay, reviewDue, reviewHold, rollDay, sellKind, sellName, splitDays, stopHit, stopLine
 } from './strategies.js';
 import { formatKst } from './candles.js';
 import { canSell, realizedPnl, floor8, qtyTolerance, FEE_RATE, MIN_ORDER_KRW } from './market-rules.js';
@@ -88,6 +88,7 @@ export class BotEngine extends EventTarget {
     this.segment = null;
     this.buyPausedUntil = 0;
     this.sellPausedUntil = 0;
+    this.reviewSince = 0; // 9시 판단을 해야 하는데 첫 새 시세를 받은 시각. 0 = 기다리는 판단 없음
     this.sellDueAt = 0; // 팔 때가 된 것을 처음 본 시각(noteLateSell)
     this.pendingCheckAt = 0; // 결과를 놓친 주문을 다시 확인할 시각
     this.resuming = false; // 다시 켜진 뒤의 확인(checkResume)
@@ -132,7 +133,7 @@ export class BotEngine extends EventTarget {
     return entry;
   }
 
-  /** 알림으로도 보낼 일(notify-format.js). type: 'day' | 'stop' | 'sell-fail' | 'poor' */
+  /** 알림으로도 보낼 일(notify-format.js). type: 'day' | 'stop' | 'keep' | 'sell-fail' | 'poor' */
   notice(type, kind, msg, extra = {}) {
     return this.log(kind, msg, { notice: type, trade: this.state.tradeNo, ...extra });
   }
@@ -186,8 +187,7 @@ export class BotEngine extends EventTarget {
     this.orderErrors = 0;
     this.skipKey = '';
     try {
-      const chance = await this.broker.getChance(this.config.market);
-      if (chance.bidFee > 0) this.feeRate = chance.bidFee;
+      await this.loadFee();
     } catch (e) {
       // 주문조회 권한이 없으면 사고 나서 체결을 확인할 수 없어 팔지도 못한다
       if (e.code === 'out_of_scope') throw new Error('업비트 키에 "주문조회" 권한이 없어요. 자산조회·주문조회·주문하기를 체크한 키로 바꾸세요');
@@ -200,10 +200,17 @@ export class BotEngine extends EventTarget {
     this.state.sellOnly = '';
     this.state.lastBeat = null;
     this.segment = null;
+    this.reviewSince = 0;
     this.recheck();
     this.log('info', `봇 시작 · ${STRATEGY.name}`);
     this.setStatus();
     await this.evaluate();
+  }
+
+  /** 실제 수수료율을 받는다 */
+  async loadFee() {
+    const chance = await this.broker.getChance(this.config.market);
+    if (chance.bidFee > 0) this.feeRate = chance.bidFee;
   }
 
   stop(reason = '봇 정지', kind = 'info') {
@@ -220,6 +227,7 @@ export class BotEngine extends EventTarget {
   resumeSelling() {
     Object.assign(this.state, { running: true, sellOnly: 'check', error: null, lastBeat: null });
     this.segment = null;
+    this.reviewSince = 0;
     this.resumeTries = 0;
     this.resumeAt = 0;
     this.recheck();
@@ -244,6 +252,9 @@ export class BotEngine extends EventTarget {
         await this.resolvePending();
         return this.heldMismatch();
       });
+      if (!checking()) return;
+      // 9시 판단에 쓸 수수료율. 못 받으면 기본값으로 한다(파는 것을 미루지 않는다)
+      if (!why) await this.loadFee().catch((e) => this.log('warn', `수수료 정보 조회 실패, 기본값 ${FEE_RATE * 100}% 사용: ${e.message}`));
       if (!checking()) return;
       if (why) this.abortResume(why);
       else {
@@ -318,13 +329,16 @@ export class BotEngine extends EventTarget {
     this.segment = quote.since;
   }
 
-  /** 확인 중이면 오늘 봉을 새로 받아 목표가와 상태를 정한다. 저장해 둔 옛 봉은 쓰지 않는다 */
+  /** 하루 봉을 새로 받아 9시 판단을 하고, 확인 중이면 목표가와 상태를 정한다. 저장해 둔 옛 봉은 쓰지 않는다 */
   async refreshDay() {
     const { market } = this.config;
     const now = this.now();
     const d = this.state.day;
+    const asked = dayOf(now);
+    const review = this.reviewSince > 0 && this.canReview;
     // 시세를 보고 있어야 받는 사이 목표가를 넘은 것을 알 수 있다
-    if (this.state.sellOnly || this.refreshing || d.status !== 'checking' || now < this.nextCheckAt || dayOf(now) !== d.day || now < d.day + CHECK_DELAY_MS || !this.quotes.fresh(market)) return;
+    const check = !this.state.sellOnly && d.status === 'checking' && asked === d.day && !!this.quotes.fresh(market);
+    if (this.refreshing || !(review || check) || now < this.nextCheckAt || now < asked + CHECK_DELAY_MS) return;
     const seq = this.checkSeq;
     this.refreshing = true;
     let list;
@@ -338,14 +352,20 @@ export class BotEngine extends EventTarget {
     }
     if (!this.state.running) return;
     this.syncDay();
+    // 받는 사이 9시가 지났으면 끝나지 않은 봉일 수 있어 다시 받는다
+    if (review && asked === dayOf(this.now())) {
+      this.applyReview(list);
+      await this.evaluate();
+      if (!this.state.running) return;
+    }
+    if (!check) return;
     const quote = this.quotes.fresh(market);
     if (seq !== this.checkSeq || !quote || quote.since !== this.segment) return; // 그사이 끊겼거나 날이 바뀌었으면 다시 받는다
     const prev = this.state.day;
     const next = checkDay(prev, { ...splitDays(list, prev.day), price: quote.price, high: this.seenHigh });
     this.state.day = next;
     if (next.status === 'checking') {
-      this.nextCheckAt = this.now() + CHECK_RETRY_MS[Math.min(this.checkTries, CHECK_RETRY_MS.length - 1)];
-      this.checkTries += 1;
+      this.delayCheck();
       if (next.why && !prev.why) this.log('warn', '하루 봉이 모자라 오늘 살 수 있는 날인지 몰라요 — 다시 받을 때까지 사지 않아요');
     } else if (next !== prev) {
       this.log('info', { ready: `오늘 목표가 ${won(next.target)}`, passed: '확인했을 때 이미 목표가를 넘어 오늘은 사지 않아요', rest: '오늘은 쉬는 날이에요(어제 종가가 20일 평균보다 높지 않거나 어제 값이 움직이지 않음)' }[next.status]);
@@ -354,9 +374,58 @@ export class BotEngine extends EventTarget {
     await this.evaluate();
   }
 
+  /** 쓸 수 있는 하루 봉이 아직 없다: 간격을 늘려 가며 다시 받는다 */
+  delayCheck() {
+    if (this.now() < this.nextCheckAt) return; // 같은 답으로 9시 판단과 오늘 봉 확인이 함께 부를 수 있다
+    this.nextCheckAt = this.now() + CHECK_RETRY_MS[Math.min(this.checkTries, CHECK_RETRY_MS.length - 1)];
+    this.checkTries += 1;
+  }
+
+  // ---------- 오전 9시 판단 ----------
+  /** 9시 판단을 할 때이고 해도 되는지. 지난 주문과 수량 확인이 먼저고, 이미 팔기로 했으면 다시 정하지 않는다 */
+  get canReview() {
+    const { position, running, sellOnly, pendingOrder } = this.state;
+    return running && sellOnly !== 'check' && !pendingOrder && !!position && !position.exit && reviewDue(position, this.now());
+  }
+
+  /** 첫 새 시세부터 5분 안에 지난 하루 봉을 받지 못하면 판다 */
+  watchReview(price) {
+    if (!this.canReview) this.reviewSince = 0;
+    else if (!this.reviewSince) this.reviewSince = price ? this.now() : 0;
+    else if (this.now() - this.reviewSince >= REVIEW_WAIT_MS) this.sellByReview('late');
+  }
+
+  /** 방금 받은 하루 봉으로 하루 더 들고 갈지 정해 저장한다 */
+  applyReview(days) {
+    if (!this.canReview) return; // 받는 사이 손절선에 닿았거나 팔렸다
+    const { position: pos } = this.state;
+    const r = reviewHold({ position: pos, days, now: this.now(), feeRate: this.feeRate });
+    if (r.action === 'wait') this.delayCheck();
+    else if (r.action === 'sell') this.sellByReview(r.why);
+    else {
+      this.reviewSince = 0;
+      pos.kept = r.day;
+      delete pos.failTold;
+      this.state.day = endDay(this.state.day, 'kept'); // 하루 더 들고 가는 날은 손절하거나 직접 팔아도 다시 사지 않는다
+      this.saveNow();
+      const price = this.quotes.freshPrice(pos.market) || days.find((d) => d.t === r.day).c;
+      const pnl = pos.qty * price * (1 - this.feeRate) - pos.cost;
+      this.notice('keep', 'info', `하루 더 들고 가요(${heldDays(pos, this.now())}일째) — 이익이고 지난 하루도 올랐어요`, { price, pnl, pnlPct: pnl / pos.cost, stopLine: stopLine(pos.avgPrice), reviewAt: nextReviewAt(pos), dryRun: pos.dryRun });
+    }
+  }
+
+  /** 9시 판단에서 팔기로 정했다: 값이 어떻게 바뀌어도 다 팔 때까지 판다 */
+  sellByReview(why) {
+    this.reviewSince = 0;
+    this.sellDueAt = this.now(); // 늦은 매도 알림은 팔기로 정한 때부터 센다
+    this.state.position.exit = { kind: 'day', at: this.now(), why };
+    this.log('info', `9시 판단 — ${{ loss: '이익이 아니라', down: '지난 하루 오르지 않아' }[why] || '지난 하루 값을 받지 못해'} 모두 팔아요`);
+    this.saveNow();
+  }
+
   handleDataError(e) {
     // 429는 이 종목만 30초 뒤 다시(요청 줄 전체는 클라이언트가 이미 함께 쉰다)
-    // 418(일시 차단)에도 멈추지 않는다: 하루 봉은 새로 살 때만 쓰고, 멈추면 손절과 9시 매도까지 빠진다
+    // 418(일시 차단)에도 멈추지 않는다: 멈추면 손절도 9시 매도도 하지 못한다. 9시 판단은 5분 안에 못 받으면 판다
     const wait = e?.status === 418 ? BLOCKED_RETRY_MS : e?.status === 429 ? 30000 : 10000;
     this.log('warn', `캔들 조회 실패, ${wait / 1000}초 후 재시도(그동안 새로 사지 않고 파는 것은 계속): ${e?.message || e}`);
     this.nextCheckAt = this.now() + wait;
@@ -377,14 +446,14 @@ export class BotEngine extends EventTarget {
   /** 시세 끊김이나 결과를 모르는 주문처럼 매도 실패로 잡히지 않는 까닭으로 오래 못 팔 때도 알린다. 매도 한 건에 한 번만 */
   noteLateSell() {
     const pos = this.state.position;
-    const due = this.state.running && this.state.sellOnly !== 'check' && pos && (pos.exit || dayOver(pos.enteredAt, this.now()));
+    const due = this.state.running && this.state.sellOnly !== 'check' && pos && (pos.exit || reviewDue(pos, this.now()));
     if (!due) this.sellDueAt = 0;
     else if (!this.sellDueAt) this.sellDueAt = this.now();
     else if (!pos.failTold && this.now() - this.sellDueAt >= SELL_LATE_MS) {
       pos.failTold = true;
       this.saveNow();
       const why = this.state.pendingOrder ? '주문 결과를 확인하지 못했어요' : this.quotes.freshPrice(pos.market) ? '주문이 되지 않아요' : '새 시세를 받지 못해요';
-      this.notice('sell-fail', 'warn', `팔 때가 5분 넘게 지났는데 팔지 못했어요(${why}) — 계속 다시 시도해요`, { dryRun: pos.dryRun });
+      this.notice('sell-fail', 'warn', `${pos.exit ? '팔 때가 5분 넘게 지났는데 팔지 못했어요' : '오전 9시 판단을 5분 넘게 하지 못했어요'}(${why}) — 계속 다시 시도해요`, { dryRun: pos.dryRun, kept: pos.kept });
     }
   }
 
@@ -424,6 +493,7 @@ export class BotEngine extends EventTarget {
       const { position } = this.state;
       this.seenHigh = Math.max(this.seenHigh, price);
       if (position && price) this.latchStop(price);
+      this.watchReview(price);
       const { day } = this.state;
       if (day.status === 'ready' && day.touchedAt && now - day.touchedAt > BUY_WINDOW_MS) this.closeDay(endDay(day, 'failed'), '5분 안에 매수 주문을 내지 못해 오늘은 사지 않아요', 'warn');
       else if (day.status === 'ready' && this.blocked && reached(price, day.target)) this.closeDay(passDay(day, 'blocked'), '목표가에 닿았지만 새로 살 수 없는 상태라 오늘은 사지 않아요');
@@ -456,7 +526,7 @@ export class BotEngine extends EventTarget {
     if (!this.state.running || this.state.position !== pos || this.state.pendingOrder || pos.failTold) return;
     pos.failTold = true;
     this.saveNow();
-    this.notice('sell-fail', 'warn', `${sellName(kind)}에 실패했어요 — 다시 시도해요`, { dryRun: pos.dryRun });
+    this.notice('sell-fail', 'warn', `${sellName(kind)}에 실패했어요 — 다시 시도해요`, { dryRun: pos.dryRun, kept: pos.kept });
   }
 
   // ---------- 기록 확인 ----------
@@ -653,7 +723,7 @@ export class BotEngine extends EventTarget {
     this.limits.recordOrder(fill.dryRun);
     this.state.position = openPosition(fill, at, fill.market);
     this.log('buy', `${fill.dryRun ? '[DRY-RUN] ' : ''}${msg}`, {
-      price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, trade: this.state.tradeNo, stopLine: stopLine(fill.price), sellAt: daySellAt(at), dryRun: !!fill.dryRun
+      price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, trade: this.state.tradeNo, stopLine: stopLine(fill.price), sellAt: nextReviewAt(this.state.position), dryRun: !!fill.dryRun
     });
     this.emit('fill', fill);
     this.saveNow();
@@ -676,7 +746,7 @@ export class BotEngine extends EventTarget {
 
   /**
    * 시장가 전량 매도(자투리 포함). 주문 줄(orderLock) 안에서 부른다
-   * @param {'auto'|'manual'} by auto면 까닭을 지금 다시 정한다(기다리는 사이 9시가 지났을 수 있다)
+   * @param {'auto'|'manual'} by auto면 까닭을 지금 다시 정한다
    * @param {object} [expect] 이 보유분일 때만 판다
    * @returns {Promise<{ok:boolean, error?:string}>}
    */
@@ -706,7 +776,7 @@ export class BotEngine extends EventTarget {
     // 직접 매도는 시세가 끊겨도 실거래면 낸다(가격은 기록용이다)
     const price = this.quotes.freshPrice(pos.market) || (auto || this.broker.kind === 'paper' ? 0 : this.quotes.price(pos.market));
     if (!price) return fail('새 시세를 받지 못해 팔 수 없어요. 시세가 다시 연결되면 하세요');
-    const kind = auto ? sellKind({ position: pos, now: this.now(), price }) : 'manual';
+    const kind = auto ? sellKind({ position: pos, price }) : 'manual';
     if (!kind) return fail('팔 때가 아니에요');
     const total = this.botQty;
     const qty = coin ? floor8(Math.min(total, coin.qty || 0)) : total;
@@ -794,13 +864,14 @@ export class BotEngine extends EventTarget {
     this.state.dust = left > 0 ? { market: pos.market, qty: left, cost, dryRun: pos.dryRun } : null;
   }
 
-  /** 이번 매매를 끝낸다. 직접 판 날은 다시 사지 않는다 */
+  /** 이번 매매를 끝낸다. 손절했거나 직접 판 날은 다시 사지 않는다 */
   endTrade(kind, pnl, pnlPct) {
     this.syncDay();
+    const why = kind === 'small' ? this.state.position.exit?.kind : kind;
     this.state.position = null;
     this.state.tradeNo += 1;
     this.state.last = { day: dayOf(this.now()), kind, pnl, pnlPct };
-    if (kind === 'manual') this.state.day = endDay(this.state.day, 'manual');
+    if (why === 'manual' || why === 'stop') this.state.day = endDay(this.state.day, why);
   }
 
   /** 매도 체결 반영. 5,000원 넘게 남았으면 다 팔 때까지 계속 팔고, 그보다 작으면 자투리로 옮긴다. held: 팔기 전 실제로 있던 수량 */
@@ -818,6 +889,7 @@ export class BotEngine extends EventTarget {
     const left = floor8(held - fill.qty);
     const part = left * fill.price >= MIN_ORDER_KRW;
     const trade = this.state.tradeNo;
+    const noBar = kind === 'day' && ['late', 'missing'].includes(pos.exit?.why);
     if (part) {
       this.keepQty(left);
       Object.assign(this.state.position, { sold: sum, exit: pos.exit || { kind, at: this.now() } });
@@ -826,7 +898,7 @@ export class BotEngine extends EventTarget {
       this.toDust(left * fill.price >= 1 ? left : 0); // 1원어치도 안 되는 나머지는 소수 자리 반올림으로 본다
       this.endTrade(kind, sum.pnl, sum.pnl / sum.cost);
     }
-    this.log('sell', `${fill.dryRun ? '[DRY-RUN] ' : ''}${msg}`, {
+    this.log('sell', `${fill.dryRun ? '[DRY-RUN] ' : ''}${msg}${noBar ? ` · ${NO_BAR_REASON}` : ''}`, {
       price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, pnl, pnlPct: soldCost > 0 ? pnl / soldCost : 0, sell: kind, part, trade, dryRun: !!fill.dryRun
     });
     this.emit('fill', fill);
@@ -835,7 +907,7 @@ export class BotEngine extends EventTarget {
     if (fill.dryRun) this.state.dryPnl = (this.state.dryPnl || 0) + pnl;
     this.saveNow();
     if (part || kind === 'manual') return;
-    this.notice(kind, 'info', kind === 'stop' ? `손절 — 산 가격에서 ${STOP_PCT}% 내려와 모두 팔았어요. 오늘은 다시 사지 않아요` : '9시 매도 — 모두 팔았어요', { trade, pnl: sum.pnl, pnlPct: sum.pnl / sum.cost, dryRun: !!fill.dryRun });
+    this.notice(kind, 'info', kind === 'stop' ? `손절 — 산 가격에서 ${STOP_PCT}% 내려와 모두 팔았어요. 오늘은 다시 사지 않아요` : `9시 매도 — ${noBar ? NO_BAR_REASON : '모두 팔았어요'}`, { ...(noBar ? { why: NO_BAR_REASON } : {}), trade, pnl: sum.pnl, pnlPct: sum.pnl / sum.cost, dryRun: !!fill.dryRun });
   }
 
   /**

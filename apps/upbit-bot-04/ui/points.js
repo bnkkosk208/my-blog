@@ -24,16 +24,18 @@ function blockText({ halted, state, stale, skewed }) {
 const SELL_ONLY = ['파는 것만 하고 있어요', '다시 사려면 [시작]을 누르세요'];
 
 function heldText({ state, view, running, stale, now }) {
-  if (!running) return { big: '정지 중 · 팔지 않아요', small: [view.selling ? '시작하면 바로 팔아요' : `산 가격 ${fmtPrice(state.position.avgPrice)}원 · 시작하면 다시 지켜봐요`] };
+  if (!running) return { big: '정지 중 · 팔지 않아요', small: [view.selling ? '시작하면 바로 팔아요' : view.reviewing ? '시작하면 지난 오전 9시 판단부터 해요 · 바로 팔 수 있어요' : `산 가격 ${fmtPrice(state.position.avgPrice)}원 · 시작하면 다시 지켜봐요`] };
   if (state.sellOnly === 'check') return { big: '산 수량을 확인하는 중', small: ['맞으면 파는 것만 이어서 해요 · 확인될 때까지 팔지 않아요'] };
   if (view.selling) return { big: `${view.selling === 'manual' ? '매도' : sellName(view.selling)} 중`, small: [state.position.failTold ? '팔지 못했어요 · 다시 시도해요' : stale ? '시세가 끊겼어요 · 다시 연결되면 팔아요' : '모두 파는 중이에요'] };
+  if (view.reviewing) return { big: '9시 판단 중', small: [stale ? '시세가 끊겼어요 · 다시 연결되면 정해요' : '지난 하루 값을 확인하고 있어요', `손절가 ${fmtPrice(view.stopLine)}원`] };
   return {
     big: view.pnl == null ? '보유 중' : signed(view.pnl, view.pnlPct),
     cls: view.pnl == null ? '' : trendClass(view.pnl),
     small: [
+      ...(view.days > 1 ? [`${view.days}일째 보유`] : []),
       `산 가격 ${fmtPrice(state.position.avgPrice)}원`,
       `손절가 ${fmtPrice(view.stopLine)}원${view.stopGap == null ? '' : `(지금보다 ${fmtSignedPct(view.stopGap)})`}`,
-      `9시 매도까지 ${leftText(view.sellAt - now)}`,
+      `9시 판단까지 ${leftText(view.reviewAt - now)}`,
       ...(state.sellOnly ? SELL_ONLY : []),
       ...(stale ? ['시세가 끊겼어요 · 다시 연결될 때까지 팔지 못해요'] : [])
     ]
@@ -47,7 +49,7 @@ function emptyText({ state, view, plan, running, ...rest }) {
   if (!running) return { big: '정지 중', small: ['시작하면 오늘 살 수 있는 날인지 확인해요'] };
   if (state.sellOnly) return { big: SELL_ONLY[0], small: [SELL_ONLY[1]] };
   if (view.status === 'done') {
-    // 9시 매도는 어제 산 것을 판 것이라 오늘의 결과가 아니다
+    // 9시 매도는 어제까지 들고 있던 것을 판 것이라 오늘의 결과가 아니다
     if (last && last.kind !== 'day' && last.day === view.day) return { big: `오늘 끝 · ${sellName(last.kind)} ${signed(last.pnl, last.pnlPct)}`, cls: trendClass(last.pnl), small: [NEXT] };
     if (view.why === 'poor') return { big: '새로 사지 않아요', small: [plan && !plan.ok ? poorMsg(plan) : poorMsg()] };
     return { big: '오늘은 안 샀어요', small: [NEXT] };
@@ -75,15 +77,17 @@ export function cardView({ state, now, price = 0, plan = null, running, feeRate,
     ? { big: '주문 결과를 확인하는 중', small: [running ? '확인될 때까지 사고팔지 않아요' : '시작하면 업비트에서 결과를 확인해요'] }
     : (position ? heldText : emptyText)({ state, view, plan, running, halted, stale, skewed, now });
   const error = state.error && !running ? `오류 · ${state.error}` : '';
-  return { cls: '', ...text, error, alarm: !!position && !!view.selling && (!running || !!position.failTold), aria: [error, text.big, ...text.small].filter(Boolean).join(', ') };
+  return { cls: '', ...text, error, alarm: !!position && (!!view.selling || view.reviewing) && (!running || !!position.failTold), aria: [error, text.big, ...text.small].filter(Boolean).join(', ') };
 }
 
 /** 보기 전용 탭의 카드. 이 탭이 읽은 기록은 옛것이라 '정지 중 · 팔지 않아요'로 잘못 보일 수 있다 */
 export const VIEW_ONLY_CARD = { big: '이 탭은 보기 전용', cls: '', small: ['매매 상태는 먼저 연 탭에서 보세요'], alarm: false, error: '', aria: '이 탭은 보기 전용, 매매 상태는 먼저 연 탭에서 보세요' };
 
-/** 보유 중인 종목을 시작하면 바로 팔리는지(아니면 '') */
+/** 보유 중인 종목을 시작하면 바로 팔리는지, 팔릴 수 있는지(아니면 '') */
 export function startSellWarning({ state, now, price = 0 }) {
-  const { selling } = dayView({ day: state.day, position: state.position, now, price });
-  if (!selling) return '';
-  return `⚠ 시작하면 바로 팔아요 · ${selling === 'day' ? `산 날(${new Date(dayOf(state.position.enteredAt) + 9 * 3600000).toISOString().slice(5, 10).replace('-', '/')})이 지났어요` : '이미 손절가에 닿았어요'}. 손해여도 모두 팔아요.`;
+  const { selling, reviewing } = dayView({ day: state.day, position: state.position, now, price });
+  if (selling) return `⚠ 시작하면 바로 팔아요 · ${{ day: '오전 9시 판단에서 팔기로 했어요', stop: '이미 손절가에 닿았어요' }[selling] || '팔던 것이 남아 있어요'}. 손해여도 모두 팔아요.`;
+  if (!reviewing) return '';
+  const day = new Date(dayOf(state.position.enteredAt) + 9 * 3600000).toISOString().slice(5, 10).replace('-', '/');
+  return `⚠ 시작하면 지난 오전 9시 판단부터 해요 · 산 날(${day})이 지났어요. 손해이거나 하루라도 내렸으면 바로 모두 팔아요.`;
 }

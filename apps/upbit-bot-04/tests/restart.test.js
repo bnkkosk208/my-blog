@@ -145,21 +145,45 @@ run('보유 중 재시작 → 손절: 봇이 산 수량만 한 번 팔고, 그 �
   assert.equal(w.restarts()[0].text.split('\n')[0], `[실거래] ${SELL_ONLY}`);
 });
 
-run('보유 중 꺼졌다가 9시를 넘겨 켜지면 확인한 뒤 바로 9시 매도', OTHERS, async (w) => {
+run('보유 중 꺼졌다가 9시를 넘겨 켜지면 확인한 뒤 놓친 9시를 판단해 판다', OTHERS, async (w) => {
   await w.bought();
   await w.crash({ later: D0 + DAY + 5 * MIN - w.ex.clock });
   await w.checked();
   assert.deepEqual([w.st().position, w.st().last.kind, w.ex.count('ask'), w.ex.count('bid'), w.ex.coins.BTC], [null, 'day', 1, 1, 1234567]);
 });
 
-run('보유 중 재시작 → 켜진 채 9시를 맞아도 9시 매도', {}, async (w) => {
+run('보유 중 재시작 → 켜진 채 9시를 맞아도 9시 판단을 하고 판다', {}, async (w) => {
   await w.bought();
   await w.restart();
   await w.checked();
   await w.step(TARGET, D0 + DAY - SEC - w.ex.clock);
   assert.equal(w.ex.count('ask'), 0, '8:59:59');
-  await w.step(TARGET);
+  await w.step(TARGET, 4 * SEC);
   assert.deepEqual([w.ex.count('ask'), w.st().last.kind], [1, 'day']);
+});
+
+run('파는 것만 하는 중에도 9시마다 정한다: 하루 더 → 갑자기 꺼짐 → 그대로 보유 → 내린 날 매도. 카톡은 하루 한 번', OTHERS, async (w) => {
+  const real = w.ex.handle;
+  const closes = { [D0]: [OPEN, 1.1e8], [D0 + DAY]: [1.2e8, 1.1e8] };
+  w.ex.handle = (m, u, b) => {
+    const r = real(m, u, b);
+    if (u.pathname !== '/v1/candles/days') return r;
+    const today = Math.floor(w.ex.clock / DAY) * DAY;
+    return { ...r, body: r.body.map((c) => { const t = Date.parse(`${c.candle_date_time_utc}Z`); const x = t < today && closes[t]; return x ? { ...c, opening_price: x[0], trade_price: x[1] } : c; }) };
+  };
+  const keeps = () => w.kakao.filter((k) => /하루 더 들고 가요/.test(k.text)).length;
+  await w.bought(['s1']);
+  await w.restart();
+  await w.checked();
+  await w.step(1.1e8, D0 + DAY + 4 * SEC - w.ex.clock);
+  await w.step();
+  assert.deepEqual([w.st().position.kept, w.st().sellOnly, w.ex.count('ask'), keeps()], [D0 + DAY, 'on', 0, 1]);
+  await w.crash();
+  await w.checked();
+  assert.deepEqual([w.st().position.kept, w.ex.count('ask'), keeps()], [D0 + DAY, 0, 1]);
+  await w.step(1.1e8, D0 + 2 * DAY + 4 * SEC - w.ex.clock);
+  await w.step();
+  assert.deepEqual([w.st().position, w.st().last.kind, w.ex.count('ask'), w.ex.count('bid'), w.ex.coins.BTC, keeps()], [null, 'day', 1, 1, 1234567, 1]);
 });
 
 run('보유 없이 재시작: 목표가를 넘어도 주문 0건. [시작]은 확인 문구가 있어야 하고, 누르면 다시 산다', {}, async (w) => {
@@ -357,7 +381,7 @@ run('매도가 닿지 않은 채 업비트가 한참 답하지 않아도, 돌아
   await w.bought(['s1']);
   w.ex.fault = () => 'dropped';
   w.ex.down = false;
-  const sold = w.step(OPEN, D0 + DAY + SEC - w.ex.clock);
+  const sold = w.step(OPEN, D0 + DAY + 4 * SEC - w.ex.clock);
   for (let i = 0; i < 400 && !w.ex.count('ask'); i++) await sleep(5);
   w.ex.down = true; // 서버가 결과를 확인하다 포기할 때까지
   await sold;

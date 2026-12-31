@@ -119,6 +119,7 @@ test('notifyPlan: 산 것과 직접 판 것·일부 매도는 체결 내역을, 
   const on = { on: true, paper: true, alerts: false };
   assert.equal(notifyPlan(buy, on).id, notifyId(buy));
   assert.equal(notifyPlan(e, on).id, notifyId(e));
+  assert.ok(notifyPlan({ ...e, kind: 'info', notice: 'keep', trade: 't', pnl: 1, pnlPct: 0.1 }, on), '하루 더');
   for (const sell of ['stop', 'day']) {
     assert.equal(notifyPlan({ ...e, sell }, on), null, `${sell}: 바로 뒤 알림 하나로`);
     assert.ok(notifyPlan({ ...e, sell, part: true }, on), `${sell}: 일부만 팔리면 체결 내역`);
@@ -321,7 +322,7 @@ test('서버 엔진(모의): import → 실행 → 목표가에서 매수 → �
     await until(() => t.kakao.sent.length === 1);
     await sleep(50);
     assert.equal(t.kakao.sent.length, 1);
-    assert.match(t.kakao.sent[0].text, /\[모의\] 매수 · 비트코인\(BTC\)[\s\S]*손절가 98,8[\d,]+원 · 내일 오전 9시에 팔아요/);
+    assert.match(t.kakao.sent[0].text, /\[모의\] 매수 · 비트코인\(BTC\)[\s\S]*손절가 98,8[\d,]+원 · 내일 오전 9시에 팔지 정해요/);
 
     // export: 브라우저 localStorage와 같은 키·형식
     const ex = await t.call('GET', '/api/engine/export');

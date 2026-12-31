@@ -2,6 +2,7 @@
 import { BotManager } from '../lib/bot-manager.js';
 import { PaperBroker } from '../lib/brokers.js';
 import { createPriceBook } from '../lib/price-book.js';
+import { TARGET_RATIO } from '../lib/strategies.js';
 import { defaultSettings2 } from '../lib/slots.js';
 
 export const SEC = 1000;
@@ -18,10 +19,10 @@ export const OPEN = 100000;
 export const TARGET = 104000;
 
 /**
- * 하루 봉 n개(어제까지)와 오늘 봉. 기본은 살 수 있는 날: 종가가 오르고 어제 폭은 4,000원이라 목표가가 TARGET이다
+ * 하루 봉 n개(어제까지)와 오늘 봉. 기본은 살 수 있는 날: 종가가 오르고 어제 폭의 60%가 4,000원이라 목표가가 TARGET이다
  * @param {{n?:number, up?:boolean, range?:number, today?:object|null}} o today: 오늘 봉에 덮어쓸 값, null이면 오늘 봉이 아직 없다
  */
-export function dayBars(day, { n = 30, up = true, range = TARGET - OPEN, today = {} } = {}) {
+export function dayBars(day, { n = 30, up = true, range = (TARGET - OPEN) / TARGET_RATIO, today = {} } = {}) {
   const days = Array.from({ length: n }, (_, i) => {
     const c = OPEN * (1 + (up ? 1 : -1) * 0.001 * (i - n));
     return { t: day - (n - i) * DAY, o: c, h: c + range / 2, l: c - range / 2, c, v: 1 };

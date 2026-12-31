@@ -1,5 +1,5 @@
-// 15분봉 백테스트(순수 함수): 봇과 같은 판단 함수(checkDay·decide)와 같은 장부 계산(openPosition)으로 지난 봉을 다시 돌린다
-import { BAR_MS, checkDay, decide, daySellAt, endDay, freshDay, rollDay, sellKind, stopLine, buyPlan, splitDays } from './strategies.js';
+// 15분봉 백테스트(순수 함수): 봇과 같은 판단 함수(checkDay·decide·reviewHold)와 같은 장부 계산(openPosition)으로 지난 봉을 다시 돌린다
+import { BAR_MS, checkDay, decide, endDay, freshDay, nextReviewAt, reviewHold, rollDay, sellKind, stopLine, buyPlan, splitDays } from './strategies.js';
 import { openPosition } from './bot.js';
 import { DAY_MS, dayStartUtc } from './candles.js';
 import { FEE_RATE, floor8 } from './market-rules.js';
@@ -11,7 +11,7 @@ export const DEFAULT_SLIPPAGE = 0.0005;
 export const BACKTEST_ASSUMPTIONS = [
   '목표가에 닿은 15분봉에서 목표가에 매수(이미 목표가 위에서 시작한 봉이면 그 시작 값)',
   '손절은 산 봉에서는 종가로, 다음 봉부터는 가장 낮은 값으로 보고 손절선에 체결(이미 아래에서 시작한 봉이면 그 시작 값)',
-  '9시 매도는 그날 마지막 15분봉의 종가에 체결',
+  '오전 9시마다 지난 하루의 시가·종가로 판단: 수수료를 빼고 이익이고 그 하루도 올랐으면 하루 더 들고 가고, 아니면 그날 마지막 15분봉의 종가에 매도',
   '한 종목에 모든 돈을 넣은 것으로 계산(실제 봇은 두 종목에 반씩)',
   '급락 때는 손절선보다 더 낮은 값에 팔릴 수 있음. 전체 손실 한도와 직접 판 것은 넣지 않음'
 ];
@@ -69,6 +69,7 @@ export function runBacktest(bars, { initialKrw = 100000, feeRate = FEE_RATE, sli
     krw += pnl;
     trades.push({ entryT: position.enteredAt, entryPrice: position.avgPrice, exitT: at, exitPrice: price, pnl, pnlPct: pnl / position.cost, kind, open: false });
     position = null;
+    if (kind === 'stop') day = endDay(day, 'stop');
   };
 
   for (let i = 0; i < bars.length; i += 1) {
@@ -90,10 +91,16 @@ export function runBacktest(bars, { initialKrw = 100000, feeRate = FEE_RATE, sli
       if (decide({ day, now: b.t, price: b.l, position }).kind === 'stop') sell(b.t, Math.min(line, b.o), 'stop');
     } else if (decide({ day, now: b.t, price: b.h }).action === 'buy') {
       buy(b.t, Math.max(day.target, b.o));
-      if (sellKind({ position, now: b.t, price: b.c }) === 'stop') sell(b.t, stopLine(position.avgPrice), 'stop');
+      if (sellKind({ position, price: b.c }) === 'stop') sell(b.t, stopLine(position.avgPrice), 'stop');
     }
-    // 그날의 마지막 봉이면 종가에 9시 매도
-    if (position && (i + 1 === bars.length ? b.t + BAR_MS : bars[i + 1].t) >= daySellAt(position.enteredAt)) sell(b.t + BAR_MS, b.c, 'day');
+    // 그날의 마지막 봉이면 9시 판단: 끝난 하루 봉으로 정하고, 팔기이면 종가에 판다
+    const nextT = i + 1 === bars.length ? b.t + BAR_MS : bars[i + 1].t;
+    if (position && nextT >= nextReviewAt(position)) {
+      const ended = [...allDays.slice(known, known + 30).filter((d) => d.t < dayStartUtc(nextT)), { t: dayStartUtc(nextT) }];
+      const r = reviewHold({ position, days: ended, now: nextT, feeRate });
+      if (r.action === 'keep') position.kept = r.day;
+      else sell(b.t + BAR_MS, b.c, 'day');
+    }
     const value = position ? position.qty * b.c - position.cost : 0;
     const e = krw + value;
     peak = Math.max(peak, e);

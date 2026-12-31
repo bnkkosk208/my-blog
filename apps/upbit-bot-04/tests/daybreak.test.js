@@ -24,8 +24,12 @@ const STOP = TARGET * 0.95;
 // ---------- 값 경계 ----------
 const check = (days, { price = OPEN, high, day = S.freshDay(D0) } = {}) => S.checkDay(day, { ...S.splitDays(days, D0), price, high });
 
-test('값: 목표가 = 오늘 시가 + 어제 폭. 같으면 사고 바로 아래면 사지 않는다', async () => {
+test('값: 목표가 = 오늘 시가 + 어제 폭의 60%. 같으면 사고 바로 아래면 사지 않는다', async () => {
   assert.equal(check(dayBars(D0)).target, TARGET);
+  assert.equal(S.targetPrice(100, 10), 106);
+  assert.equal(S.targetPrice(1001, 3), 1001 + 3 * 0.6, '소수를 반올림하지 않는다');
+  assert.ok(S.reached(1002.8, S.targetPrice(1001, 3)) && !S.reached(1002.79, S.targetPrice(1001, 3)));
+  for (const t of [S.STRATEGY.desc, S.RULES[1][1]]) assert.ok(t.includes('목표가(오늘 시가 + 어제 움직인 폭의 60%)에 닿으면'), t);
   assert.equal(S.reached(TARGET, TARGET), true);
   assert.equal(S.reached(TARGET - 1, TARGET), false);
   const c = bench();
@@ -106,6 +110,62 @@ test('값: 목표가는 한 번 정하면 그날 다시 확인해도 바뀌지 �
   assert.deepEqual([c.day().status, c.day().target, c.day().open], ['ready', TARGET, OPEN]);
 });
 
+// ---------- 옛 배수로 저장한 목표가(v0.4.0으로 올린 날) ----------
+const OLD_TARGET = OPEN + (TARGET - OPEN) / S.TARGET_RATIO;
+/** 켜서 준비된 봇의 저장 자료를 v0.3.0이 남긴 모양으로 바꾸고 앱을 닫았다 연다 */
+const upgraded = async (over = {}) => {
+  const c = bench();
+  await c.start();
+  const d = c.saved.slots.s1.day;
+  delete d.ratio;
+  Object.assign(d, { target: OLD_TARGET }, over);
+  c.reopen(T0 + HOUR);
+  assert.equal(c.day().target, d.target);
+  return c;
+};
+
+test('올린 날: 옛 목표가로 준비됨이면 켤 때 저장한 시가와 새 배수로 다시 정하고, 그 값에 산다', async () => {
+  const c = await upgraded();
+  c.bars = (day) => dayBars(day, { today: { o: OPEN - 500 } });
+  await c.start();
+  assert.deepEqual([c.day().status, c.day().open, c.day().target], ['ready', OPEN, TARGET]);
+  await c.tick(TARGET - 1);
+  assert.equal(c.pos(), null);
+  await c.tick(TARGET);
+  assert.equal(c.pos().avgPrice, TARGET);
+});
+
+test('올린 날: 새 목표가를 이미 넘었으면(지금 값이든 오늘 고가든) 지나감이고 사지 않는다', async () => {
+  for (const set of [(c) => { c.prices[BTC] = TARGET; }, (c) => { c.high[BTC] = TARGET; }]) {
+    const c = await upgraded();
+    set(c);
+    await c.start();
+    assert.deepEqual([c.day().status, c.day().why, c.day().target], ['passed', 'over', TARGET]);
+    await c.tick(OPEN);
+    await c.tick(OLD_TARGET);
+    assert.equal(c.pos(), null);
+  }
+});
+
+test('올린 날: 이미 산 날·끝남·지나감·쉬는 날은 옛 목표가까지 그대로 두고 사지 않는다', async () => {
+  for (const [status, why] of [['done', 'bought'], ['done', 'stop'], ['passed', 'over'], ['rest', 'trend']]) {
+    const c = await upgraded({ status, why });
+    await c.start();
+    await c.tick(OLD_TARGET);
+    assert.deepEqual([c.day().status, c.day().why, c.day().target], [status, why, OLD_TARGET]);
+    assert.equal(c.pos(), null, `${status} ${why}`);
+  }
+});
+
+test('같은 배수로 다시 켜면 어제 봉이 다르게 와도 목표가가 같다', async () => {
+  const c = bench();
+  await c.start();
+  c.reopen(T0 + HOUR);
+  c.bars = (day) => dayBars(day, { range: 9000, today: { o: 90000 } });
+  await c.start();
+  assert.deepEqual([c.day().status, c.day().target, c.day().open], ['ready', TARGET, OPEN]);
+});
+
 // ---------- 시각 ----------
 test('시각: 8:29:59까지 사고 8:30:00부터는 사지 않는다', async () => {
   assert.equal(S.canBuyAt(CUT - SEC, D0), true);
@@ -122,12 +182,14 @@ test('시각: 8:29:59까지 사고 8:30:00부터는 사지 않는다', async () 
   }
 });
 
-test('시각: 8:59:59에는 들고 있고 9:00:00에 판다', async () => {
+test('시각: 8:59:59에는 들고 있고, 9시가 지나 하루 봉을 받으면(3초 뒤) 이익이 아니라서 판다', async () => {
   const c = await bought();
   await c.go(NINE - SEC);
   assert.ok(c.pos());
-  assert.equal(S.dayOver(c.pos().enteredAt, NINE - 1), false);
+  assert.deepEqual([S.reviewDue(c.pos(), NINE - 1), S.reviewDue(c.pos(), NINE)], [false, true]);
   await c.beat(SEC);
+  assert.ok(c.pos(), '9:00:00에는 어제 봉이 아직 확정 전일 수 있다');
+  await c.beat(3 * SEC);
   assert.equal(c.pos(), null);
   assert.equal(c.fills('sell')[0].sell, 'day');
 });
@@ -163,10 +225,13 @@ test('시각: 잔고를 받는 사이 8:30이 돼도 사지 않는다', async ()
   assert.equal(broker.count('buy'), 0);
 });
 
-test('시각: 9시 매도는 하루 봉이 늦거나 받지 못해도 한다', async () => {
+test('시각: 하루 봉을 끝내 받지 못해도 첫 새 시세 5분 뒤에 판다', async () => {
   const c = await bought();
   c.fail = new Error('늦음');
   await c.go(NINE);
+  await c.go(NINE + 5 * MIN - SEC);
+  assert.ok(c.pos());
+  await c.beat(SEC);
   assert.equal(c.pos(), null);
   assert.equal(c.fills('sell')[0].sell, 'day');
   assert.equal(c.day().status, 'checking', '새 날의 봉을 못 받아 사지 않는다');
@@ -174,12 +239,13 @@ test('시각: 9시 매도는 하루 봉이 늦거나 받지 못해도 한다', a
   assert.equal(c.pos(), null);
 });
 
-test('시각: 9시 매도와 손절이 함께 맞으면 9시 매도로 한 번만 판다', async () => {
+test('시각: 9시와 손절이 함께 맞으면 판단을 기다리지 않고 손절로 한 번만 판다', async () => {
   const c = await bought();
   await c.go(NINE - SEC);
   c.prices[BTC] = 50000;
   await c.beat(SEC);
-  assert.deepEqual(c.fills('sell').map((l) => l.sell), ['day']);
+  await c.beat(10 * SEC);
+  assert.deepEqual(c.fills('sell').map((l) => l.sell), ['stop']);
 });
 
 test('시각: 9시 앞에 보내 9시 뒤에 확인된 매수는 보낸 날의 것이라 바로 9시 매도한다', async () => {
@@ -206,7 +272,7 @@ test('시각: 9시 앞에 보내 9시 뒤에 확인된 매수는 보낸 날의 �
 test('시각: 9시에 판 뒤 새 날의 조건이 맞으면 그날 다시 산다', async () => {
   const c = await bought();
   c.prices[BTC] = OPEN;
-  await c.go(NINE);
+  await c.go(NINE + 4 * SEC);
   assert.equal(c.pos(), null);
   await c.go(NINE + MIN);
   assert.equal(c.day().status, 'ready');
@@ -227,7 +293,7 @@ for (const skew of [10 * MIN, -10 * MIN]) {
     assert.equal(c.notices('clock').length, 1);
     await c.go(NINE - SEC);
     assert.ok(c.pos());
-    await c.beat(SEC);
+    await c.beat(5 * SEC);
     assert.equal(c.pos(), null);
     c.prices[BTC] = OPEN;
     await c.go(NINE + MIN);
@@ -361,7 +427,7 @@ test('끊김: 30초보다 오래된 시세로는 팔지 않고, 새 시세가 �
   await c.go(NINE - 40 * SEC);
   await c.go(NINE + 30 * SEC, { quiet: [BTC, ETH] });
   assert.ok(c.pos());
-  await c.tick(TARGET);
+  await c.beat();
   assert.equal(c.pos(), null);
 });
 
@@ -439,14 +505,14 @@ test('재시작: 손절 뒤·지나감 뒤·직접 판 뒤 다시 켜도 그날 
   }
 });
 
-test('재시작: 9시를 넘겨 켜면 첫 새 시세에 바로 팔고, 며칠 뒤에 켜도 같다', async () => {
+test('재시작: 9시를 넘겨 켜면 놓친 9시부터 판단해 팔고, 며칠 뒤에 켜도 같다', async () => {
   for (const at of [NINE + 1, NINE + 30 * MIN, NINE + 5 * DAY + HOUR]) {
     const c = await bought();
     c.reopen(at);
     c.prices[BTC] = 101000;
     c.quote(BTC);
     await c.m.start('s1');
-    await settle(c.m);
+    await c.beat(3 * SEC);
     assert.equal(c.pos(), null);
     assert.deepEqual([c.fills('sell')[0].sell, c.fills('sell')[0].price], ['day', 101000]);
   }
@@ -728,11 +794,13 @@ test('돈: 한 종목이 손절하거나 멈춰도 다른 종목의 몫은 그�
   assert.ok(c.pos('s2').cost > 99990 && c.pos('s2').cost <= 100000);
 });
 
-test('돈: 9시 매도가 모두 끝난 뒤 번 돈까지 합쳐 새 몫을 정한다', async () => {
+test('돈: 9시 판단과 매도가 모두 끝난 뒤 번 돈까지 합쳐 새 몫을 정한다', async () => {
   const c = await bought();
   await c.tick(TARGET, ETH);
   await c.tick(TARGET * 1.1);
   await c.go(NINE);
+  assert.equal(c.m.share, null, '판단하기 전에는 정하지 않는다');
+  await c.beat(5 * SEC);
   await c.beat();
   const total = (await c.broker.getBalance()).krw;
   assert.ok(total > 200000);

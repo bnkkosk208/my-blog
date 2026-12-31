@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>업비트 봇 04호 (모의투자 · 하루 돌파)</title>
-  <meta name="description" content="업비트 실시간 시세로 비트코인·이더리움이 어제 움직임만큼 오르면 사고, 산 가격에서 5% 내려오거나 다음 날 오전 9시가 되면 모두 파는 하루 돌파 규칙을 가상 잔고로 돌려 보는 자동매매 봇">
+  <meta name="description" content="업비트 실시간 시세로 비트코인·이더리움이 어제 움직임만큼 오르면 사고, 산 가격에서 5% 내려오면 팔고, 오전 9시마다 이익이고 지난 하루도 올랐으면 하루 더 들고 가는 하루 돌파 규칙을 가상 잔고로 돌려 보는 자동매매 봇">
   <script>
     // 블로그에 저장된 테마를 먼저 반영해 깜빡임을 줄인다
     try {
@@ -25,39 +25,39 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=0.2.0">
+  <link rel="stylesheet" href="./style.css?v=0.4.0">
   <!-- 업데이트 후 브라우저 캐시에 남은 예전 스크립트와 섞이지 않도록 모든 모듈에 버전을 붙인다(APP_VERSION과 같게 유지) -->
   <script type="importmap">
 {
   "imports": {
-    "./lib/backtest.js": "./lib/backtest.js?v=0.2.0",
-    "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.2.0",
-    "./lib/bot.js": "./lib/bot.js?v=0.2.0",
-    "./lib/brokers.js": "./lib/brokers.js?v=0.2.0",
-    "./lib/candle-cache.js": "./lib/candle-cache.js?v=0.2.0",
-    "./lib/candles.js": "./lib/candles.js?v=0.2.0",
-    "./lib/market-rules.js": "./lib/market-rules.js?v=0.2.0",
-    "./lib/notify-format.js": "./lib/notify-format.js?v=0.2.0",
-    "./lib/price-book.js": "./lib/price-book.js?v=0.2.0",
-    "./lib/slots.js": "./lib/slots.js?v=0.2.0",
-    "./lib/store.js": "./lib/store.js?v=0.2.0",
-    "./lib/strategies.js": "./lib/strategies.js?v=0.2.0",
-    "./lib/upbit-public.js": "./lib/upbit-public.js?v=0.2.0",
-    "./ui/kakao-setup.js": "./ui/kakao-setup.js?v=0.2.0",
-    "./ui/keys.js": "./ui/keys.js?v=0.2.0",
-    "./ui/live-gate.js": "./ui/live-gate.js?v=0.2.0",
-    "./ui/notify.js": "./ui/notify.js?v=0.2.0",
-    "./ui/points.js": "./ui/points.js?v=0.2.0",
-    "./ui/remote-access.js": "./ui/remote-access.js?v=0.2.0",
-    "./ui/remote.js": "./ui/remote.js?v=0.2.0",
-    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.2.0",
-    "./ui/slots.js": "./ui/slots.js?v=0.2.0",
-    "./ui/views.js": "./ui/views.js?v=0.2.0",
-    "./ui/wake-lock.js": "./ui/wake-lock.js?v=0.2.0"
+    "./lib/backtest.js": "./lib/backtest.js?v=0.4.0",
+    "./lib/bot-manager.js": "./lib/bot-manager.js?v=0.4.0",
+    "./lib/bot.js": "./lib/bot.js?v=0.4.0",
+    "./lib/brokers.js": "./lib/brokers.js?v=0.4.0",
+    "./lib/candle-cache.js": "./lib/candle-cache.js?v=0.4.0",
+    "./lib/candles.js": "./lib/candles.js?v=0.4.0",
+    "./lib/market-rules.js": "./lib/market-rules.js?v=0.4.0",
+    "./lib/notify-format.js": "./lib/notify-format.js?v=0.4.0",
+    "./lib/price-book.js": "./lib/price-book.js?v=0.4.0",
+    "./lib/slots.js": "./lib/slots.js?v=0.4.0",
+    "./lib/store.js": "./lib/store.js?v=0.4.0",
+    "./lib/strategies.js": "./lib/strategies.js?v=0.4.0",
+    "./lib/upbit-public.js": "./lib/upbit-public.js?v=0.4.0",
+    "./ui/kakao-setup.js": "./ui/kakao-setup.js?v=0.4.0",
+    "./ui/keys.js": "./ui/keys.js?v=0.4.0",
+    "./ui/live-gate.js": "./ui/live-gate.js?v=0.4.0",
+    "./ui/notify.js": "./ui/notify.js?v=0.4.0",
+    "./ui/points.js": "./ui/points.js?v=0.4.0",
+    "./ui/remote-access.js": "./ui/remote-access.js?v=0.4.0",
+    "./ui/remote.js": "./ui/remote.js?v=0.4.0",
+    "./ui/slot-dialog.js": "./ui/slot-dialog.js?v=0.4.0",
+    "./ui/slots.js": "./ui/slots.js?v=0.4.0",
+    "./ui/views.js": "./ui/views.js?v=0.4.0",
+    "./ui/wake-lock.js": "./ui/wake-lock.js?v=0.4.0"
   }
 }
   </script>
-  <script type="module" src="./main.js?v=0.2.0"></script>
+  <script type="module" src="./main.js?v=0.4.0"></script>
 </head>
 <body>
   <div id="live-banner" class="live-banner" hidden>실거래 모드 · 실제 주문</div>
@@ -467,7 +467,7 @@
       <p class="notice small" id="slot-server-note"></p>
       <h3 class="sub-title rule-title">매매 규칙 <span class="muted small">(바꿀 수 없어요)</span></h3>
       <dl class="rule-list" data-rules></dl>
-      <p class="no-stop small" id="no-stop-note"><strong>수익 보장 없음.</strong> 손해여도 모두 팔아요. 과거 시험에서는 열 번 중 네 번쯤 졌어요. 정지 중이거나 봇이 꺼져 있으면 팔지 않아요.</p>
+      <p class="no-stop small" id="no-stop-note"><strong>수익 보장 없음.</strong> 손해여도 모두 팔아요. 과거 시험에서는 열 번 중 여섯 번 넘게 졌어요. 정지 중이거나 봇이 꺼져 있으면 팔지 않아요.</p>
       <p class="notice small" id="param-warn"></p>
       <fieldset id="bot-config" class="fieldset">
         <legend class="sub-title">1회 최대 금액 <span class="muted small">(이 종목)</span></legend>
