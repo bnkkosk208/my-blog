@@ -273,6 +273,13 @@ html { scroll-padding-top: calc(var(--live-banner-h, 0px) + 96px); }
 }
 .slot-toggle.stop { border-color: var(--text-muted); color: var(--text); }
 .slot-toggle:disabled { opacity: 0.4; cursor: not-allowed; }
+/* [바로 매수]: 아래 [설정] 줄과 16px 띄우고 색으로도 구분한다 */
+.card-buy-row { padding: 0 14px 16px; }
+.card-buy-row[hidden] { display: none; }
+.card-buy-row .card-buy { background: var(--bg); width: 100%; min-height: 44px; border-color: var(--up); color: var(--up); font-weight: 700; }
+.card-buy-row .card-buy[aria-disabled="true"] { border-color: var(--border); color: var(--text-muted); cursor: not-allowed; }
+.card-buy-why { margin: 4px 0 0; font-size: 0.8rem; color: var(--text-muted); text-align: center; word-break: keep-all; }
+.card-buy-why:empty { display: none; }
 /* v2.6 카드 아래 버튼 줄: ⚙ 설정 · 매도(보유 중일 때만). 매도가 없으면 설정이 가로 전체 */
 .card-actions { display: flex; gap: 8px; padding: 0 14px 12px; min-width: 0; }
 .card-actions .btn { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 0 8px; white-space: nowrap; }

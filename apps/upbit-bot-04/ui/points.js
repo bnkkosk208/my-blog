@@ -1,5 +1,5 @@
 // 종목 카드의 글자. 판단은 하지 않고 strategies.js dayView가 준 값만 보여 준다. DOM·전역 상태·네트워크 없음
-import { dayOf, dayView, poorMsg, sellName } from '../lib/strategies.js';
+import { DAY_LIMIT_MSG, LOSS_HALT_MSG, STOP_PCT, dayOf, dayView, ledgerMsg, poorMsg, sellName, stopLine } from '../lib/strategies.js';
 import { fmtKrw, fmtPct, fmtPrice, fmtSignedKrw, fmtSignedPct, trendClass } from './views.js';
 
 const signed = (krw, pct) => `${fmtSignedKrw(Math.round(krw)).replace('-', '−')} (${fmtSignedPct(pct)})`;
@@ -13,9 +13,9 @@ export function leftText(ms) {
 
 /** 새로 사지 않는 까닭(그날의 상태와 상관없는 것). 없으면 '' */
 function blockText({ halted, state, stale, skewed }) {
-  if (state.buyBlock) return `${state.buyBlock} · 확인한 뒤 정지했다 다시 시작하세요`;
-  if (halted) return '전체 손실 한도에 닿았어요 · 파는 것은 계속해요';
-  if (state.exitOnly) return '하루 한도에 닿았어요 · 밤 12시에 풀려요';
+  if (state.buyBlock) return ledgerMsg(state.buyBlock);
+  if (halted) return LOSS_HALT_MSG;
+  if (state.exitOnly) return DAY_LIMIT_MSG;
   if (skewed) return '기기 시계가 업비트와 달라요 · 시계를 맞춰 주세요';
   return stale ? '시세가 끊겼어요 · 다시 연결되면 확인해요' : '';
 }
@@ -82,6 +82,23 @@ export function cardView({ state, now, price = 0, plan = null, running, feeRate,
 
 /** 보기 전용 탭의 카드. 이 탭이 읽은 기록은 옛것이라 '정지 중 · 팔지 않아요'로 잘못 보일 수 있다 */
 export const VIEW_ONLY_CARD = { big: '이 탭은 보기 전용', cls: '', small: ['매매 상태는 먼저 연 탭에서 보세요'], alarm: false, error: '', aria: '이 탭은 보기 전용, 매매 상태는 먼저 연 탭에서 보세요' };
+
+/** [바로 매수] 확인 창의 글자(순수 함수). price: 지금 값(주문 직전에 이 값과 견준다), plan: BotManager.buyNowView의 plan */
+export function buyNowLines({ name, state, now, price, plan, live = false, dryRun = false, moved = false }) {
+  const v = dayView({ day: state.day, now, price });
+  const rest = v.status === 'rest' ? (v.why === 'flat' ? '어제 가격이 움직이지 않았어요' : '20일 평균 아래예요') : '';
+  const cut = { krw: '원화가 있는 만큼', order: '1회 최대 금액까지', market: '종목당 한도까지' }[plan.capped];
+  return [
+    ...(moved ? ['값이 1% 넘게 달라져 사지 않았어요. 새 값으로 다시 확인하세요.'] : []),
+    `${name} · 지금 값 ${fmtPrice(price)}원`,
+    `살 금액 약 ${fmtKrw(plan.order)}${cut ? `(${cut})` : ''} · 예상 손절가 ${fmtPrice(stopLine(price))}원`,
+    ...(rest ? [`⚠ ${rest} · 봇이라면 오늘은 사지 않아요`] : []),
+    ...(v.status === 'ready' && v.targetGap > 0 ? ['아직 목표가 전이에요'] : []),
+    '목표가와 관계없이 지금 사요',
+    `${STOP_PCT}% 내려오면 손절하고, 오전 9시마다 팔지 정해요`,
+    live ? (dryRun ? '시험 모드(DRY_RUN)라 실제 주문은 나가지 않아요' : '⚠ 실제 돈으로 사요') : '모의투자예요. 실제 돈은 쓰지 않아요'
+  ];
+}
 
 /** 보유 중인 종목을 시작하면 바로 팔리는지, 팔릴 수 있는지(아니면 '') */
 export function startSellWarning({ state, now, price = 0 }) {

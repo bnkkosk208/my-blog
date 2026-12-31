@@ -322,7 +322,7 @@ test('서버 엔진(모의): import → 실행 → 목표가에서 매수 → �
     await until(() => t.kakao.sent.length === 1);
     await sleep(50);
     assert.equal(t.kakao.sent.length, 1);
-    assert.match(t.kakao.sent[0].text, /\[모의\] 매수 · 비트코인\(BTC\)[\s\S]*손절가 98,8[\d,]+원 · 내일 오전 9시에 팔지 정해요/);
+    assert.match(t.kakao.sent[0].text, /\[모의\] 매수\(목표가 도달\) · 비트코인\(BTC\)[\s\S]*손절가 98,8[\d,]+원 · 내일 오전 9시에 팔지 정해요/);
 
     // export: 브라우저 localStorage와 같은 키·형식
     const ex = await t.call('GET', '/api/engine/export');
@@ -341,7 +341,7 @@ test('서버 엔진(모의): import → 실행 → 목표가에서 매수 → �
     const put = await t.call('PUT', '/api/engine/settings', { settings2: changed });
     assert.equal(put.status, 400);
     assert.equal(put.body.code, 'running_slot');
-    for (const [method, p] of [['POST', '/api/engine/slots'], ['DELETE', '/api/engine/slots/s1'], ['POST', '/api/engine/buy']]) {
+    for (const [method, p] of [['POST', '/api/engine/slots'], ['DELETE', '/api/engine/slots/s1']]) {
       assert.equal((await t.call(method, p, { id: 's1', krw: 6000 })).status, 404, p);
     }
 

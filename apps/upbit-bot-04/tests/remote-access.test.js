@@ -239,7 +239,9 @@ test('원격 Host: 대소문자·:443 허용, X-Forwarded-Host도 허용 목록�
       const r = await t.remote('GET', '/health', undefined, { host });
       assert.equal(r.status, 200, host);
       assert.deepEqual(r.body.remote, { channel: 'remote', paired: false });
+      assert.equal('buysLeft' in r.body, false, '등록 전에는 오늘 매수 횟수를 알리지 않는다');
     }
+    assert.equal((await t.local('GET', '/health')).body.buysLeft, 10, 'PC 화면은 받는다');
     // tailscale serve가 Host를 127.0.0.1로 바꾸고 X-Forwarded-Host를 붙이는 경우
     const xf = await t.remote('GET', '/health', undefined, { host: `127.0.0.1:${t.port}`, headers: { 'X-Forwarded-Host': RH } });
     assert.equal(xf.status, 200);
@@ -583,9 +585,13 @@ test('원격(실거래) v2.15: 시작·매도는 PIN(문구 없음), 전량 매�
     assert.equal(r.body.code, 'pin_required', '원격 실거래 시작은 매번 PIN');
     assert.equal((await t.remote('POST', '/api/engine/halt', undefined, c)).status, 200);
     assert.equal((await t.remote('POST', '/api/engine/stop', { all: true }, c)).status, 200);
-    // 직접 사기는 없다. 매도: PIN
-    r = await t.remote('POST', '/api/engine/buy', { id: 's1', krw: 10000, pin: PIN }, c);
-    assert.equal(r.status, 404);
+    // 바로 매수와 매도: PIN. 맞아도 정지 중이면 사지 않는다
+    r = await t.remote('POST', '/api/engine/buy', { id: 's1', mode: 'live', price: 1 }, c);
+    assert.deepEqual([r.status, r.body.code, r.body.need], [403, 'pin_required', { pin: true, phrase: null }]);
+    r = await t.remote('POST', '/api/engine/buy', { id: 's1', mode: 'live', price: 1, pin: '000001' }, c);
+    assert.deepEqual([r.status, r.body.code], [401, 'pin_wrong']);
+    r = await t.remote('POST', '/api/engine/buy', { id: 's1', mode: 'live', price: 1, pin: PIN }, c);
+    assert.deepEqual([r.status, r.body.message], [409, '먼저 [시작]을 누르세요']);
     r = await t.remote('POST', '/api/engine/sell', { id: 's1' }, c);
     assert.equal(r.body.code, 'pin_required');
     r = await t.remote('POST', '/api/engine/sell', { id: 's1', pin: PIN }, c);
@@ -668,6 +674,7 @@ test('PIN 미설정: 원격 실거래 시작·전환·매도·전량 매도는 4
     for (const [u, b] of [
       ['/api/engine/start', { ids: ['s1'], confirmPhrase: '실거래 시작', pin: PIN }],
       ['/api/engine/sell', { id: 's1', pin: PIN }],
+      ['/api/engine/buy', { id: 's1', mode: 'live', price: 1, pin: PIN }],
       ['/api/engine/liquidate', { confirmPhrase: '전량 매도', pin: PIN }]
     ]) {
       const r = await t.remote('POST', u, b, c);

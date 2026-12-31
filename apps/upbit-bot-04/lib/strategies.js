@@ -24,16 +24,19 @@ export const MIN_BUDGET_KRW = 6000;
 /** 오전 9시마다 하는 판단의 설명 */
 export const REVIEW_TEXT = '오전 9시마다 봐요. 손해이거나 지난 하루 내렸으면 팔고, 이익이고 지난 하루도 올랐으면 하루 더 들고 가요';
 
+/** 규칙 설명에 붙이는 [바로 매수] 안내 */
+export const BUY_NOW_TEXT = '직접 [바로 매수]를 누르면 목표가와 관계없이 사요';
+
 export const STRATEGY = {
   id: 'dayBreak',
   name: '하루 돌파',
-  desc: `어제 종가가 ${MA_DAYS}일 평균보다 높은 날, 목표가(${TARGET_TEXT})에 닿으면 한 번에 사요. 산 가격에서 ${STOP_PCT}% 내려오면 손절해요. ${REVIEW_TEXT}. 하루에 종목당 한 번만 사고 오전 8시 30분부터 9시까지는 사지 않아요.`
+  desc: `어제 종가가 ${MA_DAYS}일 평균보다 높은 날, 목표가(${TARGET_TEXT})에 닿으면 한 번에 사요. 산 가격에서 ${STOP_PCT}% 내려오면 손절해요. ${REVIEW_TEXT}. 하루에 종목당 한 번만 사고 오전 8시 30분부터 9시까지는 사지 않아요. ${BUY_NOW_TEXT}.`
 };
 
 /** 설정 창과 시작 확인 창에 보이는 규칙 [이름, 내용] */
 export const RULES = [
   ['살 수 있는 날', `어제 종가가 최근 ${MA_DAYS}일 평균보다 높은 날`],
-  ['사는 때', `목표가(${TARGET_TEXT})에 닿으면 한 번에 사요. 하루에 종목당 한 번이에요`],
+  ['사는 때', `목표가(${TARGET_TEXT})에 닿으면 한 번에 사요. 하루에 종목당 한 번이에요. ${BUY_NOW_TEXT}`],
   ['손절', `산 가격에서 ${STOP_PCT}% 내려오면 모두 팔고, 그날은 다시 사지 않아요`],
   ['파는 때', REVIEW_TEXT],
   ['안 사는 시간', '오전 8시 30분부터 9시까지'],
@@ -48,12 +51,16 @@ export const BAR_MS = unitMs(BAR_UNIT);
 export const STOP_REASON = '손절';
 export const DAY_REASON = '9시 매도';
 export const BUY_REASON = '목표가 도달';
+export const BUY_NOW_REASON = '바로 매수';
 export const MANUAL_REASON = '수동 매도';
 /** 매도 이유의 이름 */
 export const sellName = (kind) => ({ stop: STOP_REASON, day: DAY_REASON })[kind] || MANUAL_REASON;
 /** 지난 하루 봉을 받지 못했거나 빠져 있어 판 까닭 */
 export const NO_BAR_REASON = '지난 하루 값을 못 받아 팔았어요';
 export const TOTAL_UNKNOWN_MSG = '총자산을 확인하지 못했어요';
+export const LOSS_HALT_MSG = '전체 손실 한도에 닿았어요 · 파는 것은 계속해요';
+export const DAY_LIMIT_MSG = '하루 한도에 닿았어요 · 밤 12시에 풀려요';
+export const ledgerMsg = (why) => `${why} · 확인한 뒤 정지했다 다시 시작하세요`;
 export const TOO_SMALL_MSG = '보유분이 5,000원보다 작아 아직 못 팔아요';
 
 const positive = (x) => typeof x === 'number' && Number.isFinite(x) && x > 0;
@@ -251,6 +258,37 @@ export function poorMsg({ capped } = {}) {
   if (capped === 'order') return `1회 최대 주문금액이 작아 살 수 없어요 · ${min} 이상으로 올리세요`;
   if (capped === 'market') return `서버의 종목당 한도가 작아 살 수 없어요 · ${min} 이상으로 올리세요`;
   return `돈이 모자라요 · 종목마다 ${min} 이상 있어야 해요`;
+}
+
+// ---------- 바로 매수 ----------
+/** 확인 창에서 본 값과 이보다 더 달라졌으면 사지 않고 다시 묻는다 */
+export const BUY_NOW_MOVE = 0.01;
+export const ORDERING_MSG = '주문 결과를 확인하는 중이에요';
+export const priceMoved = (seen, price) => Math.abs(price - seen) > seen * (BUY_NOW_MOVE + 1e-12);
+
+/**
+ * [바로 매수]로 살 수 없는 까닭. 살 수 있으면 ''. 화면, 엔진, 서버가 같이 쓴다. 목표가와 20일 평균, 그날의 상태는 보지 않는다
+ * @param {object} o
+ * @param {object} o.state 종목 상태(slots.js freshSlotState)
+ * @param {boolean} o.priced 새 시세가 있고 시계도 믿을 수 있음
+ * @param {boolean} o.settled 오전 9시 판단과 매도가 끝나 오늘의 몫을 정했음
+ * @param {boolean} [o.ordering] 이 종목의 주문이 진행 중
+ * @param {boolean} [o.lossHalted] 전체 손실 한도에 닿음
+ * @param {string} [o.limit] 하루 횟수 한도에 걸린 까닭
+ * @param {object|null} [o.plan] buyPlan 결과. null이면 돈을 모름, 없으면 돈은 아직 보지 않는다
+ */
+export function buyNowBlock({ state, now, priced, settled, ordering = false, lossHalted = false, limit = '', plan }) {
+  if (state.position) return '이미 보유 중이에요';
+  if (!state.running || state.sellOnly) return '먼저 [시작]을 누르세요';
+  if (state.pendingOrder || ordering) return ORDERING_MSG;
+  if (!priced) return '시세를 확인하는 중이에요';
+  if (!settled || !canBuyAt(now, dayOf(now))) return '오전 9시 정리가 끝나면 살 수 있어요';
+  if (state.buyBlock) return ledgerMsg(state.buyBlock);
+  if (lossHalted) return LOSS_HALT_MSG;
+  if (state.exitOnly) return DAY_LIMIT_MSG;
+  if (limit) return limit;
+  if (plan === null) return TOTAL_UNKNOWN_MSG;
+  return plan && !plan.ok ? poorMsg(plan) : '';
 }
 
 // ---------- 화면·알림용 ----------

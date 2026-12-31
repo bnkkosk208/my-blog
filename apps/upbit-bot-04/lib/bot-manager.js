@@ -2,8 +2,8 @@
 import { BotEngine } from './bot.js';
 import { kstDateKey } from './candles.js';
 import { FEE_RATE } from './market-rules.js';
-import { buyPlan, dayOf, dayShare, reviewDue } from './strategies.js';
-import { coinOf } from './brokers.js';
+import { DAY_LIMIT_MSG, buyPlan, dayOf, dayShare, reviewDue } from './strategies.js';
+import { coinOf, describeError } from './brokers.js';
 import { START_MARKETS, defaultAccount, freshSlotState, freshAccountState, slotCaps, slotConfig, totalAssets } from './slots.js';
 
 /** 잔고를 못 받아 그날의 몫을 정하지 못했을 때 다시 묻는 간격 */
@@ -239,7 +239,7 @@ export class BotManager extends EventTarget {
    * @param {()=>object|null} o.load bot2:{mode} 저장값
    * @param {(obj)=>void} o.save
    * @param {()=>object} o.getAccountSettings { dailyMaxOrders, dailyLossLimit, maxLossPct }
-   * @param {()=>{maxOrderKrw?:number, maxMarketKrw?:number}} [o.getCaps] 서버(.env) 한도
+   * @param {()=>{maxOrderKrw?:number, maxMarketKrw?:number, buysLeft?:number}} [o.getCaps] 서버(.env) 한도. buysLeft: 오늘 서버가 더 받는 매수 횟수
    * @param {()=>void} [o.commit] save한 값을 디스크까지 바로 쓴다(서버). 실패하면 throw
    */
   constructor({ mode = 'paper', broker, getCandles, quotes, load = () => null, save = () => {}, getAccountSettings = defaultAccount, saveDebounceMs = 250, commit = () => {}, getCaps = () => ({}) }) {
@@ -361,6 +361,7 @@ export class BotManager extends EventTarget {
       quotes: this.quotes,
       limits: this.limits,
       planBuy: (balance, feeRate) => this.planBuy(id, balance, feeRate),
+      buyNowAccount: () => ({ settled: !!this.share, limit: this.buyLimit() }),
       state: this.data.slots[id] || freshSlotState(),
       saveState: (s) => {
         this.data.slots[id] = s;
@@ -452,6 +453,21 @@ export class BotManager extends EventTarget {
     const total = this.share ? this.share.total : this.totalOf(this.balance, this.quotes.price);
     if (!slot || total == null) return null;
     return { total, fixed: !!this.share, ...buyPlan({ share: this.share ? this.share.krw : dayShare(total, START_MARKETS.length), ...this.capsOf(slot), feeRate }) };
+  }
+
+  /** 하루 횟수 한도에 걸려 더 살 수 없는 까닭. 없으면 '' */
+  buyLimit() {
+    if (!this.limits.canBuy().ok) return DAY_LIMIT_MSG;
+    return this.getCaps()?.buysLeft <= 0 ? describeError('daily_limit') : '';
+  }
+
+  /** [바로 매수] 버튼과 확인 창: 살 수 없는 까닭(why, 없으면 '')과 살 금액. 마지막에 받은 잔고로 계산하고, 주문 직전에 엔진이 새 잔고로 다시 본다 */
+  buyNowView(id) {
+    const e = this.engines.get(id);
+    const slot = this.slotOf(id);
+    if (!e || !slot) return null;
+    const plan = this.share && this.balance ? buyPlan({ share: this.share.krw, krw: this.balance.krw, ...this.capsOf(slot), feeRate: e.feeRate }) : null;
+    return { why: e.buyNowWhy(plan), plan };
   }
 
   /** 슬롯 목록 반영: 엔진이 없으면 만들고, 정지한 종목은 최신 설정으로 맞춘다 */

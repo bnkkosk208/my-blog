@@ -75,6 +75,7 @@ class RemoteEngine {
   heartbeat() { return Promise.resolve(); }
   onPrice() {}
   sellPosition() { return this.mgr.sell(this.id); }
+  buyNow(price, mode) { return this.mgr.buyNow(this.id, price, mode); }
 }
 
 export class RemoteManager extends EventTarget {
@@ -188,6 +189,11 @@ export class RemoteManager extends EventTarget {
   /** 서버가 계산해 준 예상 금액(BotManager.planView와 같은 값) */
   planView(id) {
     return this.slotViews[id]?.plan || null;
+  }
+
+  /** 서버가 판단한 바로 매수 가능 여부와 금액(BotManager.buyNowView와 같은 값) */
+  buyNowView(id) {
+    return this.slotViews[id]?.buyNow || null;
   }
 
   sync() {}
@@ -451,6 +457,20 @@ export class RemoteManager extends EventTarget {
     const r = await this.op(() => this.send('POST', '/api/engine/sell', { id }));
     if (!r.ok) throw new Error(r.message || r.code);
     return r;
+  }
+
+  /**
+   * @param {string} mode 확인 창에 보인 모드. 서버의 모드와 다르면 서버가 사지 않는다
+   * @returns {Promise<{ok:boolean, error?:string, code?:string, price?:number}>} BotEngine.buyNow와 같은 모양
+   */
+  async buyNow(id, price, mode) {
+    const r = await this.op(() => this.send('POST', '/api/engine/buy', { id, price, mode }));
+    if (r.ok) return { ok: true };
+    // 기다리는 사이 읽은 상태는 '주문 중'일 수 있다. 새 값으로 바로 다시 묻게 서버가 방금 본 것으로 바꾼다
+    if (r.buyNow && this.slotViews[id]) this.slotViews[id].buyNow = r.buyNow;
+    // 답을 받지 못했으면 샀는지 모른다. 저절로 다시 보내지 않는다
+    const error = r.code === 'network' ? '서버의 답을 받지 못해 샀는지 몰라요 · 카드에서 확인하세요' : r.message || r.code;
+    return { ok: false, code: r.code, error, price: r.price };
   }
 
   resetPaper() {

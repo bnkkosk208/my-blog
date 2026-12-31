@@ -1,7 +1,7 @@
 // v2.4 카카오톡 매매 알림 문구(순수 함수). 카카오 텍스트 템플릿 한도 200자 이내를 보장한다
 // 값은 로그 항목에서만 가져온다
 import { DAY_MS, formatKst, kstDateKey } from './candles.js';
-import { dayOf, sellName } from './strategies.js';
+import { BUY_NOW_REASON, BUY_REASON, dayOf, sellName } from './strategies.js';
 import { roundToTick, tickSize, decimalsOf } from './market-rules.js';
 
 export const NOTIFY_MAX_CHARS = 200;
@@ -95,7 +95,7 @@ export function formatTradeText(entry, { modeLabel, korean = '', max = NOTIFY_MA
   const who = assetLabel(entry.market, korean) || '-';
   const deal = `가격 ${price(entry.price)} · 금액 ${krw(entry.krw)}`;
   const lines = entry.kind === 'buy'
-    ? [`${label} 매수 · ${who}`, deal, `손절가 ${price(entry.stopLine)} · ${nineText(entry.sellAt, entry.at)}에 팔지 정해요`]
+    ? [`${label} ${entry.buy === 'now' ? BUY_NOW_REASON : `매수${entry.buy ? `(${BUY_REASON})` : ''}`} · ${who}`, deal, `손절가 ${price(entry.stopLine)} · ${nineText(entry.sellAt, entry.at)}에 팔지 정해요`]
     : [`${label} ${sellName(entry.sell)}${entry.part ? '(일부)' : ''} · ${who}`, deal, `${signedKrw(entry.pnl)}(${pct1(entry.pnlPct)})`, entry.part ? '나머지도 계속 팔아요' : null];
   return joinWithin([...lines, kstStamp(entry.at || Date.now())], -1, max);
 }

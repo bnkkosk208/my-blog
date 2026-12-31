@@ -13,7 +13,7 @@ import {
   START_MARKETS, MARKET_NAMES, startLimitError, SETTINGS_KEY, botKey, loadSlotsSettings, validateSlot, validateAccount, freshAccountState, normalizeSettings2, defaultSettings2, marketAllowed
 } from './lib/slots.js';
 import * as V from './ui/views.js';
-import { VIEW_ONLY_CARD, cardView, startSellWarning } from './ui/points.js';
+import { VIEW_ONLY_CARD, buyNowLines, cardView, startSellWarning } from './ui/points.js';
 import { renderBoard, renderAccountSummary, acctDiffView, barRunView } from './ui/slots.js';
 import { openSlotDialog, closeSlotDialog, isSlotDialogOpen, slotLockNote, initSheetKeyboard } from './ui/slot-dialog.js';
 import { isServedLocally, isTopWindow, createServerMonitor, chipText, openLiveDialog, verifyToken, CONFIRM_PHRASE } from './ui/live-gate.js';
@@ -24,7 +24,7 @@ import { createNotifier, normalizeNotifySettings } from './ui/notify.js';
 import { createKakaoSetup } from './ui/kakao-setup.js';
 import { createWakeLock, runNote, wakeNote } from './ui/wake-lock.js';
 
-export const APP_VERSION = '0.4.0'; // index.html의 importmap·스크립트 버전과 같게 유지
+export const APP_VERSION = '0.5.0'; // index.html의 importmap·스크립트 버전과 같게 유지
 
 const RISK_TEXT = [
   '이 앱은 개인 학습·실험용으로 만든 도구이며 투자 권유나 자문이 아닙니다. 가상자산은 가격 변동이 매우 크고 원금 전액을 잃을 수 있습니다.',
@@ -156,7 +156,7 @@ function serverAllows(slot) {
 /** 서버(.env)의 1회·종목당 한도. 연결 전이면 비어 있다 */
 function serverCaps() {
   const s = monitor?.state || {};
-  return s.reachable ? { maxOrderKrw: s.maxOrderKrw, maxMarketKrw: s.maxMarketKrw } : {};
+  return s.reachable ? { maxOrderKrw: s.maxOrderKrw, maxMarketKrw: s.maxMarketKrw, buysLeft: s.buysLeft } : {};
 }
 
 function slotValid(slot) {
@@ -164,6 +164,7 @@ function slotValid(slot) {
 }
 
 // ---------- 공통 UI ----------
+const DOUBLE_TAP_MS = 500;
 function confirmDialog(title, lines, { okLabel = '확인', danger = false, cancel = true } = {}) {
   const dlg = $('confirm-dialog');
   $('confirm-title').textContent = title;
@@ -175,6 +176,7 @@ function confirmDialog(title, lines, { okLabel = '확인', danger = false, cance
   ok.textContent = okLabel;
   ok.className = `btn ${danger ? 'danger' : 'primary'}`;
   no.hidden = !cancel;
+  const openedAt = performance.now();
   return new Promise((resolve) => {
     const done = (v) => {
       ok.onclick = no.onclick = null;
@@ -182,9 +184,11 @@ function confirmDialog(title, lines, { okLabel = '확인', danger = false, cance
       if (dlg.open) dlg.close();
       resolve(v);
     };
-    ok.onclick = () => done(true);
+    // 카드 버튼을 두 번 누른 둘째 누름이 막 열린 창의 확인 버튼에 닿아도 확인한 것으로 보지 않는다
+    ok.onclick = () => { if (!cancel || performance.now() - openedAt >= DOUBLE_TAP_MS) done(true); };
     no.onclick = () => done(false);
-    dlg.onclose = () => done(false);
+    // 바로 앞 창을 닫은 알림이 늦게 와도 새로 연 창을 닫지 않는다
+    dlg.onclose = () => { if (!dlg.open) done(false); };
     dlg.showModal();
     body.scrollTop = 0;
     (cancel ? no : ok).focus();
@@ -376,7 +380,7 @@ function renderRecentTrades() {
   for (const l of trades) {
     const buy = l.kind === 'buy';
     ul.append(V.el('li', {}, [
-      V.el('span', { class: buy ? 't-buy' : 't-sell', text: buy ? '▲ 매수' : '▼ 매도' }),
+      V.el('span', { class: buy ? 't-buy' : 't-sell', text: buy ? `▲ ${l.buy === 'now' ? '바로 매수' : '매수'}` : '▼ 매도' }),
       V.el('span', { text: `${V.fmtPrice(l.price)}원` }),
       V.el('span', { class: 'muted', text: formatKst(l.at, 'datetime') })
     ]));
@@ -438,13 +442,15 @@ function slotRows() {
       sellVisible: !!e.state.position,
       sellDisabled: !!lock,
       sellTitle: lock,
+      buyVisible: !e.state.position,
+      buyWhy: buyNowOf(slot).why,
       ariaLabel: `${slotName(slot)}${priceText}, ${trading(e) ? '실행 중' : e.running ? '파는 것만 하는 중' : '정지'}, ${view.aria}${diff.diff ? `, ${diff.badge.aria}` : ''}${slot.id === sel.id ? ', 선택됨' : ''}`
     };
   });
 }
 
 function renderRows() {
-  renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, onSettings: openSettings, onSell: sellSlot, onStop: (id) => manager.stop(id, '사용자 정지') });
+  renderBoard($('slot-list'), slotRows(), { onSelect: selectSlot, onToggle: toggleSlot, onSettings: openSettings, onSell: sellSlot, onBuyNow: buyNowSlot, onStop: (id) => manager.stop(id, '사용자 정지') });
 }
 
 // 슬롯 행 갱신은 묶어서 초당 최대 2회
@@ -1066,6 +1072,51 @@ async function sellSlot(id) {
   renderStatus();
   renderRows();
   // (Review) 매도 뒤 매도 버튼이 숨겨지면 포커스가 body로 떨어진다 → 같은 카드의 ⚙ 설정으로
+  sellFocusFallback(id);
+  refreshAccount(app.mode === 'live');
+}
+
+/** 바로 매수를 할 수 없는 까닭(why)과 살 금액(plan) */
+function buyNowOf(slot) {
+  const lock = lockReason();
+  return (!lock && manager.buyNowView(slot.id)) || { why: lock || '상태를 확인하는 중이에요', plan: null };
+}
+
+/** 카드의 [바로 매수]: 확인을 받고 한 번 산다. 창을 연 뒤 값이 1% 넘게 달라졌으면 새 값으로 다시 묻는다 */
+async function buyNowSlot(id) {
+  const slot = settings.slots.find((s) => s.id === id);
+  if (!slot || app.buying || $('confirm-dialog').open) return;
+  app.buying = true;
+  try {
+    if (id !== settings.selectedSlotId) selectSlot(id);
+    for (let price = app.prices[slot.market], moved = false; ; moved = true) {
+      const { why, plan } = buyNowOf(slot);
+      if (why || !(price > 0)) {
+        await confirmDialog('바로 매수', [`지금은 살 수 없어요: ${why || '시세를 확인하는 중이에요'}`], { cancel: false });
+        break;
+      }
+      const { mode } = app; // 창을 연 사이 다른 기기가 모드를 바꾸면 사지 않는다(모의인 줄 알고 실제 돈을 쓰지 않게)
+      const live = mode === 'live';
+      const lines = buyNowLines({ name: slotName(slot), state: engineOf(id).state, now: app.remote ? Date.now() : quotes.now(), price, plan, live, dryRun: !!monitor.state.dryRun, moved });
+      if (!(await confirmDialog(live ? '실거래 바로 매수' : '바로 매수', lines, { okLabel: '바로 매수', danger: live }))) break;
+      const r = await engineOf(id).buyNow(price, mode);
+      // 답을 기다리는 사이 사용자가 연 다른 확인 창(매도 등)을 덮지 않는다
+      if ($('confirm-dialog').open) {
+        if (!r.ok && r.code !== 'cancelled') $('start-progress').textContent = `바로 매수 실패: ${r.error}`;
+        break;
+      }
+      if (r.code === 'price_moved') {
+        price = r.price;
+        continue;
+      }
+      if (!r.ok && r.code !== 'cancelled') await confirmDialog('바로 매수', [r.error], { cancel: false });
+      break;
+    }
+  } finally {
+    app.buying = false;
+  }
+  renderStatus();
+  renderRows();
   sellFocusFallback(id);
   refreshAccount(app.mode === 'live');
 }
@@ -2045,6 +2096,7 @@ function askRemoteAuth({ need, message, code, path }) {
     '/api/engine/start': '실거래 시작',
     '/api/engine/mode': '실거래 모드로 전환',
     '/api/engine/sell': '실거래 매도',
+    '/api/engine/buy': '실거래 바로 매수',
     '/api/engine/liquidate': '전 종목 매도',
     '/api/engine/guard/release': '손실 한도 해제',
     '/api/engine/paper/reset': '모의 계좌 초기화',

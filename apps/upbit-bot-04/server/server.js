@@ -14,7 +14,7 @@ import { SWITCH_PHRASE, PENDING_RECENT_MS, hashAccessKey, newEpoch, dataFiles, c
 import { START_MARKETS, marketAllowed } from '../lib/slots.js';
 import { createRemoteAuth, hashPin, weakPin, PIN_RE, deviceCookie, clearDeviceCookie, cleanDeviceName } from './devices.js';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 // /health로 다른 봇과 구분한다
 export const APP_ID = 'upbit-bot-04';
 // v2.5 engine: 서버에서 봇 실행(탭을 닫아도 계속) · v2.8 remote: 휴대폰·외부에서 접속(Tailscale serve)
@@ -303,7 +303,9 @@ export function createApp(config, {
   // v2.5 서버 엔진. 루프백 주문은 X-Engine-Key(서버 시작 때 무작위, 메모리에만)로 서버 엔진 요청임을 알린다
   const engineKey = crypto.randomBytes(24).toString('base64url');
   const engineKeyDigest = digest(engineKey);
-  const serverInfo = { keyConfigured: config.keyConfigured, allowedMarkets: config.allowedMarkets, dryRun: config.dryRun, maxOrderKrw: config.maxOrderKrw, maxMarketKrw: config.maxMarketKrw };
+  /** 오늘 더 받는 매수 횟수(DAILY_MAX_ORDERS) */
+  const buysLeft = () => Math.max(0, config.dailyMaxOrders - (daily.date === kstDateKey() ? daily.count : 0));
+  const serverInfo = { get buysLeft() { return buysLeft(); }, keyConfigured: config.keyConfigured, allowedMarkets: config.allowedMarkets, dryRun: config.dryRun, maxOrderKrw: config.maxOrderKrw, maxMarketKrw: config.maxMarketKrw };
   const engine = createEngineHost({
     file: engineFile,
     fetchImpl: publicFetch,
@@ -1670,7 +1672,7 @@ export function createApp(config, {
       }
       const url = new URL(rawUrl, `http://${req.headers.host}`);
       if (url.pathname === '/health' && req.method === 'GET') {
-        return send(res, 200, healthBody(remoteCfg.enabled ? { remote: { channel: 'local', enabled: true } } : {}), cors);
+        return send(res, 200, healthBody({ buysLeft: buysLeft(), ...(remoteCfg.enabled ? { remote: { channel: 'local', enabled: true } } : {}) }), cors);
       }
       if (url.pathname === '/kakao/callback') return await handleKakaoCallback(req, res, url);
       if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url, cors);
@@ -1682,6 +1684,7 @@ export function createApp(config, {
     }
   });
 
+  /** 오늘 남은 매수 횟수는 브라우저가 봇을 돌리는 PC 화면만 쓴다. 등록 전에도 열리는 원격 응답에는 넣지 않는다(휴대폰은 엔진 상태로 받는다) */
   function healthBody(extra) {
     return {
           ok: true,

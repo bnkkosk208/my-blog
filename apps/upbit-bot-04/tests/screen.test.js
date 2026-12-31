@@ -102,3 +102,10 @@ test('시작 확인 창: 규칙 요약과 위험 세 가지를 모든 시작 길
 test('전체 손실 한도의 기본값은 화면과 코드가 같다', () => {
   assert.match(read('index.html'), new RegExp(`id="max-loss-pct"[^>]*value="${DEFAULT_MAX_LOSS_PCT}"`));
 });
+
+test('바로 매수 확인 창: 막 열린 창의 확인은 받지 않고, 창에 보인 모드를 함께 보내며, 그사이 열린 다른 창을 덮지 않는다', () => {
+  const src = read('main.js');
+  assert.match(src, /const DOUBLE_TAP_MS = 500;/);
+  assert.match(src, /ok\.onclick = \(\) => \{ if \(!cancel \|\| performance\.now\(\) - openedAt >= DOUBLE_TAP_MS\) done\(true\); \};/);
+  assert.match(src, /buyNow\(price, mode\);[\s\S]{0,120}if \(\$\('confirm-dialog'\)\.open\)/);
+});

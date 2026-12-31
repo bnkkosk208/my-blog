@@ -22,20 +22,20 @@ export function acctDiffView({ mode, acctQty = null, botQty = 0, coin = '' } = {
 /**
  * 종목 보드. 같은 슬롯 구성이면 카드를 다시 만들지 않고 바뀐 글자만 바꾼다(포커스 유지, 초당 최대 2회 호출)
  * cards: [{ id, name, code, price, changeRate, view: points.js cardView() 결과,
- *   badges:[{text,cls}], running(정지 버튼을 보일지), sellOnly(파는 것만 함: 시작과 정지를 함께 보인다), toggleDisabled, toggleTitle, selected, ariaLabel, sellVisible, sellDisabled, sellTitle }]
+ *   badges:[{text,cls}], running(정지 버튼을 보일지), sellOnly(파는 것만 함: 시작과 정지를 함께 보인다), toggleDisabled, toggleTitle, selected, ariaLabel, sellVisible, sellDisabled, sellTitle, buyVisible, buyWhy(살 수 없는 까닭) }]
  * 매도 버튼은 꺼져도 disabled 대신 aria-disabled(터치로 눌러도 이유가 보이게 — 콜백이 이유 창을 띄운다)
  */
-export function renderBoard(ul, cards, { onSelect, onToggle, onSettings, onSell, onStop } = {}) {
+export function renderBoard(ul, cards, { onSelect, onToggle, onSettings, onSell, onStop, onBuyNow } = {}) {
   const ids = cards.map((r) => r.id).join(',');
   if (ul.dataset.ids !== ids) {
     clear(ul);
     ul.dataset.ids = ids;
-    for (const r of cards) ul.append(buildCard(r, { onSelect, onToggle, onSettings, onSell, onStop }));
+    for (const r of cards) ul.append(buildCard(r, { onSelect, onToggle, onSettings, onSell, onStop, onBuyNow }));
   }
   cards.forEach((r, i) => updateCard(ul.children[i], r));
 }
 
-function buildCard(r, { onSelect, onToggle, onSettings, onSell, onStop }) {
+function buildCard(r, { onSelect, onToggle, onSettings, onSell, onStop, onBuyNow }) {
   const main = el('button', { type: 'button', class: 'card-main', dataset: { id: r.id } }, [
     // 윗부분(이름·가격)은 오른쪽 버튼만큼 자리를 비운다
     el('span', { class: 'card-top' }, [
@@ -75,7 +75,11 @@ function buildCard(r, { onSelect, onToggle, onSettings, onSell, onStop }) {
   const stop = el('button', { type: 'button', class: 'btn small card-stop', text: '정지', hidden: true });
   stop.addEventListener('click', () => onStop?.(r.id));
   const actions = el('div', { class: 'card-actions' }, [settingsBtn, stop, sell]);
-  return el('li', { class: 'slot-card', dataset: { id: r.id } }, [main, toggle, actions]);
+  // [바로 매수]는 [설정]·[정지]와 다른 줄에 둔다. 살 수 없으면 까닭을 버튼 아래에 보인다
+  const buy = el('button', { type: 'button', class: 'btn card-buy', text: '바로 매수', 'aria-describedby': `buy-why-${r.id}` });
+  buy.addEventListener('click', () => { if (buy.getAttribute('aria-disabled') !== 'true') onBuyNow?.(r.id); });
+  const buyRow = el('div', { class: 'card-buy-row', hidden: true }, [buy, el('p', { class: 'card-buy-why', id: `buy-why-${r.id}` })]);
+  return el('li', { class: 'slot-card', dataset: { id: r.id } }, [main, toggle, buyRow, actions]);
 }
 
 function setText(node, text) {
@@ -141,6 +145,14 @@ function updateCard(li, r) {
     if (stop.hidden !== !r.sellOnly) stop.hidden = !r.sellOnly;
     stop.disabled = !!r.sellDisabled;
     setAria(stop, 'aria-label', `${who} 정지(파는 것도 멈춤)`);
+  }
+  const buyRow = li.querySelector('.card-buy-row');
+  if (buyRow) {
+    if (buyRow.hidden !== !r.buyVisible) buyRow.hidden = !r.buyVisible;
+    const buy = buyRow.querySelector('.card-buy');
+    setAria(buy, 'aria-label', `${who} 바로 매수`);
+    setAria(buy, 'aria-disabled', r.buyWhy ? 'true' : null);
+    setText(buyRow.querySelector('.card-buy-why'), r.buyWhy || '');
   }
   const sell = li.querySelector('.card-sell');
   if (sell) {
