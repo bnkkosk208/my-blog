@@ -123,6 +123,34 @@ const OTHERS = { coins: { BTC: 0.01234567, ETH: 0.5 } };
 
 // 서버를 저마다 따로 띄우므로 함께 돌려도 된다(주문마다 체결 확인을 1초 기다린다)
 describe('실제 서버와 가짜 업비트', { concurrency: 8 }, () => {
+run('바로 매수: 서버로 직접 요청해도 막는 때는 0건, 동시에 두 번 보내도 1건. 재시작한 뒤에는 [시작] 전까지 막힌다', { env: { DAILY_MAX_ORDERS: '1' } }, async (w) => {
+  const press = (body) => w.call('POST', '/api/engine/buy', { mode: 'live', ...body });
+  await w.live();
+  await w.call('POST', '/api/engine/stop', { ids: ['s1'] });
+  assert.deepEqual([(await press({ id: 's1', price: OPEN })).body.message, (await press({ id: 'x', price: OPEN })).status], ['먼저 [시작]을 누르세요', 400]);
+  await w.start(['s1']);
+  await w.step();
+  assert.equal((await press({ id: 's1' })).status, 409, '확인한 가격이 없음');
+  const moved = await press({ id: 's1', price: OPEN * 0.98 });
+  assert.deepEqual([moved.status, moved.body.code, moved.body.price], [409, 'price_moved', OPEN]);
+  assert.equal(moved.body.buyNow.why, '', '새 값으로 바로 다시 물을 수 있다');
+  for (const mode of ['paper', undefined]) assert.equal((await press({ id: 's1', price: OPEN, mode })).body.code, 'mode_changed', '모의 확인 창으로 실제 돈을 쓰지 않는다');
+  assert.equal(w.ex.posts.length, 0);
+  const two = await Promise.all([press({ id: 's1', price: OPEN }), press({ id: 's1', price: OPEN })]);
+  assert.deepEqual(two.map((r) => r.status).sort(), [200, 409]);
+  assert.deepEqual([w.ex.count('bid'), w.st().day.why], [1, 'bought']);
+  await w.step(OPEN);
+  assert.equal(w.kakao.filter((k) => /바로 매수 · 비트코인/.test(k.text)).length, 1);
+  assert.equal((await w.call('GET', '/api/engine/state')).body.slots.s2.buyNow.why, '서버 일일 최대 주문 횟수 초과');
+  assert.equal((await press({ id: 's2', price: OPEN })).status, 409);
+  await w.restart();
+  await w.checked();
+  await w.checked('s2');
+  assert.equal((await press({ id: 's2', price: OPEN })).body.message, '먼저 [시작]을 누르세요');
+  await w.step(OPEN * 0.95);
+  assert.deepEqual([w.ex.count('bid'), w.ex.count('ask'), w.st().position], [1, 1, null]);
+});
+
 run('보유 중 재시작 → 손절: 봇이 산 수량만 한 번 팔고, 그 뒤 날이 바뀌고 목표가를 넘어도 사지 않는다. 카톡은 하나', OTHERS, async (w) => {
   await w.bought();
   const { qty } = w.st().position;

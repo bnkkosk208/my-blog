@@ -2,8 +2,8 @@
 // 주문을 보내기 전에 산 날과 pendingOrder를 저장해 다시 켜도 두 번 사지 않는다. 결과를 모르는 주문이 있으면 새 주문을 내지 않는다
 // 자동 매도는 손절과 9시 매도(오전 9시 판단에서 팔기로 정한 것)뿐이다. 손실 한도와 하루 횟수는 새 매수만 막는다
 import {
-  STRATEGY, TREND_UNIT, GAP_MS, BUY_WINDOW_MS, REVIEW_WAIT_MS, STOP_PCT, BUY_REASON, NO_BAR_REASON, TOTAL_UNKNOWN_MSG, TOO_SMALL_MSG,
-  canBuyAt, checkDay, decide, endDay, dayOf, heldDays, nextReviewAt, passDay, poorMsg, reached, recheckDay, reviewDue, reviewHold, rollDay, sellKind, sellName, splitDays, stopHit, stopLine
+  STRATEGY, TREND_UNIT, GAP_MS, BUY_WINDOW_MS, REVIEW_WAIT_MS, STOP_PCT, BUY_REASON, BUY_NOW_REASON, ORDERING_MSG, NO_BAR_REASON, TOTAL_UNKNOWN_MSG, TOO_SMALL_MSG,
+  buyNowBlock, canBuyAt, checkDay, decide, endDay, dayOf, heldDays, nextReviewAt, passDay, poorMsg, priceMoved, reached, recheckDay, reviewDue, reviewHold, rollDay, sellKind, sellName, splitDays, stopHit, stopLine
 } from './strategies.js';
 import { formatKst } from './candles.js';
 import { canSell, realizedPnl, floor8, qtyTolerance, FEE_RATE, MIN_ORDER_KRW } from './market-rules.js';
@@ -54,6 +54,7 @@ export class BotEngine extends EventTarget {
    * @param {object} o.quotes 시세 장부(price-book.js). 시각도 여기서 읽는다
    * @param {object} o.limits 계좌 단위 한도(AccountLimits)
    * @param {(balance:object, feeRate:number)=>object|null} o.planBuy 이번에 쓸 돈(strategies.js buyPlan). 총자산을 모르면 null
+   * @param {()=>{settled:boolean, limit?:string}} [o.buyNowAccount] 바로 매수에 쓰는 계좌 쪽 값(strategies.js buyNowBlock)
    * @param {object} [o.state] 저장된 상태
    * @param {(state)=>void} [o.saveState]
    * @param {(fn)=>Promise} [o.orderLock] 계좌 전체 주문 직렬화(잔고 조회→주문→기록)
@@ -61,7 +62,7 @@ export class BotEngine extends EventTarget {
    * @param {(err)=>void} [o.onDataError] 캔들 조회 오류
    * @param {()=>void} [o.commit] 저장을 디스크까지 바로 끝낸다. 실패(throw)하면 매수하지 않는다
    */
-  constructor({ slotId, broker, mode = 'paper', getCandles, quotes, limits, planBuy, state, saveState = () => {}, orderLock = (fn) => fn(), onHaltRequest = () => {}, onDataError = () => {}, commit = () => {} }) {
+  constructor({ slotId, broker, mode = 'paper', getCandles, quotes, limits, planBuy, buyNowAccount = () => ({ settled: false }), state, saveState = () => {}, orderLock = (fn) => fn(), onHaltRequest = () => {}, onDataError = () => {}, commit = () => {} }) {
     super();
     this.slotId = slotId;
     this.broker = broker;
@@ -71,6 +72,7 @@ export class BotEngine extends EventTarget {
     this.now = quotes.now;
     this.limits = limits;
     this.planBuy = planBuy;
+    this.buyNowAccount = buyNowAccount;
     this.saveState = saveState;
     this.orderLock = orderLock;
     this.onHaltRequest = onHaltRequest;
@@ -685,18 +687,39 @@ export class BotEngine extends EventTarget {
       this.notice('poor', 'warn', `${poorMsg(plan)} — 오늘은 사지 않아요`);
       return;
     }
+    const r = await this.sendBuy(bal, plan, 'target');
+    if (r.fail === 'save') this.retryBuy(`산 날짜를 저장하지 못해 매수하지 않음: ${r.error}`, 'save');
+    else if (r.fail === 'undelivered') this.retryBuy(`매수 주문이 나가지 않음: ${r.error}`, 'rate');
+    else if (r.fail) this.refuseBuy(r.error);
+  }
+
+  /** 거부된 매수: 오늘은 더 사지 않는다 */
+  refuseBuy(error) {
+    this.closeDay({ ...this.state.day, status: 'done', why: 'refused' }, `매수 주문이 거부되어 오늘은 사지 않아요: ${error}`, 'error');
+  }
+
+  /**
+   * 매수 주문 한 번(자동과 바로 매수가 같이 쓴다): 산 날과 주문을 먼저 저장하고 보낸 뒤 체결을 반영한다
+   * 결과를 모르면 확인할 때까지 산 날로 둔다. 그 밖의 실패면 그날의 상태를 보내기 전으로 되돌린다
+   * @param {'target'|'now'} by
+   * @returns {Promise<{fail:''|'unconfirmed'|'save'|'undelivered'|'refused'|'cancelled', error?:string}>} cancelled: 업비트가 받았지만 체결 없이 취소됨
+   */
+  async sendBuy(bal, plan, by) {
+    const { market } = this.config;
     this.limits.noteBase(bal.krw);
     const { price } = this.quotes.fresh(market);
     const before = this.state.day;
     const c = bal.coins[coinOf(market)];
     this.state.day = endDay(before, 'bought');
-    try {
-      this.notePending({ side: 'buy', krw: plan.order, price, coinBefore: (c?.qty || 0) + (c?.locked || 0) });
-    } catch (e) {
+    const undo = (fail, e) => {
       this.state.day = before;
       this.state.pendingOrder = null;
-      this.retryBuy(`산 날짜를 저장하지 못해 매수하지 않음: ${e.message}`, 'save');
-      return;
+      return { fail, error: e.message };
+    };
+    try {
+      this.notePending({ side: 'buy', by, krw: plan.order, price, coinBefore: (c?.qty || 0) + (c?.locked || 0) });
+    } catch (e) {
+      return undo('save', e);
     }
     let fill;
     try {
@@ -704,26 +727,80 @@ export class BotEngine extends EventTarget {
     } catch (e) {
       if (e.code === 'unconfirmed') {
         this.noteUnconfirmed(e);
-        return;
+        return { fail: 'unconfirmed', error: e.message };
       }
-      this.state.pendingOrder = null;
-      if (undelivered(e)) {
-        this.state.day = before;
-        this.retryBuy(`매수 주문이 나가지 않음: ${e.message}`, 'rate');
-      } else this.closeDay({ ...before, status: 'done', why: 'refused' }, `매수 주문이 거부되어 오늘은 사지 않아요: ${e.message}`, 'error');
-      return;
+      return undo(undelivered(e) ? 'undelivered' : e.code === 'cancelled' ? 'cancelled' : 'refused', e);
     }
-    this.applyBuy(fill, `매수 체결 (${BUY_REASON})`);
+    this.applyBuy(fill, '매수 체결');
+    return { fail: '' };
   }
 
-  /** 매수 체결 반영. at: 주문을 보낸 시각. 나중에 확인한 주문도 산 날은 보낸 때로 정한다 */
+  // ---------- 바로 매수 ----------
+  /** [바로 매수]로 살 수 없는 까닭. 살 수 있으면 ''. plan: 쓸 돈(모르면 null, 아직 보지 않으면 생략) */
+  buyNowWhy(plan, ordering = this.busy) {
+    const { quotes, limits, state } = this;
+    return buyNowBlock({
+      state, now: this.now(), priced: !quotes.skewed && !!quotes.fresh(this.config?.market), ordering, plan,
+      lossHalted: limits.lossHalted, ...this.buyNowAccount()
+    });
+  }
+
+  /**
+   * [바로 매수] 버튼: 목표가와 20일 평균을 보지 않고 지금 값에 그날의 몫만큼 한 번 산다. 실패해도 다시 내지 않는다
+   * @param {number} seen 사용자가 확인 창에서 본 값
+   * @returns {Promise<{ok:boolean, error?:string, code?:string, price?:number}>} code 'price_moved'면 price로 다시 묻는다
+   */
+  async buyNow(seen) {
+    if (!(typeof seen === 'number' && Number.isFinite(seen) && seen > 0)) return { ok: false, error: '확인한 가격이 없어 사지 않았어요' };
+    const why = this.buyNowWhy();
+    if (why) return { ok: false, error: why };
+    this.busy = true;
+    try {
+      return await this.orderLock(() => this.doBuyNow(seen));
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async doBuyNow(seen) {
+    const no = (error, extra) => ({ ok: false, error, ...extra });
+    // 주문 줄이나 잔고를 기다리는 사이 바뀌었을 수 있다
+    let why = this.buyNowWhy(undefined, false);
+    if (why) return no(why);
+    let bal;
+    try {
+      bal = await this.broker.getBalance();
+    } catch (e) {
+      return no(`잔고를 확인하지 못해 사지 않았어요: ${e.message}`);
+    }
+    why = this.buyNowWhy(undefined, false);
+    if (why) return no(why);
+    const plan = this.planBuy(bal, this.feeRate);
+    why = this.buyNowWhy(plan, false);
+    if (why) return no(why);
+    const price = this.quotes.freshPrice(this.config.market);
+    if (priceMoved(seen, price)) return no('값이 1% 넘게 달라져 사지 않았어요', { code: 'price_moved', price });
+    this.syncDay();
+    const r = await this.sendBuy(bal, plan, 'now');
+    if (!r.fail) return { ok: true };
+    if (r.fail === 'unconfirmed') return no(ORDERING_MSG, { code: 'unconfirmed' });
+    if (r.fail === 'cancelled') this.refuseBuy(r.error);
+    else {
+      this.log('warn', `바로 매수를 하지 못했어요: ${r.error}`);
+      this.saveNow();
+    }
+    return no(`사지 못했어요: ${r.error}`);
+  }
+
+  /** 매수 체결 반영. 까닭(목표가 도달·바로 매수)은 보낸 주문에 적어 둔 것을 쓴다. at: 주문을 보낸 시각. 나중에 확인한 주문도 산 날은 보낸 때로 정한다 */
   applyBuy(fill, msg, at = this.state.pendingOrder.at) {
+    const by = this.state.pendingOrder.by === 'now' ? 'now' : 'target';
     this.skipKey = '';
     this.state.pendingOrder = null;
     this.limits.recordOrder(fill.dryRun);
     this.state.position = openPosition(fill, at, fill.market);
-    this.log('buy', `${fill.dryRun ? '[DRY-RUN] ' : ''}${msg}`, {
-      price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, trade: this.state.tradeNo, stopLine: stopLine(fill.price), sellAt: nextReviewAt(this.state.position), dryRun: !!fill.dryRun
+    this.log('buy', `${fill.dryRun ? '[DRY-RUN] ' : ''}${msg} (${by === 'now' ? BUY_NOW_REASON : BUY_REASON})`, {
+      buy: by, price: fill.price, qty: fill.qty, krw: fill.krw, fee: fill.fee, trade: this.state.tradeNo, stopLine: stopLine(fill.price), sellAt: nextReviewAt(this.state.position), dryRun: !!fill.dryRun
     });
     this.emit('fill', fill);
     this.saveNow();

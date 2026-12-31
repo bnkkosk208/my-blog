@@ -50,7 +50,7 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
       at: iso(e.at), market: e.market, side: e.kind, price: num(e.price, 8), qty: num(e.qty, 8), krw: num(e.krw), fee: num(e.fee, 2),
       ...(e.kind === 'sell' ? { pnl: num(e.pnl), pnlPct: num((e.pnlPct || 0) * 100, 2) } : {}),
       ...(e.kind === 'sell' ? { sell: e.sell || '' } : {}),
-      reason: reasonOf(e.msg), manual: e.sell === 'manual', dryRun: !!e.dryRun
+      reason: reasonOf(e.msg), manual: e.sell === 'manual' || e.buy === 'now', dryRun: !!e.dryRun
     }));
   const budget = rows.reduce((a, r) => a + (r.budget || 0), 0);
   const unrealized = rows.reduce((a, r) => a + (r.unrealized || 0), 0);

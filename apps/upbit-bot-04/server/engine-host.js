@@ -376,7 +376,7 @@ export function createEngineHost({
       load: () => store.get(botKey(mode)),
       save: (d) => { if (g === gen) store.set(botKey(mode), d); },
       getAccountSettings: () => settings.account,
-      getCaps: () => (mode === 'live' ? { maxOrderKrw: serverInfo.maxOrderKrw, maxMarketKrw: serverInfo.maxMarketKrw } : {}),
+      getCaps: () => (mode === 'live' ? { maxOrderKrw: serverInfo.maxOrderKrw, maxMarketKrw: serverInfo.maxMarketKrw, buysLeft: serverInfo.buysLeft } : {}),
       commit: () => { if (g === gen) storage.flush(); }
     });
     manager.addEventListener('log', (ev) => {
@@ -451,7 +451,8 @@ export function createEngineHost({
         status: e.status,
         lastResult: e.lastResult,
         feeRate: e.feeRate,
-        plan: manager.planView(s.id)
+        plan: manager.planView(s.id),
+        buyNow: manager.buyNowView(s.id)
       };
     }
     return out;
@@ -665,6 +666,15 @@ export function createEngineHost({
     return ok({ position: e.state.position });
   }
 
+  async function doBuyNow(b) {
+    const e = manager.get(b?.id);
+    if (!e) return bad(400, 'validation_error', '종목이 없습니다');
+    if (b.mode !== manager.mode) return bad(409, 'mode_changed', '모의투자와 실거래가 바뀌어 사지 않았어요. 확인한 뒤 다시 누르세요');
+    const r = await e.buyNow(b.price);
+    if (!r.ok) return bad(409, r.code || 'not_bought', r.error, r.price ? { price: r.price, buyNow: manager.buyNowView(b.id) } : {});
+    return ok({ position: e.state.position });
+  }
+
   async function doPaperReset() {
     if (manager.mode === 'paper' && manager.runningCount) return bad(409, 'running', '실행 중인 종목을 모두 정지한 뒤에 초기화할 수 있습니다');
     const broker = manager.broker.kind === 'paper' ? manager.broker : makeBroker('paper');
@@ -738,8 +748,9 @@ export function createEngineHost({
     if (route === 'POST /api/engine/liquidate') {
       return lock(async () => remoteGate(ctx, body, { pin: manager.mode === 'live', phrase: LIQUIDATE_PHRASE }) || ok({ results: await manager.liquidateAll() }));
     }
-    // v2.15 오라버니 요청: 원격 실거래 매도·전량 매도·실거래 시작·전환은 PIN을 묻는다(문구는 전량 매도만)
+    // v2.15 오라버니 요청: 원격 실거래 매도·바로 매수·전량 매도·실거래 시작·전환은 PIN을 묻는다(문구는 전량 매도만)
     if (route === 'POST /api/engine/sell') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' }) || doSell(body));
+    if (route === 'POST /api/engine/buy') return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' }) || doBuyNow(body));
     // 손실 한도 해제: 막아 둔 새 매수를 다시 여는 일이라 원격 실거래는 PIN을 묻는다
     if (route === 'POST /api/engine/guard/release') {
       return lock(() => remoteGate(ctx, body, { pin: manager.mode === 'live' })
