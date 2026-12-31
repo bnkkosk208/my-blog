@@ -12,10 +12,11 @@ export const TARGET = 1.04e8;
  * clock: 업비트 시각, prices: 종목별 현재가, krw·coins: 잔고(코인은 1e-8 단위), posts: 받은 주문
  * feeRate: 한쪽 수수료율, days(market, clock): 하루 봉 목록(과거→최신, 진행 중인 봉 포함). prev를 넣으면 업비트처럼 전날 종가도 준다
  * fault(body): 다음 주문들을 어떻게 다룰지. 'lost' 체결됐지만 답이 없음 · 'dropped' 닿지 않고 답도 없음 · 'notrades' 체결됐지만 체결 목록이 없음 · { status, name } 거부 · 숫자 그 비율만 체결
+ * lag: 체결된 주문이 잔고에 보일 때까지 걸리는 시간(ms). 주문은 진짜 잔고로 받고, 잔고 조회만 옛 값을 준다(직접 넣고 뺀 돈과 코인은 바로 보인다)
  * down: 잔고와 주문 조회가 모두 실패
  */
 export function fakeExchange({ clock, krw = 400000, coins = {}, feeRate = 0.0005, days = null }) {
-  const ex = { clock, krw, coins: Object.fromEntries(Object.entries(coins).map(([k, v]) => [k, units(v)])), prices: { 'KRW-BTC': OPEN, 'KRW-ETH': OPEN }, high: {}, posts: [], orders: [], fault: null, down: false, keys: null };
+  const ex = { clock, krw, coins: Object.fromEntries(Object.entries(coins).map(([k, v]) => [k, units(v)])), prices: { 'KRW-BTC': OPEN, 'KRW-ETH': OPEN }, high: {}, posts: [], orders: [], fault: null, lag: 0, late: [], down: false, keys: null };
   const fail = (status, name) => ({ status, body: { error: { name, message: name } } });
 
   function place(b) {
@@ -45,6 +46,7 @@ export function fakeExchange({ clock, krw = 400000, coins = {}, feeRate = 0.0005
     }
     const o = { uuid: `00000000-0000-4000-8000-${String(ex.orders.length + 1).padStart(12, '0')}`, identifier: b.identifier, at: ex.clock, side: b.side, market: b.market, state: b.side === 'bid' ? 'cancel' : 'done', executed_volume: text(vol), paid_fee: String(funds * feeRate), trades: b.noTrades ? [] : [{ funds: String(funds), volume: text(vol) }] };
     ex.orders.push(o);
+    if (ex.lag > 0) ex.late.push({ until: ex.clock + ex.lag, coin, krw: b.side === 'bid' ? -funds * (1 + feeRate) : funds * (1 - feeRate), vol: b.side === 'bid' ? vol : -vol });
     return { status: 201, body: { uuid: o.uuid, side: o.side, state: 'wait' } };
   }
 
@@ -70,7 +72,13 @@ export function fakeExchange({ clock, krw = 400000, coins = {}, feeRate = 0.0005
     }
     if (ex.down) return fail(503, 'server_error');
     switch (`${method} ${u.pathname}`) {
-      case 'GET /v1/accounts': return { status: 200, body: [{ currency: 'KRW', balance: String(ex.krw), locked: '0', avg_buy_price: '0' }, ...Object.entries(ex.coins).filter(([, v]) => v > 0).map(([c, v]) => ({ currency: c, balance: text(v), locked: '0', avg_buy_price: '1' }))] };
+      case 'GET /v1/accounts': {
+        ex.late = ex.late.filter((x) => x.until > ex.clock);
+        const krw = ex.late.length ? Math.max(0, ex.late.reduce((a, x) => a - x.krw, ex.krw)) : ex.krw;
+        const coins = { ...ex.coins };
+        for (const x of ex.late) coins[x.coin] = Math.max(0, coins[x.coin] - x.vol);
+        return { status: 200, body: [{ currency: 'KRW', balance: String(krw), locked: '0', avg_buy_price: '0' }, ...Object.entries(coins).filter(([, v]) => v > 0).map(([c, v]) => ({ currency: c, balance: text(v), locked: '0', avg_buy_price: '1' }))] };
+      }
       case 'GET /v1/orders/chance': return { status: 200, body: { bid_fee: String(feeRate), ask_fee: String(feeRate), market: { bid: { min_total: '5000' } } } };
       case 'GET /v1/orders/open': return { status: 200, body: [] };
       case 'GET /v1/api_keys': return { status: 200, body: ex.keys || [] };

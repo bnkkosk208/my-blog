@@ -64,6 +64,8 @@ test('매수 직전에 모자란 것을 보면 그 자리에서 맞추고 산다
   w.ex.krw = 100000;
   await w.step({ [BTC]: UP_TARGET });
   near(bids(w)[0], 49975);
+  // 장부에서는 잔고를 두 번 확인한 뒤에 뺀다
+  await w.go(w.ex.clock + 70 * SEC, {}, 10 * SEC);
   near(w.cash('trend'), 50000);
   await same(w);
 }));

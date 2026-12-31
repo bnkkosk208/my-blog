@@ -2,7 +2,8 @@
 // 물려받지 않는 것: 손절, 단타의 9시 판단, 목표가 매수와 [바로 매수], 5분 뒤 매도. 하루 한 번 오전 9시에만 정하고, 봉을 못 받으면 사지도 팔지도 않는다
 import { BotEngine, BUY_RETRY_MS, CHECK_DELAY_MS, PRICE_THROTTLE_MS, SELL_LATE_MS } from './bot.js';
 import { TREND_UNIT, TOTAL_UNKNOWN_MSG, dayOf, poorMsg } from './strategies.js';
-import { BAR_LATE_MS, TREND_WHY, freshTrend, judgeDays } from './trend.js';
+import { BAR_AGAIN_MS, BAR_LATE_MS, TREND_WHY, barsDiffer, freshTrend, judgeDays } from './trend.js';
+import { DAY_MS } from './candles.js';
 import { freshSlotState } from './slots.js';
 
 export const TREND_NAME = '추세';
@@ -18,6 +19,7 @@ export class TrendEngine extends BotEngine {
     this.state = { ...freshSlotState('trend'), ...(o.state || {}) };
     this.state.trend = { ...freshTrend(), ...(this.state.trend || {}) };
     this.barLateFrom = 0; // 9시 판단을 해야 하는데 못 하고 있기 시작한 시각
+    this.barSeen = null; // 9시 5분이 지나도 전날 종가와 다른 어제 봉 { day, at, key }
     this.barLateTold = 0; // 봉을 못 받은 것을 알린 날
     this.startedAt = 0;
   }
@@ -97,11 +99,14 @@ export class TrendEngine extends BotEngine {
     if (!this.state.running || asked !== dayOf(this.now()) || this.state.pendingOrder || !this.due) return;
     const { state } = this;
     const pos = state.position;
-    const next = judgeDays({ trend: state.trend, list, now: this.now(), held: !!pos, noBuy: !!state.last?.manual && state.last.day === asked });
+    const settled = this.barSettled(list, asked, now);
+    const next = judgeDays({ trend: state.trend, list, now: this.now(), held: !!pos, noBuy: !!state.last?.manual && state.last.day === asked, settled });
     if (!next) {
       this.delayCheck();
       return;
     }
+    if (settled) this.log('info', '업비트가 적은 전날 종가와 어제 봉의 종가가 달라, 두 번 같게 받은 어제 봉으로 판단해요');
+    this.barSeen = null;
     state.trend = next;
     this.checkTries = 0;
     this.barLateFrom = 0;
@@ -115,6 +120,20 @@ export class TrendEngine extends BotEngine {
     this.saveNow(); // 정한 것을 주문보다 먼저 저장한다
     if (next.why === 'late' && next.act === 'rest') this.noteMissed();
     await this.evaluate();
+  }
+
+  /** 9시 5분이 지나도 '전날 종가'가 어제 봉과 다를 때: 1분 넘게 띄워 새로 받은 어제 봉이 두 번 같으면 끝난 봉으로 본다. asked: 이 봉을 청한 시각 */
+  barSettled(list, today, asked) {
+    if (asked < today + BAR_LATE_MS || !barsDiffer(list, today)) {
+      this.barSeen = null;
+      return false;
+    }
+    const { o, h, l, c } = list.find((d) => d.t === today - DAY_MS);
+    const key = [o, h, l, c].join();
+    const seen = this.barSeen;
+    if (seen?.day === today && seen.key === key && asked >= seen.at) return asked - seen.at >= BAR_AGAIN_MS;
+    this.barSeen = { day: today, at: asked, key };
+    return false;
   }
 
   restText(why) {
@@ -177,7 +196,7 @@ export class TrendEngine extends BotEngine {
       if (action === 'sell' && this.state.sellOnly !== 'check' && now >= this.sellPausedUntil) {
         const { kind } = position.exit;
         const r = await this.orderLock(() => this.doSell('auto', position));
-        if (!r.ok) this.noteSellFail(position, kind);
+        if (!r.ok && !r.wait) this.noteSellFail(position, kind);
       } else if (action === 'buy' && now >= this.buyPausedUntil && this.canStillBuy()) await this.orderLock(() => this.doBuy());
       else this.persistQuiet();
     } finally {
@@ -213,6 +232,7 @@ export class TrendEngine extends BotEngine {
       return;
     }
     let bal;
+    const asked = this.now();
     try {
       bal = await this.broker.getBalance();
     } catch (e) {
@@ -220,7 +240,11 @@ export class TrendEngine extends BotEngine {
       return;
     }
     if (!this.canStillBuy()) return;
-    const plan = this.planBuy(bal, this.feeRate);
+    const plan = this.planBuy(bal, this.feeRate, asked);
+    if (plan?.soon) {
+      this.waitBalance();
+      return;
+    }
     if (!plan || plan.wait) {
       this.retryBuy(plan?.wait || TOTAL_UNKNOWN_MSG, 'total');
       return;

@@ -27,6 +27,11 @@ const SELL_RETRY_MAX_MS = 60 * 1000;
 export const PENDING_SETTLE_MS = 30 * 1000;
 /** 보낸 지 이만큼 지나 두 번째로도 업비트에 없으면 나가지 않은 주문이다 */
 export const PENDING_LOST_MS = 60 * 1000;
+/** 잔고가 체결을 아직 따라오지 못한 것 같을 때 다시 받는 간격 */
+const BALANCE_RETRY_MS = 2 * 1000;
+export const BALANCE_WAIT_MSG = '업비트 잔고가 아직 기록과 달라요 · 다시 확인하고 있어요';
+/** 서버 장부(positions.json)가 사라졌거나 깨진 몫: 서버가 모든 매도를 거부한다 */
+export const LEDGER_LOST_MSG = '봇으로는 팔 수 없으니 업비트 앱에서 수량을 확인하고 직접 파세요';
 export const CHANGED_MSG = '확인하는 사이 바뀌었어요 · 다시 눌러 주세요';
 /** 같은 계좌의 다른 몫과 이어 주는 부분. 매니저가 채운다(혼자 돌 때는 다른 몫이 없다) */
 const ALONE = Object.freeze({
@@ -38,6 +43,8 @@ const ALONE = Object.freeze({
   other: () => ({ qty: 0, sure: 0 }),
   /** 같은 코인을 새로 사면 안 되는 까닭(다른 몫의 결과를 모르는 주문, 코인 모자람) */
   block: () => '',
+  /** 잔고에서 모자란 수량(missing)을 믿어도 되는지. 잔고가 체결보다 늦게 바뀌면 아직 아니다. asked: 잔고를 청한 시각 */
+  sureShort: () => true,
   /** 업비트 수량이 두 몫의 기록보다 적은 것을 봤다 */
   noteShort: () => {}
 });
@@ -72,7 +79,7 @@ export class BotEngine extends EventTarget {
    * @param {(unit, market, opts)=>Promise<Array>} o.getCandles 정규화된 캔들(과거→최신, 형성 중인 봉 포함)
    * @param {object} o.quotes 시세 장부(price-book.js). 시각도 여기서 읽는다
    * @param {object} o.limits 계좌 단위 한도(AccountLimits)
-   * @param {(balance:object, feeRate:number)=>object|null} o.planBuy 이번에 쓸 돈(strategies.js buyPlan). 총자산을 모르면 null
+   * @param {(balance:object, feeRate:number, asked:number)=>object|null} o.planBuy 이번에 쓸 돈(strategies.js buyPlan). 총자산을 모르면 null, 잔고가 체결을 따라올 때까지 곧 다시 볼 때 { wait, soon }. asked: 잔고를 청한 시각
    * @param {()=>{settled:boolean, limit?:string}} [o.buyNowAccount] 바로 매수에 쓰는 계좌 쪽 값(strategies.js buyNowBlock)
    * @param {object} [o.state] 저장된 상태
    * @param {(state)=>void} [o.saveState]
@@ -123,6 +130,7 @@ export class BotEngine extends EventTarget {
     this.lastResult = null;
     this.quietKey = '';
     this.quietAt = 0;
+    this.ledgerLost = false; // 서버 장부에 이 몫이 없어 서버가 매도를 모두 거부함
     this.skipKey = ''; // 같은 까닭으로 매수를 미룬다는 로그를 되풀이하지 않게
   }
 
@@ -267,8 +275,8 @@ export class BotEngine extends EventTarget {
   }
 
   /** 이어 갈 수 없다: 팔지 않고 정지한 채 까닭을 남긴다(알림은 서버가 한 번에 보낸다) */
-  abortResume(why) {
-    Object.assign(this.state, { running: false, sellOnly: '', error: `${why} — 팔지 않고 멈췄어요. 확인한 뒤 다시 시작하세요` });
+  abortResume(why, lost = false) {
+    Object.assign(this.state, { running: false, sellOnly: '', error: `${why} — 팔지 않고 멈췄어요. ${lost ? LEDGER_LOST_MSG : '확인한 뒤 다시 시작하세요'}` });
     this.log('warn', this.state.error);
     this.setStatus();
   }
@@ -288,7 +296,7 @@ export class BotEngine extends EventTarget {
       // 9시 판단에 쓸 수수료율. 못 받으면 기본값으로 한다(파는 것을 미루지 않는다)
       if (!why) await this.loadFee().catch((e) => this.log('warn', `수수료 정보 조회 실패, 기본값 ${FEE_RATE * 100}% 사용: ${e.message}`));
       if (!checking()) return;
-      if (why) this.abortResume(why);
+      if (why) this.abortResume(why, this.ledgerLost);
       else {
         this.state.sellOnly = 'on';
         this.log('info', '파는 것만 이어서 해요 — 다시 사려면 [시작]을 누르세요');
@@ -296,7 +304,7 @@ export class BotEngine extends EventTarget {
       }
     } catch (e) {
       if (!this.resumeTries) this.log('warn', `아직 확인하지 못해 팔지 않아요: ${e.message} — 확인될 때까지 다시 봐요`);
-      this.resumeAt = this.now() + RESUME_RETRY_MS[Math.min(this.resumeTries, RESUME_RETRY_MS.length - 1)];
+      this.resumeAt = this.now() + (e.soon ? RESUME_RETRY_MS[0] : RESUME_RETRY_MS[Math.min(this.resumeTries, RESUME_RETRY_MS.length - 1)]);
       this.resumeTries += 1;
     } finally {
       this.resuming = false;
@@ -306,6 +314,7 @@ export class BotEngine extends EventTarget {
   /** 봇 기록이 서버 장부, 업비트 잔고와 다르면 그 까닭. 맞으면 ''(1원어치 안 되는 차이는 같다고 본다). 확인할 수 없으면 throw */
   async heldMismatch() {
     const { market } = this.config;
+    this.ledgerLost = false;
     const book = await this.broker.ledger(this.slotId);
     if (book.dryRun) return this.state.position && !this.state.position.dryRun ? '시험 모드(DRY_RUN)라 실제로 산 코인을 팔 수 없어요' : '';
     if (book.pending) throw new Error('서버가 지난 주문 결과를 확인하는 중이에요');
@@ -313,12 +322,18 @@ export class BotEngine extends EventTarget {
     const price = this.quotes.freshPrice(market);
     if (!price) throw new Error('시세가 끊겼어요');
     const slack = this.slack(mine, price);
+    this.ledgerLost = mine > slack && !(book.qty > 0);
     if (Math.abs(book.qty - mine) > slack) return `서버 장부의 보유 수량(${book.qty})이 봇 기록(${mine})과 달라요`;
     if (!mine) return '';
+    const asked = this.now();
     const c = (await this.broker.getBalance()).coins[coinOf(market)];
     const have = floor8((c?.qty || 0) + (c?.locked || 0));
     const all = floor8(mine + this.desk.other(market).sure);
-    return have < all - slack ? `업비트 잔고(${have})가 봇 기록(${all})보다 적어요` : '';
+    const sure = this.desk.sureShort(market, floor8(all - have), slack, asked);
+    if (!(have < all - slack)) return '';
+    // 꺼지기 직전에 산 것이 잔고에 아직 없을 수 있다
+    if (!sure) throw Object.assign(new Error(BALANCE_WAIT_MSG), { soon: true });
+    return `업비트 잔고(${have})가 봇 기록(${all})보다 적어요`;
   }
 
   /** 같은 수량으로 보는 차이: 1원어치 */
@@ -548,7 +563,7 @@ export class BotEngine extends EventTarget {
         await this.orderLock(() => this.doBuy());
       } else if (result.action === 'sell' && this.state.sellOnly !== 'check' && now >= this.sellPausedUntil) {
         const r = await this.orderLock(() => this.doSell('auto', position));
-        if (!r.ok) this.noteSellFail(position, result.kind);
+        if (!r.ok && !r.wait) this.noteSellFail(position, result.kind);
       } else {
         this.persistQuiet();
       }
@@ -569,7 +584,7 @@ export class BotEngine extends EventTarget {
     if (!this.state.running || this.state.position !== pos || this.state.pendingOrder || pos.failTold) return;
     pos.failTold = true;
     this.saveNow();
-    this.notice('sell-fail', 'warn', `${sellName(kind)}에 실패했어요 — 다시 시도해요`, { dryRun: pos.dryRun, kept: pos.kept });
+    this.notice('sell-fail', 'warn', `${sellName(kind)}에 실패했어요 — ${this.ledgerLost ? LEDGER_LOST_MSG : '다시 시도해요'}`, { dryRun: pos.dryRun, kept: pos.kept, lost: this.ledgerLost });
   }
 
   // ---------- 기록 확인 ----------
@@ -609,7 +624,8 @@ export class BotEngine extends EventTarget {
     }
     if (qty == null || this.state.position !== pos || this.state.pendingOrder || Math.abs(qty - this.botQty) <= qtyTolerance(this.botQty)) return;
     this.state.buyBlock = `서버 장부의 보유 수량(${qty})이 봇 기록(${this.botQty})과 달라요`;
-    this.log('error', `${this.state.buyBlock} — 새 매수를 멈췄어요(매도는 계속). 확인한 뒤 정지했다 다시 시작하세요`);
+    this.ledgerLost = !(qty > 0);
+    this.log('error', `${this.state.buyBlock} — 새 매수를 멈췄어요${this.ledgerLost ? `. ${LEDGER_LOST_MSG}` : '(매도는 계속). 확인한 뒤 정지했다 다시 시작하세요'}`);
     this.setStatus();
   }
 
@@ -716,6 +732,12 @@ export class BotEngine extends EventTarget {
     this.setStatus();
   }
 
+  /** 방금 판 돈이 잔고에 아직 보이지 않는다: 곧 다시 본다 */
+  waitBalance() {
+    this.buyPausedUntil = this.now() + BALANCE_RETRY_MS;
+    this.setStatus();
+  }
+
   async doBuy() {
     const { market } = this.config;
     // 주문 줄에서 기다리는 사이 바뀌었을 수 있다
@@ -727,6 +749,7 @@ export class BotEngine extends EventTarget {
       return;
     }
     let bal;
+    const asked = this.now();
     try {
       bal = await this.broker.getBalance();
     } catch (e) {
@@ -734,7 +757,11 @@ export class BotEngine extends EventTarget {
       return;
     }
     if (!this.canStillBuy()) return;
-    const plan = this.planBuy(bal, this.feeRate);
+    const plan = this.planBuy(bal, this.feeRate, asked);
+    if (plan?.soon) {
+      this.waitBalance();
+      return;
+    }
     if (!plan || plan.wait) {
       this.retryBuy(plan?.wait || TOTAL_UNKNOWN_MSG, 'total');
       return;
@@ -748,7 +775,7 @@ export class BotEngine extends EventTarget {
     const r = await this.sendBuy(bal, plan, 'target');
     if (r.fail === 'save') this.retryBuy(`산 날짜를 저장하지 못해 매수하지 않음: ${r.error}`, 'save');
     else if (r.fail === 'undelivered') this.retryBuy(`매수 주문이 나가지 않음: ${r.error}`, 'rate');
-    else if (r.fail) this.refuseBuy(r.error);
+    else if (r.fail && r.fail !== 'unconfirmed') this.refuseBuy(r.error); // 결과를 모르는 것은 거부가 아니다
   }
 
   /** 거부된 매수: 오늘은 더 사지 않는다 */
@@ -832,6 +859,7 @@ export class BotEngine extends EventTarget {
     let why = this.buyNowWhy(undefined, false);
     if (why) return no(why);
     let bal;
+    const asked = this.now();
     try {
       bal = await this.broker.getBalance();
     } catch (e) {
@@ -839,7 +867,8 @@ export class BotEngine extends EventTarget {
     }
     why = this.buyNowWhy(undefined, false);
     if (why) return no(why);
-    const plan = this.planBuy(bal, this.feeRate);
+    const plan = this.planBuy(bal, this.feeRate, asked);
+    if (plan?.wait) return no(plan.wait);
     why = this.buyNowWhy(plan, false);
     if (why) return no(why);
     const price = this.quotes.freshPrice(this.config.market);
@@ -904,7 +933,7 @@ export class BotEngine extends EventTarget {
    * 시장가 전량 매도(자투리 포함). 주문 줄(orderLock) 안에서 부른다
    * @param {'auto'|'manual'} by auto면 까닭을 지금 다시 정한다
    * @param {object} [expect] 이 보유분일 때만 판다
-   * @returns {Promise<{ok:boolean, error?:string}>}
+   * @returns {Promise<{ok:boolean, error?:string, wait?:boolean}>} wait: 실패가 아니라 잔고가 체결을 따라올 때까지 기다리는 것
    */
   async doSell(by, expect) {
     const pos = this.state.position;
@@ -920,6 +949,7 @@ export class BotEngine extends EventTarget {
     }
     if (this.state.position !== pos) return fail('그 사이 보유분이 바뀌어 팔지 않았어요');
     let coin = null;
+    const asked = this.now();
     if (!pos.dryRun) {
       try {
         coin = (await this.broker.getBalance()).coins[coinOf(pos.market)] || { qty: 0 };
@@ -941,11 +971,18 @@ export class BotEngine extends EventTarget {
     const mine = coin ? floor8(Math.min(total, have - other.sure)) : total;
     const qty = coin ? floor8(Math.min(mine, coin.qty || 0)) : total;
     const short = total - mine > this.slack(total, price);
+    // 잔고는 체결보다 늦게 바뀔 수 있다. 모자란 것이 확실해지기 전에는 있는 만큼만 팔고 기록은 그대로 둔 채 다시 본다
+    const missing = floor8(total + other.sure - have);
+    const sure = !!coin && this.desk.sureShort(pos.market, missing, this.slack(total, price), asked) && short;
     // 두 몫이 함께 들고 있으면 누구 것이 없어졌는지 모르므로 기록을 줄이지 않는다(사용자가 고른다)
-    const open = short && other.qty > 0;
-    if (short) this.desk.noteShort(pos.market, floor8(total + other.sure - have), open);
-    const held = open ? total : mine; // 이 몫으로 볼 수량(봇 기록을 넘지 않음)
+    const open = sure && other.qty > 0;
+    if (sure) this.desk.noteShort(pos.market, missing, open);
+    const held = open || (short && !sure) ? total : mine; // 이 몫으로 볼 수량(봇 기록을 넘지 않음)
     if (!canSell(qty, price)) {
+      if (short && !sure && canSell(total, price)) {
+        this.sellPausedUntil = this.now() + BALANCE_RETRY_MS;
+        return { ...fail(BALANCE_WAIT_MSG), wait: true };
+      }
       const error = !canSell(held, price) ? ''
         : canSell(mine, price) ? '팔 코인이 업비트의 다른 주문에 묶여 있어요 — 업비트에서 미체결 주문을 확인하세요'
           : '업비트 수량이 기록보다 적어 팔 수 있는 만큼이 없어요 — 화면에서 어느 몫에서 뺄지 골라 주세요';
@@ -971,10 +1008,12 @@ export class BotEngine extends EventTarget {
     } catch (e) {
       this.onSellError(e);
       if (e.code === 'over_position') await this.fitLedger(pos);
-      return fail(e.message);
+      else this.ledgerLost = false;
+      return fail(this.ledgerLost ? `서버 장부에 이 몫의 기록이 없어요 — ${LEDGER_LOST_MSG}` : e.message);
     }
     this.applySell(fill, `매도 체결 (${sellName(kind)})`, { held, kind });
-    if (short && !open) await this.stopShort('업비트에 있는 만큼만 팔고 봇 기록을 맞췄어요(직접 파셨을 수 있음)');
+    this.ledgerLost = false;
+    if (sure && !open) await this.stopShort('업비트에 있는 만큼만 팔고 봇 기록을 맞췄어요(직접 파셨을 수 있음)');
     return { ok: true };
   }
 
@@ -1043,6 +1082,7 @@ export class BotEngine extends EventTarget {
       return; // 다음 매도 때 다시 본다
     }
     const had = this.botQty;
+    this.ledgerLost = qty === 0 && had > 0;
     if (!(qty > 0 && qty < had) || this.state.position !== pos) return;
     this.keepQty(qty);
     this.log('warn', `서버 장부의 보유 수량(${qty})이 봇 기록(${had})보다 적어 장부에 맞췄어요`);

@@ -1,5 +1,5 @@
 // BotManager(v2): 슬롯마다 BotEngine 1개를 만들고 계좌(브로커 1개)·하루 한도·주문 순서를 함께 관리한다. DOM 없음
-import { BotEngine, CHANGED_MSG } from './bot.js';
+import { BALANCE_WAIT_MSG, BotEngine, CHANGED_MSG } from './bot.js';
 import { TrendEngine } from './trend-bot.js';
 import { NINE_WAIT_MS, splitDue, splitMove, takeHalves } from './trend.js';
 import { kstDateKey } from './candles.js';
@@ -12,6 +12,10 @@ import { PARTS, PART_NAMES, SLOTS, START_MARKETS, defaultAccount, freshSlotState
 const SHARE_RETRY_MS = 10 * 1000;
 /** 원화와 코인이 장부와 맞는지 업비트 잔고로 보는 간격. 출금은 이 간격으로 두 번 같아야 뺀다 */
 export const WATCH_MS = 30 * 1000;
+/** 체결이 잔고에 다 보였다고 볼 때까지. 업비트 잔고는 체결보다 늦게 바뀔 수 있다 */
+export const SETTLE_MS = 15 * 1000;
+/** 장부와 다른 잔고는 이만큼 띄워 두 번 같아야 믿는다 */
+export const GAP_AGAIN_MS = 5 * 1000;
 /** 원화 차이를 기록에 남기는 금액과 카톡으로도 알리는 금액 */
 const CASH_LOG_KRW = 100;
 const CASH_NOTICE_KRW = 50000;
@@ -274,14 +278,14 @@ export class BotManager extends EventTarget {
     this.settling = false; // 9시 순서(settleNine)를 하는 중
     this.saveHold = 0; // 체결과 현금을 함께 바꾸는 동안은 저장하지 않는다
     this.watchAt = 0;
-    this.lessSeen = null; // 원화가 장부보다 적은 것을 처음 본 것 { at, diff }
-    this.shortSeen = {}; // 코인이 모자란 것을 이어서 본 횟수
+    this.gapSeen = {}; // 잔고가 장부와 다른 것 { KRW나 코인: { at, diff, sure } }
     this.clockTold = false;
     this.haltSeq = 0; // 모두 정지를 누른 횟수: 시작하는 중이던 종목도 멈춘다
     const saved = load();
     this.data = saved && saved.version === 2
       ? { version: 2, slots: { ...(saved.slots || {}) }, account: { ...freshAccountState(), ...(saved.account || {}) }, wasRunning: [...(saved.wasRunning || [])] }
       : { version: 2, slots: {}, account: freshAccountState(), wasRunning: [] };
+    this.data.account.fillAt = { ...this.data.account.fillAt }; // 마지막 체결을 적은 시각 { KRW나 코인: 시각 }. 체결과 함께 저장해 다시 켜도 이어서 센다
     // 새로고침 전 실행 중이던 종목은 정지 상태로 복원한다. 부르는 쪽이 restored를 보고 모의는 다시 시작하고, 서버의 실거래는 파는 것만 이어 간다(resumeSelling)
     const was = new Set(this.data.wasRunning);
     for (const [id, st] of Object.entries(this.data.slots)) {
@@ -399,7 +403,7 @@ export class BotManager extends EventTarget {
       getCandles: (unit, market, opts) => this.getCandles(unit, market, { priority: 1, rank: this.slotIndex(id), ...opts }),
       quotes: this.quotes,
       limits: this.limits,
-      planBuy: (balance, feeRate) => this.planBuy(id, balance, feeRate),
+      planBuy: (balance, feeRate, asked) => this.planBuy(id, balance, feeRate, asked),
       buyNowAccount: () => ({ settled: !!this.shareOf('swing'), limit: this.coinBlock(id) || this.buyLimit() }),
       desk: this.deskOf(id),
       state: this.data.slots[id] || freshSlotState(partOf(id)),
@@ -452,10 +456,14 @@ export class BotManager extends EventTarget {
   /** 봇과 다른 몫·계좌를 잇는 부분 */
   deskOf(id) {
     return {
-      addCash: (delta, dry) => this.addCash(partOf(id), delta, dry),
+      addCash: (delta, dry) => {
+        if (!dry) this.noteFill(coinOf(slotInfo(id).market));
+        this.addCash(partOf(id), delta, dry);
+      },
       atomic: (fn) => this.atomic(fn),
       other: (market) => this.otherHold(id, market),
       block: () => this.coinBlock(id),
+      sureShort: (market, missing, slack, asked) => this.sureGap(coinOf(market), missing, slack, asked),
       noteShort: (market, qty, open) => { if (open) this.flagShort(market, qty); },
       trendBuy: () => this.data.account.trendBuy,
       trendReady: () => !!this.shareOf('trend')
@@ -482,7 +490,48 @@ export class BotManager extends EventTarget {
   addCash(part, delta, dry) {
     const book = this.data.account.parts[dry ? 'dry' : 'live'];
     // 아직 나누지 않았으면 적지 않는다. 나눌 때 그때의 원화를 모두 센다
-    if (book) book[part].cash = Math.max(0, book[part].cash + delta);
+    if (!book) return;
+    const cash = book[part].cash + delta;
+    if (cash <= -1) this.log('warn', `${PART_NAMES[part]} 몫의 현금보다 ${won(-cash)} 더 썼어요 — 업비트 주문 내역을 확인하세요`);
+    book[part].cash = Math.max(0, cash);
+  }
+
+  // ---------- 늦게 바뀌는 잔고 ----------
+  /** 체결을 적었다: 그 앞뒤로 받은 잔고는 옛 값일 수 있어, 아직 확실하지 않은 차이는 처음부터 다시 본다 */
+  noteFill(coin) {
+    for (const key of [coin, 'KRW']) {
+      this.data.account.fillAt[key] = this.now();
+      if (!this.gapSeen[key]?.sure) delete this.gapSeen[key];
+    }
+  }
+
+  /** asked에 청한 잔고에 마지막 체결이 다 보인다고 봐도 되는지 */
+  settled(key, asked) {
+    const { fillAt } = this.data.account;
+    if (fillAt[key] > this.now()) fillAt[key] = this.now(); // 시계가 뒤로 맞춰졌으면 지금부터 센다
+    return asked - (fillAt[key] || 0) >= SETTLE_MS;
+  }
+
+  /**
+   * 잔고와 장부의 차이(diff)를 믿어도 되는지: 마지막 체결에서 충분히 지난 뒤, 간격을 두고 청한 잔고 두 번이 같아야 한다
+   * 한 번 확인한 차이는 봇이 사고팔아도 그대로이므로(장부와 잔고가 함께 움직인다) 같은 값이면 바로 믿는다. asked: 잔고를 청한 시각
+   */
+  sureGap(key, diff, slack, asked) {
+    const settled = this.settled(key, asked);
+    if (!(Math.abs(diff) > slack)) {
+      delete this.gapSeen[key];
+      return false;
+    }
+    const seen = this.gapSeen[key];
+    const same = seen && Math.abs(seen.diff - diff) <= slack;
+    if (same && seen.sure) return true;
+    if (!settled) return false;
+    if (!same || asked < seen.at) {
+      this.gapSeen[key] = { at: asked, diff, sure: false };
+      return false;
+    }
+    seen.sure = asked - seen.at >= GAP_AGAIN_MS;
+    return seen.sure;
   }
 
   /** 업비트의 원화(주문에 묶인 것 포함) */
@@ -511,7 +560,7 @@ export class BotManager extends EventTarget {
   }
 
   /** 이 몫의 평가금액 = 현금 + 이 몫의 코인. 모르면 null. 업비트에 코인이 모자라면 있는 비율만큼만 센다 */
-  partValue(part, price, balance = null) {
+  partValue(part, price, balance = null, asked = this.now()) {
     if (!this.parts) return null;
     let value = this.parts[part].cash;
     for (const e of this.enginesOf(part)) {
@@ -520,7 +569,12 @@ export class BotManager extends EventTarget {
       const p = price(market);
       if (!(p > 0)) return null;
       const c = balance?.coins?.[coinOf(market)];
-      const there = balance && !this.dry ? Math.min(1, ((c?.qty || 0) + (c?.locked || 0)) / this.recorded(market)) : 1;
+      const all = this.recorded(market);
+      const have = (c?.qty || 0) + (c?.locked || 0);
+      const slack = this.coinSlack(all, p);
+      // 방금 산 것이 잔고에 아직 없으면 몫을 작게 재게 된다. 모자란 것이 확실해질 때까지 정하지 않는다
+      if (balance && !this.dry && all - have > slack && !this.enginesAt(market).some((x) => x.state.pendingOrder) && !this.sureGap(coinOf(market), floor8(all - have), slack, asked)) return null;
+      const there = balance && !this.dry ? Math.min(1, have / all) : 1;
       value += e.botQty * there * p;
     }
     return value;
@@ -558,63 +612,76 @@ export class BotManager extends EventTarget {
     this.log('info', diff > 0 ? `입금 ${won(amount)}을 두 몫에 반씩 더했어요` : `출금 ${won(amount)}을 두 몫에서 반씩 뺐어요`, amount >= CASH_NOTICE_KRW ? { notice: 'cash' } : {});
   }
 
-  /** 원화가 더 많으면(입금, 남은 수수료) 반씩 더한다. 오전 9시 순서에서만 부른다 */
+  /** 원화가 더 많으면(입금, 남은 수수료) 반씩 더한다. 확실한 차이일 때만 오전 9시 순서에서 부른다 */
   addMore(balance) {
     const diff = this.cashDiff(balance);
     if (!(diff >= 1)) return;
     for (const part of PARTS) this.parts[part].cash += diff / 2;
+    delete this.gapSeen.KRW;
     this.commit();
     this.noteCash(diff);
   }
 
-  /** 원화가 더 적으면(출금) 반씩 뺀다. 30초 간격으로 두 번 같거나, 사기 직전(now)이면 바로 */
-  takeLess(balance, now = false) {
+  /** 방금 판 돈이 잔고에 아직 다 보이지 않는지(결과를 모르는 매수는 이미 쓴 것으로 본다) */
+  cashLagging(balance, asked) {
+    if (!this.parts || this.dry || this.settled('KRW', asked)) return false;
+    const spent = this.pendingBuys([...this.engines.values()]);
+    return this.krwOf(balance) - this.parts.swing.cash - this.parts.trend.cash + spent <= -1;
+  }
+
+  /**
+   * 원화를 장부와 견준다. 더 적은 것이 확실하면(출금) 반씩 뺀다
+   * @returns {{ok:boolean, more:boolean, less:number}} ok: 장부대로 해도 되는지, more: 더 많은 것이 입금인지 방금 산 것이 덜 보이는 것인지 모름, less: 한 번만 본 출금(확인할 때까지 장부에서 빼지 않는다)
+   */
+  takeLess(balance, asked) {
     const diff = this.cashDiff(balance);
-    if (!(diff <= -1)) {
-      this.lessSeen = null;
-      return;
-    }
-    if (!now) {
-      if (!this.lessSeen || Math.abs(this.lessSeen.diff - diff) >= 1) {
-        this.lessSeen = { at: this.now(), diff };
-        return;
-      }
-      if (this.now() - this.lessSeen.at < WATCH_MS) return;
-    }
-    this.lessSeen = null;
+    const sure = this.sureGap('KRW', diff, 1 - 1e-6, asked);
+    if (diff > -1) return { ok: !this.cashLagging(balance, asked), more: diff >= 1 && !sure && !this.settled('KRW', asked), less: 0 };
+    if (!sure) return { ok: false, more: false, less: this.settled('KRW', asked) ? -diff : 0 };
     const left = takeHalves(this.parts.swing.cash, this.parts.trend.cash, -diff);
     for (const part of PARTS) this.parts[part].cash = left[part];
+    delete this.gapSeen.KRW;
     this.commit();
     this.noteCash(diff);
+    return { ok: true, more: false, less: 0 };
   }
 
   // ---------- 코인이 모자람 ----------
+  /** 같은 수량으로 보는 차이: 1원어치 */
+  coinSlack(qty, price) {
+    return Math.max(qtyTolerance(qty), price > 0 ? 1 / price : 0);
+  }
+
   /** 두 몫의 기록보다 모자란 수량. 1원어치 안 되는 차이는 0 */
   missingOf(market, balance) {
     const all = this.recorded(market);
     const c = balance.coins?.[coinOf(market)];
     const missing = floor8(all - (c?.qty || 0) - (c?.locked || 0));
-    const price = this.quotes.price(market);
-    return all > 0 && missing > Math.max(qtyTolerance(all), price > 0 ? 1 / price : 0) ? missing : 0;
+    return all > 0 && missing > this.coinSlack(all, this.quotes.price(market)) ? missing : 0;
   }
 
-  /** 30초마다 받는 잔고로 본다: 두 번 이어서 두 몫의 기록보다 적으면 알리고, 그 코인의 새 매수를 멈춘다 */
-  checkShort(balance) {
+  /** missingOf로 잰 수량을 믿어도 되는지 */
+  sureMissing(market, missing, asked) {
+    return this.sureGap(coinOf(market), missing, this.coinSlack(this.recorded(market), this.quotes.price(market)), asked);
+  }
+
+  /** 30초마다 받는 잔고로 본다: 확실하게 두 몫의 기록보다 적으면 알리고, 그 코인의 새 매수를 멈춘다 */
+  checkShort(balance, asked) {
     if (this.mode !== 'live') return;
     for (const market of START_MARKETS) {
       const coin = coinOf(market);
       if (this.enginesAt(market).some((e) => e.state.pendingOrder)) {
-        this.shortSeen[coin] = 0;
+        delete this.gapSeen[coin];
         continue;
       }
       const missing = this.missingOf(market, balance);
+      const sure = this.sureMissing(market, missing, asked);
       if (missing > 0) {
-        this.shortSeen[coin] = (this.shortSeen[coin] || 0) + 1;
-        if (this.shortSeen[coin] >= 2) this.flagShort(market, missing);
+        if (sure) this.flagShort(market, missing);
         continue;
       }
-      this.shortSeen[coin] = 0;
-      if (!this.data.account.short[coin]) continue;
+      // 방금 판 것이 잔고에 남아 있으면 맞는 것처럼 보인다
+      if (!this.data.account.short[coin] || !this.settled(coin, asked)) continue;
       delete this.data.account.short[coin];
       this.log('info', '업비트 수량이 봇 기록과 다시 맞아요', { market });
       this.commit();
@@ -646,17 +713,21 @@ export class BotManager extends EventTarget {
       if (!e || !short[coin]) return no('모자란 코인이 없어요');
       if (this.enginesAt(market).some((x) => x.state.pendingOrder)) return no('주문 결과를 확인하는 중이에요. 잠시 뒤 다시 누르세요');
       let missing;
+      const asked = this.now();
       try {
         missing = this.missingOf(market, await this.readBalance());
       } catch (err) {
         return no(`업비트 잔고를 확인하지 못했어요: ${err.message}`);
       }
+      const sure = this.sureMissing(market, missing, asked);
+      if (missing > 0 ? !sure : !this.settled(coin, asked)) return no('업비트 잔고를 한 번 더 확인하고 있어요. 10초쯤 뒤 다시 누르세요');
       const cut = missing > 0 ? await e.dropMissing(missing) : 0;
       if (missing > 0 && !(cut > 0)) return no(`${PART_NAMES[part]} 몫에는 뺄 코인이 없어요`);
       const rest = floor8(missing - cut);
       if (rest > 0) short[coin].qty = rest;
       else delete short[coin];
-      this.shortSeen[coin] = 0;
+      if (rest > 0) this.gapSeen[coin].diff = rest;
+      else delete this.gapSeen[coin];
       this.commit();
       return { ok: true };
     });
@@ -668,13 +739,14 @@ export class BotManager extends EventTarget {
     this.watchAt = this.now() + WATCH_MS;
     await this.lock(async () => {
       let balance;
+      const asked = this.now();
       try {
         balance = await this.readBalance();
       } catch (err) {
         return; // 다음 차례에 다시 본다
       }
-      this.checkShort(balance);
-      this.takeLess(balance);
+      this.checkShort(balance, asked);
+      this.takeLess(balance, asked);
     });
   }
 
@@ -689,10 +761,10 @@ export class BotManager extends EventTarget {
    * 이 몫의 오늘 몫을 정해 저장한다: 평가금액 ÷ 종목 수. 한 번 정하면 다음 9시까지 그대로다(한 종목이 손절하거나 멈춰도 같다)
    * @returns {object|null} 값을 모르면 null
    */
-  fixShare(part, balance) {
+  fixShare(part, balance, asked) {
     const fixed = this.shareOf(part);
     if (fixed) return fixed;
-    const total = this.partValue(part, this.quotes.freshPrice, balance);
+    const total = this.partValue(part, this.quotes.freshPrice, balance, asked);
     if (total == null) return null;
     this.data.account.share[part] = { day: dayOf(this.now()), total, krw: dayShare(total, START_MARKETS.length) };
     this.scheduleSave();
@@ -744,33 +816,39 @@ export class BotManager extends EventTarget {
     const left = () => Object.values(this.nineSteps()).some(Boolean);
     if (this.now() < this.shareAt || !left()) return;
     this.settling = true;
+    let lag = false;
     try {
       await this.lock(async () => {
+        const asked = this.now();
         const balance = await this.readBalance();
         this.ensureParts(balance);
         const step = this.nineSteps(); // 잔고를 받는 사이 바뀌었을 수 있다
+        const cash = this.takeLess(balance, asked);
+        // 방금 판 돈이 아직 안 보이거나, 더 많은 돈이 입금인지 옛 잔고인지 모르면 곧 다시 본다
+        lag = !cash.ok || (step.cash && cash.more);
+        if (lag) return;
         if (step.cash) {
           this.addMore(balance);
           account.nine.cash = true;
         }
-        if (step.split && !this.doSplit(balance)) return;
-        if (step.trend) this.fixShare('trend', balance);
-        if (step.swing) this.fixShare('swing', balance);
+        if (step.split && !this.doSplit(balance, asked)) return;
+        if (step.trend) this.fixShare('trend', balance, asked);
+        if (step.swing) this.fixShare('swing', balance, asked);
       });
     } catch (err) {
       // 잠시 뒤 다시 묻는다. 그 전에 목표가에 닿으면 사기 직전에 정한다
     } finally {
       this.settling = false;
     }
-    if (left()) this.shareAt = this.now() + SHARE_RETRY_MS;
+    if (left()) this.shareAt = this.now() + (lag ? GAP_AGAIN_MS : SHARE_RETRY_MS);
     for (const e of this.enginesOf('trend')) if (e.running && e.wantsBuy) e.evaluate().catch((err) => e.log('error', `평가 오류: ${err.message}`));
   }
 
   /** 평가금액 차이의 반을 큰 쪽 현금에서 옮긴다. 코인은 팔지 않는다. 두 현금과 맞춘 날을 한 번에 저장해 두 번 옮기지 않는다 */
-  doSplit(balance) {
+  doSplit(balance, asked) {
     const { account } = this.data;
     if (this.unclear) return false;
-    const [a, b] = PARTS.map((part) => ({ value: this.partValue(part, this.quotes.freshPrice, balance), cash: this.parts[part].cash }));
+    const [a, b] = PARTS.map((part) => ({ value: this.partValue(part, this.quotes.freshPrice, balance, asked), cash: this.parts[part].cash }));
     if (a.value == null || b.value == null) return false;
     const x = splitMove(a, b);
     this.parts.swing.cash -= x;
@@ -792,25 +870,35 @@ export class BotManager extends EventTarget {
     this.scheduleSave();
   }
 
-  /** 이 봇이 지금 쓸 수 있는 원화. 다른 몫의 현금은 남긴다. 다른 몫의 결과를 모르는 매수는 이미 쓴 것으로 본다 */
-  spendable(id, balance) {
-    if (!this.parts) return 0;
-    const part = partOf(id);
-    const own = Math.min(this.parts[part].cash, balance.krw);
-    if (this.dry) return own;
-    const spent = this.enginesOf(otherPart(part)).reduce((a, e) => a + (e.state.pendingOrder?.side === 'buy' ? e.state.pendingOrder.krw * (1 + e.feeRate) : 0), 0);
-    return Math.max(0, Math.min(own, this.krwOf(balance) - Math.max(0, this.parts[otherPart(part)].cash - spent)));
+  /** 결과를 모르는 매수에 나갔을 수 있는 돈(수수료 포함) */
+  pendingBuys(engines) {
+    return engines.reduce((a, { state: { pendingOrder: p }, feeRate }) => a + (p?.side === 'buy' ? p.krw * (1 + feeRate) : 0), 0);
   }
 
-  /** 방금 조회한 잔고로 이번에 쓸 돈을 정한다. 값을 모르면 null, 아직 사면 안 되면 { wait } */
-  planBuy(id, balance, feeRate) {
+  /** 이 봇이 지금 쓸 수 있는 원화. 다른 몫의 현금은 남긴다. 결과를 모르는 매수는 저마다의 몫에서 이미 쓴 것으로 본다 */
+  spendable(id, balance, parts = this.parts) {
+    if (!this.parts) return 0;
+    const part = partOf(id);
+    // 같은 몫의 다른 종목이 산 것인지 아직 모르는 돈도 뺀다. 빼지 않으면 두 종목이 몫보다 많이 사서 다른 몫의 돈을 쓴다
+    const own = Math.min(Math.max(0, parts[part].cash - this.pendingBuys(this.enginesOf(part))), balance.krw);
+    if (this.dry) return own;
+    const spent = this.pendingBuys(this.enginesOf(otherPart(part)));
+    return Math.max(0, Math.min(own, this.krwOf(balance) - Math.max(0, parts[otherPart(part)].cash - spent)));
+  }
+
+  /** 방금 조회한 잔고로 이번에 쓸 돈을 정한다. 값을 모르면 null, 아직 사면 안 되면 { wait }, 곧 다시 볼 것이면 { wait, soon } */
+  planBuy(id, balance, feeRate, asked = this.now()) {
     if (!isBalance(balance)) return null;
     this.noteBalance(balance);
     this.ensureParts(balance);
-    this.takeLess(balance, true);
+    const cash = this.takeLess(balance, asked);
+    // 출금한 것 같으면 장부는 확인한 뒤에 고치고, 이번에는 출금으로 치고 남는 만큼만 산다
+    if (!cash.ok && !(cash.less > 0 && this.shareOf(partOf(id)))) return { wait: BALANCE_WAIT_MSG, soon: true };
+    const left = cash.less > 0 ? takeHalves(this.parts.swing.cash, this.parts.trend.cash, cash.less) : null;
+    const parts = left ? { swing: { cash: left.swing }, trend: { cash: left.trend } } : this.parts;
     if (this.splitWaiting) return { wait: SPLIT_WAIT_MSG };
-    const share = this.fixShare(partOf(id), balance);
-    return share && buyPlan({ share: share.krw, krw: this.spendable(id, balance), ...this.capsOf(this.slotOf(id)), feeRate });
+    const share = this.fixShare(partOf(id), balance, asked);
+    return share && buyPlan({ share: share.krw, krw: this.spendable(id, balance, parts), ...this.capsOf(this.slotOf(id)), feeRate });
   }
 
   /** 이 봇의 1회 최대와, 종목 한도(두 몫 합계)에서 이미 쓴 것을 뺀 나머지 */

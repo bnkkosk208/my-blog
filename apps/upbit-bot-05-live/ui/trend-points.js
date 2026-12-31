@@ -1,5 +1,6 @@
 // 추세 카드의 글자(spec 6장 표). 판단은 하지 않고 lib/trend.js가 저장한 값만 보여 준다. DOM·전역 상태·네트워크 없음
 import { dayOf, poorMsg, sellName } from '../lib/strategies.js';
+import { TREND_BUY_MS } from '../lib/trend.js';
 import { DAY_MS, kstDateKey } from '../lib/candles.js';
 import { SELL_ONLY, blockText, signed } from './points.js';
 import { fmtKrw, fmtPrice, fmtSignedPct, trendClass } from './views.js';
@@ -7,6 +8,8 @@ import { fmtKrw, fmtPrice, fmtSignedPct, trendClass } from './views.js';
 export const SHORT_TEXT = ['업비트 수량이 기록보다 적어요', '어느 몫에서 뺄지 골라 주세요 · 고를 때까지 덜 팔릴 수 있어요'];
 export const SPLIT_LATE_TEXT = '반반 맞추기를 다음 오전 9시로 미뤘어요 · 네 개가 모두 켜져 있어야 해요';
 const MISSED = '시작하면 놓친 9시부터 봐요';
+/** 한 번도 시작하지 않은 추세는 놓친 날을 보지 않는다 */
+const firstStart = (now) => (now < dayOf(now) + TREND_BUY_MS ? '시작하면 오늘 9시 판단부터 해요' : '시작하면 다음 오전 9시부터 봐요');
 
 /** 다음 9시를 부르는 말. 밤 12시가 지났으면 '오늘'이다 */
 const nextNine = (now) => (kstDateKey(dayOf(now) + DAY_MS) > kstDateKey(now) ? '내일' : '오늘');
@@ -48,7 +51,7 @@ function heldText({ state, price, running, stale, now, feeRate, due, barLate }) 
 
 function emptyText({ state, price, running, now, due, barLate, trendBuy, waitSplit, plan, ...rest }) {
   const { trend, last } = state;
-  if (!running) return { big: '정지 중', small: [MISSED] };
+  if (!running) return { big: '정지 중', small: [trend.day ? MISSED : firstStart(now)] };
   if (state.sellOnly) return { big: SELL_ONLY[0], small: [SELL_ONLY[1]] };
   if (due) return judging(barLate);
   if (!trendBuy) return { big: '새로 사지 않아요', small: ['파는 것은 계속해요'] };

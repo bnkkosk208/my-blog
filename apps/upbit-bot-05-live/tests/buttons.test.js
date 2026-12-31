@@ -176,3 +176,15 @@ test('화면의 조작: 본 값을 그대로 보내고, 서버가 거절하면 �
   assert.match((await m.sell('t1', {})).error, /답을 받지 못했어요/);
   assert.equal(sent.length, n + 1, '저절로 다시 보내지 않는다');
 });
+
+test('추세 카드 · 한 번도 시작하지 않았으면 놓친 9시 이야기를 하지 않는다', () => {
+  const never = { running: false, trend: { day: 0, next: null } };
+  assert.deepEqual(text(never), ['정지 중', '시작하면 다음 오전 9시부터 봐요']);
+  assert.deepEqual(text({ ...never, now: D0 + 29 * MIN }), ['정지 중', '시작하면 오늘 9시 판단부터 해요']);
+  assert.deepEqual(text({ ...never, now: D0 + 30 * MIN }), ['정지 중', '시작하면 다음 오전 9시부터 봐요']);
+});
+
+test('제목은 번호가 먼저 보이고, PIN 창에 어색한 조사가 없다', () => {
+  assert.match(read('index.html'), /<h1 class="title"><span class="bot-badge" id="bot-badge">05호 실거래<\/span> 업비트 봇<\/h1>/);
+  assert.doesNotMatch(read('main.js'), /을\(를\)/);
+});

@@ -150,9 +150,9 @@ export function describeError(code, fallback) {
 export class LiveBroker {
   /**
    * getEpoch: 이 화면의 기록이 속한 계정 표시값(v2.17). 비어 있으면 헤더를 보내지 않는다(옛 서버와 호환)
-   * @param {{baseUrl?:string, getToken:()=>string, getEpoch?:()=>string, fetchImpl?, sleep?, now?, pollMs?, pollMax?}} opts
+   * @param {{baseUrl?:string, getToken:()=>string, getEpoch?:()=>string, fetchImpl?, sleep?, now?, pollMs?, pollMax?, confirmMs?}} opts
    */
-  constructor({ baseUrl = '', getToken, fetchImpl, sleep, now = () => Date.now(), pollMs = 1000, pollMax = 10, botId = 'bot', getEpoch = () => '' }) {
+  constructor({ baseUrl = '', getToken, fetchImpl, sleep, now = () => Date.now(), pollMs = 1000, pollMax = 10, confirmMs = 10000, botId = 'bot', getEpoch = () => '' }) {
     this.kind = 'live';
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.getToken = getToken;
@@ -162,6 +162,7 @@ export class LiveBroker {
     this.now = now;
     this.pollMs = pollMs;
     this.pollMax = pollMax;
+    this.confirmMs = confirmMs; // 체결 확인을 이만큼만 기다리고 줄을 놓는다. 업비트의 답이 늦어도 다른 몫의 손절이 오래 서지 않게
     this.botId = botId;
     this.inFlight = false;
   }
@@ -326,8 +327,23 @@ export class LiveBroker {
     return { state: 'filled', estimated: true, fill: { id: o.uuid || p.uuid, side: p.side, market: p.market, price: krw / qty, qty, krw, fee, at: this.now() } };
   }
 
+  /** 체결될 때까지 묻는다. 늦으면 'unconfirmed': 주문 번호를 남기고, 봇은 그 결과를 알 때까지 그 몫을 다시 사거나 팔지 않는다 */
   async waitFilled(uuid, market) {
-    for (let i = 0; i < this.pollMax; i++) {
+    const wait = { over: false };
+    let timer;
+    const late = new Promise((r) => { timer = setTimeout(() => { wait.over = true; r(null); }, this.confirmMs); });
+    try {
+      const fill = await Promise.race([this.pollFill(uuid, market, wait), late]);
+      if (fill) return fill;
+    } finally {
+      clearTimeout(timer);
+    }
+    throw new BrokerError('체결 확인 시간 초과 — 업비트에서 주문 상태를 직접 확인하세요', 'unconfirmed', { uuid });
+  }
+
+  /** @returns {Promise<object|null>} 끝내 모르면 null */
+  async pollFill(uuid, market, wait) {
+    for (let i = 0; i < this.pollMax && !wait.over; i++) {
       await this.sleep(this.pollMs);
       let d;
       try {
@@ -341,7 +357,7 @@ export class LiveBroker {
       if (fill) return fill;
       if (o.state === 'cancel' && !(Number(o.executed_volume) > 0)) throw new BrokerError('주문이 체결 없이 취소됐어요', 'cancelled');
     }
-    throw new BrokerError('체결 확인 시간 초과 — 업비트에서 주문 상태를 직접 확인하세요', 'unconfirmed', { uuid });
+    return null;
   }
 
   async marketBuy(market, krwAmount, price = 0, opts = {}) {

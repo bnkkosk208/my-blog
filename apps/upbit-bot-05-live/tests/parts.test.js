@@ -330,6 +330,8 @@ test('한 몫만 들었으면 있는 만큼만 팔고 두 장부를 맞춘 뒤 �
   const left = Number((w.qty('t1') - 0.0003).toFixed(8));
   assert.equal((await press(w, 't1')).status, 200);
   assert.equal(Number(asks(w).at(-1).volume), left);
+  // 잔고가 늦게 바뀐 것이 아닌지 두 번 확인한 뒤에 기록을 맞춘다
+  await w.go(w.ex.clock + 30 * SEC, {}, 5 * SEC);
   assert.deepEqual([w.qty('t1'), w.e('t1').running, w.e('s1').running], [0, false, true]);
   assert.match(w.st('t1').error, /잔고가 봇 기록과 달라/);
   await same(w, '', { cash: false });

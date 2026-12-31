@@ -22,6 +22,7 @@ async function run(seed, count) {
   const kinds = {};
   const faults = ['lost', 'dropped', 0.3, 0.6, 0.97, { status: 400, name: 'validation_error' }, { status: 429, name: 'too_many_requests' }, { status: 500, name: 'server_error' }];
   const bids = new Map();
+  const wrong = [];
   try {
     await w.live();
     const ops = {
@@ -49,6 +50,8 @@ async function run(seed, count) {
         going.catch?.(() => {});
       },
       async down() { w.ex.down = true; await w.step(); await w.step({}, 10 * SEC); w.ex.down = false; },
+      /** 체결보다 잔고가 0~10초 늦게 바뀐다 */
+      async lag() { w.ex.lag = pick([0, SEC, 2 * SEC, 4 * SEC, 7 * SEC, 10 * SEC]); },
       async start() { await w.start(); },
       async nextDay() {
         const today = Math.floor(w.ex.clock / DAY) * DAY;
@@ -62,7 +65,7 @@ async function run(seed, count) {
         await w.go(w.ex.clock + 15 * SEC, {}, 5 * SEC);
       }
     };
-    const names = ['price', 'price', 'target', 'target', 'fault', 'fault', 'fault', 'sell', 'sellMany', 'buyNow', 'sellAll', 'crash', 'crashMid', 'crashMid', 'down', 'start', 'nextDay', 'nextDay'];
+    const names = ['price', 'price', 'target', 'target', 'fault', 'fault', 'fault', 'sell', 'sellMany', 'buyNow', 'sellAll', 'crash', 'crashMid', 'crashMid', 'down', 'lag', 'lag', 'start', 'nextDay', 'nextDay'];
     for (let c = 0; c < count; c++) {
       const steps = Array.from({ length: 3 + Math.floor(rand() * 5) }, () => pick(names));
       trail.push(steps.join(' '));
@@ -79,6 +82,9 @@ async function run(seed, count) {
       assert.deepEqual(ALL.filter((id) => w.st(id).pendingOrder), [], `${at} 결과를 모르는 주문이 남음`);
       assert.deepEqual(w.m.data.account.short, {}, `${at} 코인 모자람`);
       await same(w, at);
+      // 돈이나 코인을 직접 빼거나 넣은 적이 없다: 늦은 잔고를 그렇게 읽으면 안 된다
+      wrong.push(...w.logs.splice(0).filter((l) => /출금|입금|직접 파셨|기록보다 적어요|더 썼어요/.test(l.msg)).map((l) => l.msg));
+      assert.deepEqual(wrong, [], at);
     }
     // 하루에 한 봇이 두 번 사지 않는다
     for (const o of w.ex.orders.filter((x) => x.side === 'bid')) {

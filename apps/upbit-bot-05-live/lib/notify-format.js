@@ -122,7 +122,7 @@ export function formatNoticeText(e, { modeLabel, korean = '', max = NOTIFY_MAX_C
     keep: () => [`하루 더 들고 가요 · ${who}`, sold, `손절가 ${price(e.stopLine)} · ${nineText(e.reviewAt, e.at)}에 다시 정해요`],
     trend: () => [`추세 정리 · ${who}`, sold, ...(TREND_WHY[e.exitWhy] ? [TREND_WHY[e.exitWhy]] : [])],
     stop: () => [`손절 · ${who}`, sold, '오늘은 다시 사지 않아요'],
-    'sell-fail': () => [`⚠ ${who}`, '팔지 못했어요 · 다시 시도하고 있어요'],
+    'sell-fail': () => [`⚠ ${who}`, e.lost ? '서버 장부에 기록이 없어 팔지 못했어요 · 업비트 앱에서 수량을 확인하고 직접 파세요' : '팔지 못했어요 · 다시 시도하고 있어요'],
     poor: () => [`돈이 모자라 사지 않았어요 · ${who}`, e.msg],
     'bar-late': () => [`오전 9시 판단을 못 했어요 · ${who}`, '계속 다시 받아요 · 그동안 사고팔지 않아요'],
     'buy-missed': () => [`9시 30분까지 사지 못했어요 · ${who}`, '다음 오전 9시에 다시 봐요'],

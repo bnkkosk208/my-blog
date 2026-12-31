@@ -400,7 +400,8 @@ run('돈: 원화가 몫보다 모자라면 수수료까지 있는 만큼만 사�
   await w.step(TARGET);
   assert.deepEqual([w.ex.posts[0].price, w.ex.krw >= 90000 && w.ex.krw < 90002], ['89955', true]);
   w.ex.prices['KRW-ETH'] = TARGET;
-  await w.step();
+  // 앞 매수가 잔고에 다 보일 때까지 기다렸다가 정한다
+  for (let i = 0; i < 6; i++) await w.step(undefined, 5000);
   assert.deepEqual([w.ex.count('bid'), w.st('s2').day.why], [1, 'poor']);
 });
 

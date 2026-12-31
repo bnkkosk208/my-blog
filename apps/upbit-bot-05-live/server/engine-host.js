@@ -10,6 +10,7 @@ import { createStore } from '../lib/store.js';
 import { createPublicClient, createPriceFeed, normalizeMarkets, POLL_MS } from '../lib/upbit-public.js';
 import { createCandleCache } from '../lib/candle-cache.js';
 import { BotManager } from '../lib/bot-manager.js';
+import { LEDGER_LOST_MSG } from '../lib/bot.js';
 import { PaperBroker, LiveBroker, PAPER_INITIAL_KRW } from '../lib/brokers.js';
 import { createPriceBook } from '../lib/price-book.js';
 import { PARTS, PART_NAMES, SETTINGS_KEY, START_MARKETS, partOf, MARKET_NAMES, botKey, normalizeSettings2, validateSlot, validateAccount, freshAccountState, startLimitError, marketAllowed } from '../lib/slots.js';
@@ -826,6 +827,7 @@ export function createEngineHost({
     }
     const text = [
       selling.length ? '서버가 다시 켜졌어요 · 파는 것은 이어서 하고, 새로 사지는 않아요' : '서버가 다시 켜졌어요',
+      ...(failed.some(({ e }) => e.state.error.includes(LEDGER_LOST_MSG)) ? ['서버 장부가 깨졌거나 사라졌어요 · 업비트 앱에서 수량을 확인하고 직접 파세요'] : []),
       ...failed.map((x) => `⚠ ${name(x)}: ${x.e.state.error}`),
       ...(waiting.length ? [`⚠ ${waiting.map(name).join(', ')}: 업비트 기록을 확인하는 중이라 아직 팔지 않아요`] : [])
     ].join('\n');

@@ -2207,7 +2207,7 @@ function askRemoteAuth({ need, message, code, path }) {
     '/api/engine/paper/reset': '모의 계좌 초기화',
     '/api/engine/settings': '실거래 금액·한도 바꾸기'
   }[path] || '위험 동작';
-  const lines = [`휴대폰(원격)에서 ${what}을(를) 하려면 한 번 더 확인해요.`];
+  const lines = [`휴대폰(원격)에서 하는 일이라 한 번 더 확인해요 · ${what}`];
   if (need.pin) lines.push('PIN은 서버 .env의 REMOTE_PIN으로 정한 숫자예요. 저장하지 않아요.');
   return openAuthDialog($('auth-dialog'), { title: what, lines, need, message: code === 'pin_wrong' ? message : '', okLabel: '확인', danger: path !== '/api/engine/paper/reset' });
 }

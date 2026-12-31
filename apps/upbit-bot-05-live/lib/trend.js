@@ -11,6 +11,8 @@ export const TREND_BUY_MS = 30 * 60 * 1000;
 export const NINE_WAIT_MS = 3 * 60 * 1000;
 /** 9시 판단에 쓸 봉을 이만큼 못 받으면 한 번 알린다 */
 export const BAR_LATE_MS = 5 * 60 * 1000;
+/** 전날 종가가 어제 봉과 끝까지 다른 날: 어제 봉을 이만큼 띄워 다시 받아 같으면 그 봉으로 판단한다 */
+export const BAR_AGAIN_MS = 60 * 1000;
 /** 두 몫을 반반으로 맞추는 간격(날) */
 export const SPLIT_DAYS = 30;
 
@@ -35,6 +37,11 @@ export function barsReady(list, today) {
   const last = list.find((d) => d.t === today - DAY_MS);
   if (!now || !positive(last?.c) || !positive(now.prev) || Math.abs(now.prev - last.c) > last.c * 1e-9) return false;
   return !!closesTo(list, today);
+}
+
+/** 봉은 빠짐없이 있는데 오늘 봉에 적힌 전날 종가만 어제 봉과 다른지. 업비트에는 끝까지 다르게 남는 날이 있다 */
+export function barsDiffer(list, today) {
+  return list.some((d) => d.t === today) && !!closesTo(list, today) && !barsReady(list, today);
 }
 
 /** day 앞의 50일 종가(과거→최신). 하루라도 빠졌거나 값이 잘못됐으면 null */
@@ -87,12 +94,12 @@ export function judge({ close, m10, m50, high10 }, { held, lock }) {
 
 /**
  * 아직 정하지 않은 9시를 오래된 것부터 하나씩 보고 오늘의 결과를 낸다. 지나간 날의 매수는 하지 않고, 하나라도 팔기면 오늘은 사지 않는다
- * @param {{trend:object, list:Array, now:number, held:boolean, noBuy?:boolean}} o noBuy: 오늘 직접 팔아 사지 않는 날
+ * @param {{trend:object, list:Array, now:number, held:boolean, noBuy?:boolean, settled?:boolean}} o noBuy: 오늘 직접 팔아 사지 않는 날, settled: 전날 종가가 달라도 어제 봉이 끝난 것을 따로 확인함
  * @returns {object|null} 새 추세 상태. 봉을 아직 쓸 수 없으면 null
  */
-export function judgeDays({ trend, list, now, held, noBuy = false }) {
+export function judgeDays({ trend, list, now, held, noBuy = false, settled = false }) {
   const today = dayOf(now);
-  if (!barsReady(list, today)) return null;
+  if (!barsReady(list, today) && !(settled && barsDiffer(list, today))) return null;
   let { lock } = trend;
   let sold = null;
   // 처음 켠 종목은 오늘만 본다. 봉이 닿지 않는 아주 오래된 날은 볼 수 없어 건너뛴다
