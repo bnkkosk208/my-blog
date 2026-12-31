@@ -103,11 +103,13 @@ test('상태표: 확인 중·쉬는 날·지나감', () => {
   assert.match(text({ day: { status: 'passed', why: 'blocked' } })[1], /^목표가에 닿았을 때 살 수 없는 상태였어요/);
 });
 
-test('상태표: 보유 중 - 손익, 산 가격, 손절가, 9시 매도까지 남은 시간', () => {
+test('상태표: 보유 중 - 손익, 산 가격, 손절가, 9시 판단까지 남은 시간', () => {
   const v = card({ state: { position: HELD }, price: 106000 });
   assert.equal(v.big, '+1,821원 (+1.8%)');
   assert.deepEqual([v.cls, v.alarm], ['up', false]);
-  assert.deepEqual(v.small, ['산 가격 104,000원', '손절가 98,800원(지금보다 −6.8%)', '9시 매도까지 20시간 30분']);
+  assert.deepEqual(v.small, ['산 가격 104,000원', '손절가 98,800원(지금보다 −6.8%)', '9시 판단까지 20시간 30분']);
+  const third = card({ state: { position: { ...HELD, kept: D0 + 2 * DAY } }, now: T0 + 2 * DAY, price: 106000 });
+  assert.deepEqual([third.small[0], third.small.at(-1), third.alarm], ['3일째 보유', '9시 판단까지 20시간 30분', false]);
   const down = card({ state: { position: HELD }, price: 100000 });
   assert.match(down.big, /^−[\d,]+원 \(−3\.9%\)$/);
   assert.equal(down.cls, 'down');
@@ -119,8 +121,12 @@ test('상태표: 파는 중과 실패, 정지 중 보유는 [매도]를 강조�
   assert.deepEqual(at({ state: { position: HELD }, price: 98800 }), ['손절 중', '모두 파는 중이에요', false]);
   assert.deepEqual(at({ state: { position: { ...HELD, failTold: true } }, price: 98000 }), ['손절 중', '팔지 못했어요 · 다시 시도해요', true]);
   assert.deepEqual(at({ state: { position: { ...HELD, exit: { kind: 'stop', at: T0 } } }, price: 120000 }), ['손절 중', '모두 파는 중이에요', false], '되올라도 파는 중');
-  assert.deepEqual(at({ state: { position: HELD }, now: NINE, price: 120000 }), ['9시 매도 중', '모두 파는 중이에요', false]);
-  assert.deepEqual(at({ state: { position: HELD }, now: NINE, stale: true }), ['9시 매도 중', '시세가 끊겼어요 · 다시 연결되면 팔아요', false]);
+  assert.deepEqual(at({ state: { position: HELD }, now: NINE, price: 120000 }), ['9시 판단 중', '지난 하루 값을 확인하고 있어요', false]);
+  assert.deepEqual(at({ state: { position: HELD }, now: NINE, stale: true }), ['9시 판단 중', '시세가 끊겼어요 · 다시 연결되면 정해요', false]);
+  assert.deepEqual(at({ state: { position: HELD }, now: NINE, running: false }), ['정지 중 · 팔지 않아요', '시작하면 지난 오전 9시 판단부터 해요 · 바로 팔 수 있어요', true]);
+  const DAY_EXIT = { ...HELD, exit: { kind: 'day', at: NINE } };
+  assert.deepEqual(at({ state: { position: DAY_EXIT }, now: NINE, price: 120000 }), ['9시 매도 중', '모두 파는 중이에요', false]);
+  assert.deepEqual(at({ state: { position: DAY_EXIT }, now: NINE, stale: true }), ['9시 매도 중', '시세가 끊겼어요 · 다시 연결되면 팔아요', false]);
   assert.deepEqual(at({ state: { position: HELD }, running: false }), ['정지 중 · 팔지 않아요', '산 가격 104,000원 · 시작하면 다시 지켜봐요', false]);
   assert.deepEqual(at({ state: { position: HELD }, running: false, price: 90000 }), ['정지 중 · 팔지 않아요', '시작하면 바로 팔아요', true]);
   assert.match(card({ state: { position: HELD }, stale: true }).small.at(-1), /다시 연결될 때까지 팔지 못해요/);

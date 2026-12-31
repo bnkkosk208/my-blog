@@ -31,7 +31,7 @@ export function normalizeNotifySettings(raw) {
 export function notifyPlan(entry, s, { korean = '', now = Date.now(), alertSeen = new Map() } = {}) {
   if (!s?.on || !entry) return null;
   if (entry.mode === 'paper' && !s.paper) return null;
-  // 9시 매도·손절·매도 실패·돈 부족·시계 차이
+  // 9시 매도·손절·하루 더·매도 실패·돈 부족·시계 차이
   if (entry.notice) {
     const text = formatNoticeText(entry, { korean });
     return text ? { id: noticeId(entry), text } : null;

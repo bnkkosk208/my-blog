@@ -37,7 +37,8 @@ export function buildReport({ mode, version = '', dryRun = false, now, slots = [
       dust: st.dust ? num(st.dust.qty, 8) : null,
       price,
       holding: pos ? {
-        qty: num(pos.qty, 8), cost: num(pos.cost), since: iso(pos.enteredAt), dryRun: !!pos.dryRun
+        qty: num(pos.qty, 8), cost: num(pos.cost), since: iso(pos.enteredAt), dryRun: !!pos.dryRun,
+        days: v.days, kept: v.days > 1 && !v.reviewing && !v.selling, pnlPct: v.pnlPct == null ? null : num(v.pnlPct * 100, 2) // days: 며칠째, kept: 하루 더 들고 가기로 정한 날
       } : null,
       realized: num(st.realizedPnl || 0),
       unrealized: pos ? (price ? num(pos.qty * price - pos.cost) : null) : 0

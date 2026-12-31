@@ -62,9 +62,10 @@ test('계좌 요약: 보유 0개면 totalPnlPct=null, 부분 매도 후 cost 비
 
 test('formatTradeText: 매수는 손절가와 파는 때, 직접 판 것은 손익, 일부 매도, DRY-RUN 표시, KST 시각', () => {
   const buy = { kind: 'buy', mode: 'paper', market: 'KRW-BTC', price: 143250000, qty: 0.000698, krw: 100000, fee: 50, at: AT, stopLine: 136087500, sellAt: Date.UTC(2026, 11, 19) };
-  assert.equal(formatTradeText(buy, { korean: '비트코인' }), '[모의] 매수 · 비트코인(BTC)\n가격 143,250,000원 · 금액 100,000원\n손절가 136,088,000원 · 내일 오전 9시에 팔아요\n12/18 14:03:21 KST');
+  assert.equal(formatTradeText(buy, { korean: '비트코인' }), '[모의] 매수 · 비트코인(BTC)\n가격 143,250,000원 · 금액 100,000원\n손절가 136,088,000원 · 내일 오전 9시에 팔지 정해요\n12/18 14:03:21 KST');
   // 자정을 넘긴 새벽에 샀으면 파는 때는 '오늘'이 아니라 아직 같은 하루의 끝이다
-  assert.match(formatTradeText({ ...buy, sellAt: Date.UTC(2026, 11, 18) }), /오늘 오전 9시에 팔아요/);
+  assert.match(formatTradeText({ ...buy, sellAt: Date.UTC(2026, 11, 18) }), /오늘 오전 9시에 팔지 정해요/);
+  assert.match(formatTradeText({ ...buy, at: Date.UTC(2026, 11, 18, 18) }), /오늘 오전 9시에 팔지 정해요/, '새벽 3시에 샀으면 오늘 오전 9시다');
   const sell = { kind: 'sell', sell: 'manual', mode: 'live', market: 'KRW-BTC', price: 157000000, qty: 0.000698, krw: 109586, fee: 55, pnl: 9481, pnlPct: 0.0947, at: AT };
   assert.equal(formatTradeText(sell, { korean: '비트코인' }), '[실거래] 수동 매도 · 비트코인(BTC)\n가격 157,000,000원 · 금액 109,586원\n+9,481원(+9.5%)\n12/18 14:03:21 KST');
   const part = formatTradeText({ ...sell, sell: 'stop', part: true, dryRun: true, market: 'KRW-ETH', pnl: -1234, pnlPct: -0.004 });
@@ -331,7 +332,7 @@ test('서버: /health features, /api/notify/* 로컬 토큰 없으면 401, 업�
   try {
     const h = await s.call('GET', '/health', undefined, null);
     assert.deepEqual(h.body.features, ['notify', 'engine', 'remote', 'keys', 'account-switch', 'kakao-setup']);
-    assert.equal(h.body.version, '0.2.0');
+    assert.equal(h.body.version, '0.3.0');
     assert.equal(h.body.keyConfigured, false);
     assert.equal((await s.call('GET', '/api/notify/status', undefined, null)).status, 401);
     assert.equal((await s.call('POST', '/api/notify/send', { id: 'x', text: 'y' }, 'bad')).status, 401);
@@ -577,15 +578,17 @@ const NINE = D0 + DAY + 6000; // 12/02 09:00:06
 const notice = (extra) => ({ at: NINE, mode: 'paper', kind: 'info', slotId: 's1', market: 'KRW-BTC', msg: 'x', trade: '1', ...extra });
 const textOf = (extra, korean = '비트코인') => notifyPlan(notice(extra), ON, { korean })?.text;
 
-test('알림 문구: 9시 매도·손절·매도 실패·돈 부족·시계', () => {
+test('알림 문구: 9시 매도·손절·하루 더·매도 실패·돈 부족·시계', () => {
   assert.equal(textOf({ notice: 'day', pnl: 8120.4, pnlPct: 0.0541 }), '[모의] 9시 매도 · 비트코인(BTC)\n+8,120원(+5.4%)\n12/02 09:00:06 KST');
+  assert.match(textOf({ notice: 'day', pnl: 1, pnlPct: 0, why: '지난 하루 값을 못 받아 팔았어요' }), /\n지난 하루 값을 못 받아 팔았어요\n/);
+  assert.equal(textOf({ notice: 'keep', pnl: 8120.4, pnlPct: 0.0541, stopLine: 98800, reviewAt: D0 + 2 * DAY }), '[모의] 하루 더 들고 가요 · 비트코인(BTC)\n+8,120원(+5.4%)\n손절가 98,800원 · 내일 오전 9시에 다시 정해요\n12/02 09:00:06 KST');
   assert.equal(textOf({ notice: 'stop', pnl: -5080.4, pnlPct: -0.0508 }), '[모의] 손절 · 비트코인(BTC)\n−5,080원(−5.1%)\n오늘은 다시 사지 않아요\n12/02 09:00:06 KST');
   assert.match(textOf({ notice: 'sell-fail' }), /⚠ 비트코인\(BTC\)\n팔지 못했어요 · 다시 시도하고 있어요/);
   assert.match(textOf({ notice: 'poor', msg: '돈이 모자라요 · 종목마다 6,000원 이상 있어야 해요' }), /돈이 모자라 사지 않았어요 · 비트코인\(BTC\)\n돈이 모자라요/);
   assert.match(textOf({ notice: 'clock' }), /시계가 업비트와 달라요\n새 매수를 멈췄어요 · 파는 것은 계속해요/);
   assert.equal(textOf({ notice: '모르는 것' }), undefined);
   assert.equal(formatNoticeText(notice({ notice: '모르는 것' })), '');
-  for (const type of ['day', 'stop', 'sell-fail', 'poor', 'clock']) assert.ok(len(textOf({ notice: type, pnl: -123456789, pnlPct: -0.5, msg: poorMsg({ capped: 'order' }) }, '가'.repeat(60))) <= 193, type);
+  for (const type of ['day', 'stop', 'keep', 'sell-fail', 'poor', 'clock']) assert.ok(len(textOf({ notice: type, pnl: -123456789, pnlPct: -0.5, msg: poorMsg({ capped: 'order' }) }, '가'.repeat(60))) <= 193, type);
   assert.equal(notifyPlan(notice({ notice: 'stop' }), { ...ON, paper: false }), null);
   assert.equal(notifyPlan(notice({ notice: 'stop' }), { ...ON, on: false }), null);
 });
@@ -594,6 +597,9 @@ test('알림 id: 매도 실패는 매매가 끝날 때까지 하나, 돈 부족�
   const id = (extra) => noticeId(notice(extra));
   assert.equal(id({ notice: 'sell-fail' }), id({ notice: 'sell-fail', at: NINE + 5 * DAY }));
   assert.notEqual(id({ notice: 'sell-fail' }), id({ notice: 'sell-fail', trade: '2' }));
+  assert.notEqual(id({ notice: 'sell-fail' }), id({ notice: 'sell-fail', kept: D0 + DAY }), '하루 더 들고 간 뒤의 실패는 다시 알린다');
+  assert.equal(id({ notice: 'keep' }), id({ notice: 'keep', at: NINE + HOUR }), '하루 더는 하루 하나');
+  assert.notEqual(id({ notice: 'keep' }), id({ notice: 'keep', at: NINE + DAY }));
   for (const type of ['poor', 'clock']) {
     assert.equal(id({ notice: type, trade: undefined }), id({ notice: type, trade: undefined, at: NINE + HOUR }), type);
     assert.notEqual(id({ notice: type, trade: undefined }), id({ notice: type, trade: undefined, at: NINE + DAY }), type);
@@ -612,7 +618,7 @@ test('알림 흐름: 산 것·손절·9시 매도·직접 판 것 각 1건. 껐�
   assert.deepEqual(kinds(b), []);
   await b.tick(TARGET);
   assert.deepEqual(kinds(b), ['buy']);
-  assert.match(sentOf(b)[0].text, /손절가 98,800원 · 내일 오전 9시에 팔아요/);
+  assert.match(sentOf(b)[0].text, /손절가 98,800원 · 내일 오전 9시에 팔지 정해요/);
   await b.tick(98000);
   assert.deepEqual(kinds(b), ['buy', 'stop']);
   b.reopen(b.now + MIN);

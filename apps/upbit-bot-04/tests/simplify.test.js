@@ -18,13 +18,15 @@ test('시작 경고: 보유 중이고 시작하자마자 팔릴 상황이면 모
   assert.equal(startSellWarning({ state: state(), now: T0, price: 96 }), '');
   assert.match(startSellWarning({ state: state(), now: T0, price: 95 }), /^⚠ 시작하면 바로 팔아요 · 이미 손절가에 닿았어요/);
   assert.match(startSellWarning({ state: state({ exit: { kind: 'stop', at: T0 } }), now: T0, price: 200 }), /손절가/);
-  assert.match(startSellWarning({ state: state(), now: D0 + DAY, price: 200 }), /산 날\(12\/01\)이 지났어요\. 손해여도 모두 팔아요/);
+  assert.match(startSellWarning({ state: state(), now: D0 + DAY, price: 200 }), /9시 판단부터 해요 · 산 날\(12\/01\)이 지났어요\. .*바로 모두 팔아요/);
+  assert.match(startSellWarning({ state: state({ exit: { kind: 'day', at: T0 } }), now: D0 + DAY, price: 200 }), /^⚠ 시작하면 바로 팔아요 · 오전 9시 판단에서 팔기로 했어요/);
+  assert.equal(startSellWarning({ state: state({ kept: D0 + DAY }), now: D0 + DAY + 1, price: 200 }), '', '하루 더로 정한 날');
 });
 
 test('화면·코드에 옛 규칙과 그 설정이 남지 않았다', () => {
   for (const f of ['index.html', 'main.js', 'style.css', 'manifest.webmanifest', 'server/server.js', 'server/engine-host.js', 'server/.env.example', 'server/README.md', 'quickstart.html', 'DISCLAIMER.md', 'package.json', ...list('lib'), ...list('ui')]) {
     const src = fs.readFileSync(path.join(root, f), 'utf8');
-    for (const word of ['눌림', '물타기', '신고가', '이탈', '익절', '회차', '추가 매수', '수동 매수', '바로매수', '종목 추가', '종목 검색', 'rsiWilder', 'bot-rsi', 'infinite', 'reinvest', 'budgetMode', 'budgetKrw', 'manualBuy', 'bot-03', '03호', '1일 평균', '직접 정하기', 'ALLOWED_MARKETS=*', 'b79cf0', '6d28d9']) {
+    for (const word of ['눌림', '물타기', '신고가', '이탈', '익절', '회차', '추가 매수', '수동 매수', '바로매수', '종목 추가', '종목 검색', 'rsiWilder', 'bot-rsi', 'infinite', 'reinvest', 'budgetMode', 'budgetKrw', 'manualBuy', 'bot-03', '03호', '1일 평균', '직접 정하기', 'ALLOWED_MARKETS=*', 'b79cf0', '6d28d9', '이익이든 손해든', '네 번쯤', '9시에 팔아요', '9시 매도까지']) {
       assert.ok(!src.includes(word), `${f}에 "${word}" 남음`);
     }
   }

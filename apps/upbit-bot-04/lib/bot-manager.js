@@ -2,7 +2,7 @@
 import { BotEngine } from './bot.js';
 import { kstDateKey } from './candles.js';
 import { FEE_RATE } from './market-rules.js';
-import { buyPlan, dayOf, dayOver, dayShare } from './strategies.js';
+import { buyPlan, dayOf, dayShare, reviewDue } from './strategies.js';
 import { coinOf } from './brokers.js';
 import { START_MARKETS, defaultAccount, freshSlotState, freshAccountState, slotCaps, slotConfig, totalAssets } from './slots.js';
 
@@ -418,10 +418,10 @@ export class BotManager extends EventTarget {
     return this.data.account.share;
   }
 
-  /** 9시 매도가 끝난 뒤 그날의 몫을 정한다. 9시에 꺼져 있었으면 그날 처음 켜졌을 때 정한다 */
+  /** 9시 판단과 매도가 끝난 뒤 그날의 몫을 정한다(하루 더 들고 가는 종목은 기다리지 않는다). 9시에 꺼져 있었으면 그날 처음 켜졌을 때 정한다 */
   async settleShare() {
     if (this.share || !this.quotes.ready || !this.runningCount || this.now() < this.shareAt) return;
-    const busy = (e) => e.state.pendingOrder || (e.running && e.state.position && dayOver(e.state.position.enteredAt, this.now()));
+    const busy = (e) => e.state.pendingOrder || (e.running && e.state.position && reviewDue(e.state.position, this.now()));
     if ([...this.engines.values()].some(busy)) return;
     this.shareAt = this.now() + SHARE_RETRY_MS;
     await this.lock(async () => {

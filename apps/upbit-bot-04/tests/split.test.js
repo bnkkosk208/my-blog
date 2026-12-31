@@ -102,7 +102,7 @@ test('이름 분리: 쿠키·주문 식별자·앱 id·카톡 머리말이 01~03
   assert.match(read('main.js'), /'upbit-bot-04-engine'/, '탭 잠금');
   assert.match(read('ui/remote.js'), /'X-[A-Za-z-]+': 'upbit-bot-04'|upbit-bot-04/);
   assert.match(read('server/kakao.js'), /\[04호\]/);
-  for (const f of ['package.json', 'server/package.json']) assert.deepEqual([JSON.parse(read(f)).name, JSON.parse(read(f)).version].map((x) => /upbit-bot-04|0\.2\.0/.test(x)), [true, true], f);
+  for (const f of ['package.json', 'server/package.json']) assert.deepEqual([JSON.parse(read(f)).name, JSON.parse(read(f)).version].map((x) => /upbit-bot-04|0\.3\.0/.test(x)), [true, true], f);
   const files = ['main.js', 'index.html', ...['lib', 'ui', 'server'].flatMap((d) => fs.readdirSync(path.join(root, d)).filter((f) => f.endsWith('.js')).map((f) => `${d}/${f}`))];
   for (const f of files) {
     const src = read(f);
@@ -112,7 +112,7 @@ test('이름 분리: 쿠키·주문 식별자·앱 id·카톡 머리말이 01~03
   try {
     const h = await t.call('GET', '/health');
     assert.equal(h.body.app, 'upbit-bot-04');
-    assert.equal(h.body.version, '0.2.0');
+    assert.equal(h.body.version, '0.3.0');
   } finally {
     await t.close();
   }
@@ -230,7 +230,7 @@ test('요약: 정한 항목만 담고, 오류 문장·설정에 섞인 키·토�
   const acc = freshAccountState();
   Object.assign(acc.perf, { realized: 500, maxDrawdown: 1200 });
   const r = buildReport({
-    mode: 'live', version: '0.2.0', now: NOW, slots: [slot], price: () => 1.1e8, plans: { s1: { budget: 100000, note: bad } }, account: acc, maxLossPct: 10,
+    mode: 'live', version: '0.3.0', now: NOW, slots: [slot], price: () => 1.1e8, plans: { s1: { budget: 100000, note: bad } }, account: acc, maxLossPct: 10,
     states: { s1: { running: false, error: bad, realizedPnl: 500, day: { ...freshDay(Math.floor(NOW / DAY) * DAY), status: 'done', why: 'bought', target: 1.04e8, note: bad }, last: { day: 0, kind: 'stop', pnl: 1, pnlPct: 0.1, note: bad }, position: { qty: 0.0002, avgPrice: 1e8, cost: 20010, enteredAt: NOW - 1000, uuid: bad }, pendingOrder: { uuid: bad } } },
     logs: [
       { at: NOW - 5000, kind: 'sell', market: 'KRW-BTC', price: 1e8, qty: 0.0001, krw: 10000, fee: 5, pnl: 90, pnlPct: 0.009, msg: '매도 체결 (손절)', extra: bad },
