@@ -92,7 +92,7 @@ test('화면 꺼짐 방지: 지원하지 않거나 거절되면 알리고, 거�
 
 test('시작 확인 창: 규칙 요약과 위험 세 가지를 모든 시작 길에서 보여 준다', () => {
   const main = read('main.js');
-  for (const s of ['손해여도 자동으로 팔아요', '열 번 중 여섯 번쯤 졌어요', '며칠 들고 가기도 해요(길면 열흘 넘게)', '수익을 보장하지 않아요', '이 화면이 켜져 있을 때만 사고팔아요']) assert.ok(main.includes(s), s);
+  for (const s of ['손해여도 자동으로 팔아요', '열 번 중 여섯 번 넘게 졌어요', '며칠 들고 가기도 해요(길면 열흘 넘게)', '수익을 보장하지 않아요', '이 화면이 켜져 있을 때만 사고팔아요']) assert.ok(main.includes(s), s);
   assert.equal(main.split('...ruleLines()').length, 4, '한 종목·전체 시작·재개');
   const names = RULES.map(([name]) => name);
   assert.deepEqual(names.slice(0, 4), ['살 수 있는 날', '사는 때', '손절', '파는 때'], '확인 창에 보이는 네 줄');

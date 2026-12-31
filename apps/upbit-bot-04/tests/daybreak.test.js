@@ -24,8 +24,12 @@ const STOP = TARGET * 0.95;
 // ---------- 값 경계 ----------
 const check = (days, { price = OPEN, high, day = S.freshDay(D0) } = {}) => S.checkDay(day, { ...S.splitDays(days, D0), price, high });
 
-test('값: 목표가 = 오늘 시가 + 어제 폭. 같으면 사고 바로 아래면 사지 않는다', async () => {
+test('값: 목표가 = 오늘 시가 + 어제 폭의 60%. 같으면 사고 바로 아래면 사지 않는다', async () => {
   assert.equal(check(dayBars(D0)).target, TARGET);
+  assert.equal(S.targetPrice(100, 10), 106);
+  assert.equal(S.targetPrice(1001, 3), 1001 + 3 * 0.6, '소수를 반올림하지 않는다');
+  assert.ok(S.reached(1002.8, S.targetPrice(1001, 3)) && !S.reached(1002.79, S.targetPrice(1001, 3)));
+  for (const t of [S.STRATEGY.desc, S.RULES[1][1]]) assert.ok(t.includes('목표가(오늘 시가 + 어제 움직인 폭의 60%)에 닿으면'), t);
   assert.equal(S.reached(TARGET, TARGET), true);
   assert.equal(S.reached(TARGET - 1, TARGET), false);
   const c = bench();
@@ -103,6 +107,62 @@ test('값: 목표가는 한 번 정하면 그날 다시 확인해도 바뀌지 �
   c.bars = (day) => dayBars(day, { range: 9000, today: { o: 90000 } });
   c.e().recheck();
   await c.beat();
+  assert.deepEqual([c.day().status, c.day().target, c.day().open], ['ready', TARGET, OPEN]);
+});
+
+// ---------- 옛 배수로 저장한 목표가(v0.4.0으로 올린 날) ----------
+const OLD_TARGET = OPEN + (TARGET - OPEN) / S.TARGET_RATIO;
+/** 켜서 준비된 봇의 저장 자료를 v0.3.0이 남긴 모양으로 바꾸고 앱을 닫았다 연다 */
+const upgraded = async (over = {}) => {
+  const c = bench();
+  await c.start();
+  const d = c.saved.slots.s1.day;
+  delete d.ratio;
+  Object.assign(d, { target: OLD_TARGET }, over);
+  c.reopen(T0 + HOUR);
+  assert.equal(c.day().target, d.target);
+  return c;
+};
+
+test('올린 날: 옛 목표가로 준비됨이면 켤 때 저장한 시가와 새 배수로 다시 정하고, 그 값에 산다', async () => {
+  const c = await upgraded();
+  c.bars = (day) => dayBars(day, { today: { o: OPEN - 500 } });
+  await c.start();
+  assert.deepEqual([c.day().status, c.day().open, c.day().target], ['ready', OPEN, TARGET]);
+  await c.tick(TARGET - 1);
+  assert.equal(c.pos(), null);
+  await c.tick(TARGET);
+  assert.equal(c.pos().avgPrice, TARGET);
+});
+
+test('올린 날: 새 목표가를 이미 넘었으면(지금 값이든 오늘 고가든) 지나감이고 사지 않는다', async () => {
+  for (const set of [(c) => { c.prices[BTC] = TARGET; }, (c) => { c.high[BTC] = TARGET; }]) {
+    const c = await upgraded();
+    set(c);
+    await c.start();
+    assert.deepEqual([c.day().status, c.day().why, c.day().target], ['passed', 'over', TARGET]);
+    await c.tick(OPEN);
+    await c.tick(OLD_TARGET);
+    assert.equal(c.pos(), null);
+  }
+});
+
+test('올린 날: 이미 산 날·끝남·지나감·쉬는 날은 옛 목표가까지 그대로 두고 사지 않는다', async () => {
+  for (const [status, why] of [['done', 'bought'], ['done', 'stop'], ['passed', 'over'], ['rest', 'trend']]) {
+    const c = await upgraded({ status, why });
+    await c.start();
+    await c.tick(OLD_TARGET);
+    assert.deepEqual([c.day().status, c.day().why, c.day().target], [status, why, OLD_TARGET]);
+    assert.equal(c.pos(), null, `${status} ${why}`);
+  }
+});
+
+test('같은 배수로 다시 켜면 어제 봉이 다르게 와도 목표가가 같다', async () => {
+  const c = bench();
+  await c.start();
+  c.reopen(T0 + HOUR);
+  c.bars = (day) => dayBars(day, { range: 9000, today: { o: 90000 } });
+  await c.start();
   assert.deepEqual([c.day().status, c.day().target, c.day().open], ['ready', TARGET, OPEN]);
 });
 

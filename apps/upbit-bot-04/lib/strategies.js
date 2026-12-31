@@ -5,6 +5,9 @@ import { FEE_RATE, MIN_ORDER_KRW } from './market-rules.js';
 
 /** 새로 살 때 보는 평균의 날수 */
 export const MA_DAYS = 20;
+/** 목표가: 어제 움직인 폭(고가 − 저가)에 곱하는 배수. 설명 글자와 백테스트도 이 값을 쓴다 */
+export const TARGET_RATIO = 0.6;
+export const TARGET_TEXT = `오늘 시가 + 어제 움직인 폭의 ${Math.round(TARGET_RATIO * 100)}%`;
 /** 손절: 산 가격(수수료를 뺀 평균 체결가)에서 내려온 비율(%) */
 export const STOP_PCT = 5;
 /** 하루가 시작되고 이만큼 지나면(오전 8시 30분) 그날은 사지 않는다 */
@@ -24,13 +27,13 @@ export const REVIEW_TEXT = '오전 9시마다 봐요. 손해이거나 지난 하
 export const STRATEGY = {
   id: 'dayBreak',
   name: '하루 돌파',
-  desc: `어제 종가가 ${MA_DAYS}일 평균보다 높은 날, 오늘 시가에 어제 움직인 폭(고가 − 저가)을 더한 목표가에 닿으면 한 번에 사요. 산 가격에서 ${STOP_PCT}% 내려오면 손절해요. ${REVIEW_TEXT}. 하루에 종목당 한 번만 사고 오전 8시 30분부터 9시까지는 사지 않아요.`
+  desc: `어제 종가가 ${MA_DAYS}일 평균보다 높은 날, 목표가(${TARGET_TEXT})에 닿으면 한 번에 사요. 산 가격에서 ${STOP_PCT}% 내려오면 손절해요. ${REVIEW_TEXT}. 하루에 종목당 한 번만 사고 오전 8시 30분부터 9시까지는 사지 않아요.`
 };
 
 /** 설정 창과 시작 확인 창에 보이는 규칙 [이름, 내용] */
 export const RULES = [
   ['살 수 있는 날', `어제 종가가 최근 ${MA_DAYS}일 평균보다 높은 날`],
-  ['사는 때', '목표가(오늘 시가 + 어제 고가 − 어제 저가)에 닿으면 한 번에 사요. 하루에 종목당 한 번이에요'],
+  ['사는 때', `목표가(${TARGET_TEXT})에 닿으면 한 번에 사요. 하루에 종목당 한 번이에요`],
   ['손절', `산 가격에서 ${STOP_PCT}% 내려오면 모두 팔고, 그날은 다시 사지 않아요`],
   ['파는 때', REVIEW_TEXT],
   ['안 사는 시간', '오전 8시 30분부터 9시까지'],
@@ -99,8 +102,8 @@ export function dayPlan(days, day) {
   return { ok: !why, why, ma: t.ma, close: t.close, range };
 }
 
-/** 목표가 = 오늘 시가 + 어제 움직인 폭 */
-export const targetPrice = (open, range) => open + range;
+/** 목표가 = 오늘 시가 + 어제 움직인 폭 × TARGET_RATIO. 반올림하지 않는다 */
+export const targetPrice = (open, range) => open + range * TARGET_RATIO;
 /** 목표가에 닿았는지. 같아도 닿은 것이고, 잘못된 값(0 등)은 아니다 */
 export const reached = (price, target) => positive(price) && positive(target) && price >= target * (1 - 1e-12);
 
@@ -111,9 +114,10 @@ export const reached = (price, target) => positive(price) && positive(target) &&
  * why: passed 'over'(확인했을 때 이미 목표가 이상) · 'blocked'(닿았지만 살 수 없는 때였음), rest dayPlan의 why,
  *   done 'bought'(매수 주문을 냄) · 'late'(8시 30분) · 'refused'(거부됨) · 'failed'(5분 안에 못 삼) · 'poor'(돈 부족) · 'manual'(직접 팜) · 'stop'(손절) · 'kept'(전에 산 것을 하루 더 들고 감),
  *   checking 'short'(하루 봉이 모자람)
+ * ratio: 목표가를 정할 때 쓴 배수(v0.3.0까지는 없음)
  * touchedAt: 목표가에 처음 닿은 시각
  */
-export const freshDay = (day = 0) => ({ day, status: 'checking', why: '', open: 0, target: 0, ma: 0, close: 0, touchedAt: 0 });
+export const freshDay = (day = 0) => ({ day, status: 'checking', why: '', open: 0, target: 0, ratio: 0, ma: 0, close: 0, touchedAt: 0 });
 
 /** 시각만으로 바뀌는 것: 새 날이면 새로 시작하고, 8시 30분이 되면 끝난다. 날짜가 뒤로 가면 그대로 둔다 */
 export function rollDay(prev, now) {
@@ -139,11 +143,11 @@ export function checkDay(d, { days, today, price, high = 0 }) {
   if (d.status !== 'checking' || !positive(price) || today?.t !== d.day || !positive(today.o) || !positive(today.h)) return d;
   const plan = dayPlan(days, d.day);
   if (!plan) return { ...d, why: 'short' };
-  // 목표가는 한 번 정하면 다음 9시까지 바꾸지 않는다
+  // 시가와 목표가는 한 번 정하면 다음 9시까지 바꾸지 않는다. 옛 배수로 정한 목표가만 저장한 시가로 다시 정한다
   const open = d.open || today.o;
   const next = { ...d, why: '', open, ma: plan.ma, close: plan.close };
   if (!plan.ok) return { ...next, status: 'rest', why: plan.why };
-  next.target = d.target || targetPrice(open, plan.range);
+  if (!d.target || d.ratio !== TARGET_RATIO) Object.assign(next, { target: targetPrice(open, plan.range), ratio: TARGET_RATIO });
   return reached(Math.max(today.h, high || 0, price), next.target) ? passDay(next, 'over') : { ...next, status: 'ready' };
 }
 

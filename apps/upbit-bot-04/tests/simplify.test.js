@@ -26,7 +26,7 @@ test('시작 경고: 보유 중이고 시작하자마자 팔릴 상황이면 모
 test('화면·코드에 옛 규칙과 그 설정이 남지 않았다', () => {
   for (const f of ['index.html', 'main.js', 'style.css', 'manifest.webmanifest', 'server/server.js', 'server/engine-host.js', 'server/.env.example', 'server/README.md', 'quickstart.html', 'DISCLAIMER.md', 'package.json', ...list('lib'), ...list('ui')]) {
     const src = fs.readFileSync(path.join(root, f), 'utf8');
-    for (const word of ['눌림', '물타기', '신고가', '이탈', '익절', '회차', '추가 매수', '수동 매수', '바로매수', '종목 추가', '종목 검색', 'rsiWilder', 'bot-rsi', 'infinite', 'reinvest', 'budgetMode', 'budgetKrw', 'manualBuy', 'bot-03', '03호', '1일 평균', '직접 정하기', 'ALLOWED_MARKETS=*', 'b79cf0', '6d28d9', '이익이든 손해든', '네 번쯤', '9시에 팔아요', '9시 매도까지']) {
+    for (const word of ['눌림', '물타기', '신고가', '이탈', '익절', '회차', '추가 매수', '수동 매수', '바로매수', '종목 추가', '종목 검색', 'rsiWilder', 'bot-rsi', 'infinite', 'reinvest', 'budgetMode', 'budgetKrw', 'manualBuy', 'bot-03', '03호', '1일 평균', '직접 정하기', 'ALLOWED_MARKETS=*', 'b79cf0', '6d28d9', '이익이든 손해든', '네 번쯤', '여섯 번쯤', '폭(고가 − 저가)을 더한', '어제 고가 − 어제 저가', '9시에 팔아요', '9시 매도까지']) {
       assert.ok(!src.includes(word), `${f}에 "${word}" 남음`);
     }
   }

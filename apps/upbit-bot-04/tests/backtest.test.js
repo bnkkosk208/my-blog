@@ -3,17 +3,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runBacktest, daysFromBars, BACKTEST_ASSUMPTIONS } from '../lib/backtest.js';
-import { BAR_MS as BAR, dayOf } from '../lib/strategies.js';
+import { BAR_MS as BAR, TARGET_RATIO, dayOf } from '../lib/strategies.js';
 import { bench, BTC, DAY, D0 } from './helpers.js';
 
 const near = (a, b, eps = 1e-6, msg = '') => assert.ok(Math.abs(a - b) <= eps, `${msg} ${a} ≠ ${b}`);
 const FREE = { feeRate: 0, slippage: 0 };
-/** 하루 봉 25개. 마지막 봉은 D0에 마감되고 폭이 4다 */
+/** 하루 봉 25개. 마지막 봉은 D0에 마감되고 폭이 4 ÷ 0.6이다 */
 const days = (last = 110) => Array.from({ length: 25 }, (_, i) => {
   const c = i === 24 ? last : 100;
-  return { t: D0 - (25 - i) * DAY, o: c, h: c + 2, l: c - 2, c };
+  return { t: D0 - (25 - i) * DAY, o: c, h: c + 2 / TARGET_RATIO, l: c - 2 / TARGET_RATIO, c };
 });
-/** 하루 치 15분봉: 모두 110이고 set의 칸만 [시가, 고가, 저가, 종가]로 바꾼다. 목표가는 110 + 4 = 114 */
+/** 하루 치 15분봉: 모두 110이고 set의 칸만 [시가, 고가, 저가, 종가]로 바꾼다. 목표가는 110 + 폭 × 0.6 = 114 */
 const dayBars = (set = {}, start = D0, base = 110) => Array.from({ length: 96 }, (_, i) => {
   const [o, h, l, c] = set[i] || [base, base, base, base];
   return { t: start + i * BAR, o, h, l, c };
