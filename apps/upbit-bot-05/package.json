@@ -1,0 +1,9 @@
+{
+  "name": "upbit-bot-05",
+  "version": "0.1.0",
+  "private": true,
+  "description": "업비트 봇 05호 (단타 몫 반 + 추세 몫 반 · 모의투자 전용). 외부 의존성 없음",
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test tests/*.test.js" }
+}
